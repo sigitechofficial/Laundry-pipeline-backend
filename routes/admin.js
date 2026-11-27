@@ -22,6 +22,7 @@ const adminRefundController = require('../controllers/Admin/adminRefundControlle
 const actionRequiredOrdersController = require('../controllers/Admin/actionRequiredOrdersController');
 const notifyLogsController = require('../controllers/Admin/notifyLogsController');
 const adminPushNotificationController = require('../controllers/Admin/adminPushNotificationController');
+const appReleaseController = require('../controllers/appReleaseController');
 const adminAlertPreferencesController = require('../controllers/Admin/adminAlertPreferencesController');
 const runtimeSettingsController = require('../controllers/Admin/runtimeSettingsController');
 const revenueRampController = require('../controllers/Admin/revenueRampController');
@@ -1039,6 +1040,12 @@ router.post(
   '/notifications/send',
   asyncMiddleware(adminPushNotificationController.sendNotification)
 )
+
+//!-----------------------------------App updates (store releases + update notice)------------------------------------>>>>
+// Under /notifications so the "Send notifications" permission covers them.
+router.get('/notifications/app-updates', asyncMiddleware(appReleaseController.list))
+router.put('/notifications/app-updates/:app/:platform', asyncMiddleware(appReleaseController.update))
+router.post('/notifications/app-updates/:app/:platform/notify', asyncMiddleware(appReleaseController.notify))
 
 //!-----------------------------------Admin Alert Preferences (automated ops notifications)------------------------------------>>>>
 router.get(
