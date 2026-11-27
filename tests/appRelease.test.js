@@ -71,6 +71,8 @@ const svc = require('../services/app/appReleaseService');
         });
         assert.strictEqual(sent.payload.audience, 'customers');
         assert.strictEqual(sent.payload.mode, 'broadcast');
+        assert.strictEqual(sent.payload.confirmBroadcast, true, 'admin send is a confirmed broadcast');
+        assert.notStrictEqual(sent.payload.dryRun, true);
         assert.strictEqual(sent.payload.data.type, 'app_update');
         assert.strictEqual(sent.payload.data.latestVersion, '1.3.0');
         assert.strictEqual(sent.payload.body, 'New look', 'the admin message is the body');

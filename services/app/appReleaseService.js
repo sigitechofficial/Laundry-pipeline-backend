@@ -193,6 +193,8 @@ async function notifyUsers({ app, platform }, actor = {}, deps = {}) {
         {
             audience: a === 'customer' ? 'customers' : 'agents',
             mode: 'broadcast',
+            // The admin page asks "Send to all?" before calling this.
+            confirmBroadcast: true,
             title,
             body,
             data: { type: 'app_update', app: a, latestVersion: latest },
