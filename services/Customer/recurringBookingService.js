@@ -2,6 +2,7 @@
 
 const otpGenerator = require('otp-generator');
 const { Op } = require('sequelize');
+const { bookingTipAmountFromTips } = require('../../utils/bookingTips');
 const db = require('../../models');
 const {
   booking,
@@ -863,9 +864,13 @@ async function generateNextBookingFromCompleted({
       Number(zoneRow?.zoneMinimumAmount ?? sourceBilling?.upfrontAmount ?? 0) || 0;
     const serviceCharge =
       Number(zoneRow?.serviceCharge ?? sourceBilling?.serviceCharge ?? 0) || 0;
-    const tipAmount = Array.isArray(source.tips)
-      ? Number(source.tips[0]?.amount || 0) || 0
-      : 0;
+    // The series tip set by the customer / admin; otherwise the booking-time
+    // tip of the order this one comes from (a post-delivery extra tip is a
+    // one-off thank-you and is never repeated).
+    const tipAmount =
+      plan && plan.tipAmount !== null && plan.tipAmount !== undefined
+        ? Number(plan.tipAmount) || 0
+        : bookingTipAmountFromTips(source.tips || []);
     const prepaidTotal = Number(
       (upfrontAmount + serviceCharge + tipAmount).toFixed(2)
     );
@@ -1160,6 +1165,12 @@ function serializeRecurringPlan(plan) {
     notes: plain.notes || null,
     sourceBookingId: plain.sourceBookingId,
     lastGeneratedAt: plain.lastGeneratedAt || null,
+    // Series tip: null = each order copies the previous order's tip.
+    tipAmount:
+      plain.tipAmount !== null && plain.tipAmount !== undefined
+        ? Number(plain.tipAmount)
+        : null,
+    tipSetBy: plain.tipUpdatedBy || null,
     canPause: status === 'active',
     canResume: status === 'paused',
     canCancel: status === 'active' || status === 'paused',
@@ -1267,10 +1278,29 @@ async function listCustomerRecurringPlans(customerId) {
       }
     }
 
+    const { effectiveSeriesTip } = require('./recurringTipService');
+    const start = await booking.findByPk(plan.sourceBookingId, {
+      attributes: ['id', 'orderTrackId', 'createdAt', 'collectionDate', 'collectionTimeFrom', 'collectionTimeTo'],
+    });
+
     result.push({
       ...plain,
       bookingId: displayBookingId,
       orderTrackId,
+      // What new orders of this series will carry (the series tip, else the latest order's).
+      currentTipAmount: await effectiveSeriesTip(plan),
+      canChangeTip: plain.status !== 'cancelled',
+      // The order that started the series.
+      startedFrom: start
+        ? {
+            id: start.id,
+            orderTrackId: start.orderTrackId || null,
+            placedAt: start.createdAt || null,
+            collectionDate: start.collectionDate || null,
+            collectionTimeFrom: start.collectionTimeFrom || null,
+            collectionTimeTo: start.collectionTimeTo || null,
+          }
+        : null,
     });
   }
 

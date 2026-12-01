@@ -70,6 +70,20 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.STRING(500),
         allowNull: true,
       },
+      // Series tip (customer or admin). NULL = copy the previous order's tip.
+      tipAmount: {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: true,
+      },
+      tipUpdatedAt: {
+        type: DataTypes.DATE,
+        allowNull: true,
+      },
+      // 'customer' | 'admin'
+      tipUpdatedBy: {
+        type: DataTypes.STRING(20),
+        allowNull: true,
+      },
     },
     {
       sequelize,

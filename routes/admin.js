@@ -569,6 +569,19 @@ router.post(
     '/customers/:customerId/recurringPlans/:planId',
     asyncMiddleware(adminController.updateCustomerRecurringPlanAdmin)
 )
+// Recurring series: change / remove the tip, and every order of the series
+router.post(
+    '/customers/:customerId/recurringPlans/:planId/tip',
+    asyncMiddleware(require('../controllers/recurringTipController').adminSetTipForPlan)
+)
+router.post(
+    '/orders/:orderId/recurringPlan/tip',
+    asyncMiddleware(require('../controllers/recurringTipController').adminSetTipForOrder)
+)
+router.get(
+    '/orders/:orderId/recurringSeries',
+    asyncMiddleware(require('../controllers/recurringTipController').adminSeriesForOrder)
+)
 router.get(
     '/bookings/:bookingId/refund-preview',
     validateAccessToken,
