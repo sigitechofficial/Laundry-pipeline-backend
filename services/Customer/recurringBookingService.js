@@ -1226,6 +1226,17 @@ async function getRecurringPlanSummaryForBooking(bookingId, { customerId = null 
   const { booking: row, plan } = await findPlanForBooking(bookingId, { customerId });
   const frequency = normalizeFrequencyLabel(row.frequency);
   const summary = serializeRecurringPlan(plan);
+  if (summary) {
+    // The tip new orders of the series will carry (series tip, else the latest order's).
+    try {
+      const { effectiveSeriesTip } = require('./recurringTipService');
+      summary.currentTipAmount = await effectiveSeriesTip(plan);
+      summary.canChangeTip = summary.status !== 'cancelled';
+    } catch (_) {
+      summary.currentTipAmount = null;
+      summary.canChangeTip = false;
+    }
+  }
   return {
     frequency,
     isRecurring: isRecurringFrequency(frequency) || Boolean(plan),
