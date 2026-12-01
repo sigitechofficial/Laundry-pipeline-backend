@@ -78,6 +78,13 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.INTEGER,
       allowNull: true
     },
+    // Automatic on-hold reminders to the customer for this shop (admin switch).
+    // Off: the shop and admins send them by hand (onHoldReminderService).
+    onHoldAutoReminder: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: true
+    },
     maxActiveOrders: {
       type: DataTypes.INTEGER,
       allowNull: true

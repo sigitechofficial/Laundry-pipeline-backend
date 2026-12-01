@@ -579,6 +579,23 @@ router.post(
     '/orders/:orderId/recurringPlan/tip',
     asyncMiddleware(require('../controllers/recurringTipController').adminSetTipForOrder)
 )
+// On hold: reminder status, remind the customer by hand, per-shop automatic switch
+router.get(
+    '/orders/:orderId/on-hold/reminder',
+    asyncMiddleware(require('../controllers/onHoldReminderController').adminState)
+)
+router.post(
+    '/orders/:orderId/on-hold/remind',
+    asyncMiddleware(require('../controllers/onHoldReminderController').adminRemind)
+)
+router.get(
+    '/shops/business/:businessId/on-hold-reminder',
+    asyncMiddleware(require('../controllers/onHoldReminderController').adminShopSetting)
+)
+router.put(
+    '/shops/business/:businessId/on-hold-reminder',
+    asyncMiddleware(require('../controllers/onHoldReminderController').adminSetShopSetting)
+)
 router.get(
     '/orders/:orderId/recurringSeries',
     asyncMiddleware(require('../controllers/recurringTipController').adminSeriesForOrder)

@@ -483,6 +483,8 @@ async function startServer() {
     startPromotionJobs();
     const { startEmailOutboxJob } = require('./services/email/emailOutbox');
     startEmailOutboxJob();
+    const { startOnHoldReminderJob } = require('./services/onHoldReminderService');
+    startOnHoldReminderJob();
 
     server.listen(server_port, function (err) {
       if (err) throw err;

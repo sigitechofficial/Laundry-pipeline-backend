@@ -949,6 +949,20 @@ router.get(
 );
 
 //!----------------------------------------------------------Notification APIs----------------------------------------------------------//
+// On hold: remind the customer to answer (only when automatic reminders are off for the shop)
+router.get(
+    "/bookings/:bookingId/on-hold/reminder",
+    validateAccessToken,
+    require('../middlewares/requireBookingInShop'),
+    asyncMiddleware(require('../controllers/onHoldReminderController').agentState)
+);
+router.post(
+    "/bookings/:bookingId/on-hold/remind",
+    validateAccessToken,
+    checkPermissions,
+    require('../middlewares/requireBookingInShop'),
+    asyncMiddleware(require('../controllers/onHoldReminderController').agentRemind)
+);
 // Twilio SMS to customer at pickup / delivery reached
 router.post(
     "/bookings/:bookingId/notify-customer",

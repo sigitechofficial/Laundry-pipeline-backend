@@ -222,6 +222,36 @@ const DEFINITIONS = {
     min: 1,
     max: 43200,
   },
+  onHoldAutoReminderEnabled: {
+    type: "boolean",
+    label: "On-hold: automatic reminders",
+    description:
+      "Remind the customer (push + WhatsApp) when items on hold are still unanswered. Each shop can be switched off; then the shop and admins remind by hand.",
+    group: "on_hold",
+    envKey: "ON_HOLD_AUTO_REMINDER_ENABLED",
+    defaultValue: true,
+  },
+  onHoldReminderAfterHours: {
+    type: "integer",
+    label: "On-hold: hours before each reminder",
+    description:
+      "Hours after the items were put on hold (or after the last reminder) before the next automatic reminder.",
+    group: "on_hold",
+    envKey: "ON_HOLD_REMINDER_AFTER_HOURS",
+    defaultValue: 6,
+    min: 1,
+    max: 168,
+  },
+  onHoldReminderMaxCount: {
+    type: "integer",
+    label: "On-hold: most automatic reminders",
+    description: "Automatic reminders stop after this many for one round of held items.",
+    group: "on_hold",
+    envKey: "ON_HOLD_REMINDER_MAX_COUNT",
+    defaultValue: 3,
+    min: 1,
+    max: 10,
+  },
   whatsappEnabled: {
     type: "boolean",
     label: "WhatsApp messages to customers",
