@@ -12,6 +12,7 @@ const generateInvoiceReadyTemplate = require('./templates/invoiceReady');
 const generateAgentOrderInvoiceTemplate = require('./templates/agentOrderInvoice');
 const generateOnHoldTemplate = require('./templates/onHold');
 const generateAgentRejectedTemplate = require('./templates/agentRejected');
+const generateCalendarUpdateTemplate = require('./templates/calendarUpdate');
 const generateFooter = require('./partials/footer');
 
 module.exports = {
@@ -24,5 +25,6 @@ module.exports = {
   generateAgentOrderInvoiceTemplate,
   generateOnHoldTemplate,
   generateAgentRejectedTemplate,
+  generateCalendarUpdateTemplate,
   generateFooter,
 };

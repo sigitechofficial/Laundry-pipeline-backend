@@ -397,6 +397,8 @@ app.get('/release.json', asyncMiddleware(async (req, res) => {
 }));
 app.use('/ops', require('./routes/ops'));
 app.use('/app', require('./routes/appVersion'));
+// Calendar subscription feeds (private token links read by calendar apps)
+app.get('/calendar/feed/:token', asyncMiddleware(require('./controllers/calendarController').publicFeed));
 app.use('/customer', customerRouter);
 app.use('/admin', adminRouter);
 app.use('/driver', driverRouter);
@@ -485,6 +487,8 @@ async function startServer() {
     startEmailOutboxJob();
     const { startOnHoldReminderJob } = require('./services/onHoldReminderService');
     startOnHoldReminderJob();
+    const { startCalendarChangeJob } = require('./services/calendar/calendarChangeService');
+    startCalendarChangeJob();
 
     server.listen(server_port, function (err) {
       if (err) throw err;

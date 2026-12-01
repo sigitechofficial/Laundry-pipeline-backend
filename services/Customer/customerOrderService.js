@@ -2414,7 +2414,8 @@ class CustomerOrderService {
                 dropoffTimeFrom: normalizedDeliveryTimeFrom,
                 dropoffTimeTo: normalizedDeliveryTimeTo,
                 upfrontAmount: parsedUpfront,
-                currency: (await zoneCurrency(zoneId)).currencySymbol
+                currency: (await zoneCurrency(zoneId)).currencySymbol,
+                bookingId: bookingData.id
             }, { dedupeKey: `bookingConfirmation:${ordertrackingNumber}` });
         } catch (emailError) {
             console.error('⚠️ Failed to queue booking confirmation email:', emailError.message);

@@ -18,8 +18,35 @@ const { generateBookingConfirmationTemplate } = require('./email');
  * @param {number} params.upfrontAmount - Minimum order hold amount
  * @param {string} params.currency - Currency symbol of the booking (required)
  * @param {string} params.viewBookingLink - Link to view booking
+ * @param {number} [params.bookingId] - attaches the order's pickup and delivery as an .ics
  */
-module.exports = async function (params) {
+/**
+ * The order's pickup and delivery as an .ics, read when the mail is sent (so a
+ * change made before then is already in it), and how to record that the
+ * customer's calendar got these times. Null when it cannot be built: the email
+ * still goes out without it.
+ */
+async function confirmationCalendar(bookingId, orderNumber, deps = {}) {
+  try {
+    const cal = deps.cal || require('../services/calendar/bookingCalendarService');
+    const changes = deps.calendarChanges || require('../services/calendar/calendarChangeService');
+    const loaded = await cal.loadBookingCalendar(bookingId, {}, deps);
+    if (!loaded || cal.isCancelled(loaded.booking)) return null;
+    const ics = cal.customerIcs(loaded, { method: 'REQUEST' });
+    return {
+      attachment: cal.icsAttachment(ics, { filename: `order-${orderNumber || bookingId}.ics` }),
+      recordSent: () =>
+        changes
+          .recordState(bookingId, cal.fingerprint(loaded.booking), 'confirmation', deps)
+          .catch((err) => console.warn('[calendar] record failed:', err?.message || err)),
+    };
+  } catch (err) {
+    console.warn(`[calendar] confirmation .ics for booking ${bookingId} failed:`, err?.message || err);
+    return null;
+  }
+}
+
+module.exports = async function (params, deps = {}) {
   const {
     email,
     userName = 'Customer',
@@ -34,7 +61,8 @@ module.exports = async function (params) {
     dropoffTimeTo = '',
     upfrontAmount = 0,
     currency,
-    viewBookingLink
+    viewBookingLink,
+    bookingId = null
   } = params;
 
   console.log("📧 Sending Booking Confirmation Email via ZeptoMail API");
@@ -69,7 +97,9 @@ module.exports = async function (params) {
 
     console.log(`📎 Prepared ${inlineImages?.length || 0} inline images for booking confirmation email`);
 
-    await sendEmailViaAPI({
+    const calendar = bookingId ? await confirmationCalendar(bookingId, orderNumber, deps) : null;
+
+    await (deps.sendEmailViaAPI || sendEmailViaAPI)({
       from: {
         address: fromEmail,
         name: fromName
@@ -77,8 +107,11 @@ module.exports = async function (params) {
       to: email,
       subject,
       html,
-      inlineImages
+      inlineImages,
+      ...(calendar ? { attachments: [calendar.attachment] } : {})
     });
+
+    if (calendar) await calendar.recordSent();
 
     console.log(`✅ Booking confirmation email sent successfully via ZeptoMail API`);
     return { success: true, message: 'Booking confirmation email sent successfully' };

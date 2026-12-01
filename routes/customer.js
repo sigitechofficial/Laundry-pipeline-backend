@@ -267,6 +267,13 @@ router.get(
     validateAccessToken,
     asyncMiddleware(customerOtherController.listCustomerRecurringPlans)
 );
+// The order's pickup and delivery for "Add to calendar"
+router.get(
+    '/bookings/:bookingId/calendar',
+    validateAccessToken,
+    ownBooking,
+    asyncMiddleware(require('../controllers/calendarController').customerBookingCalendar)
+);
 // Every order of the recurring series this order belongs to (the start order first)
 router.get(
     '/bookings/:bookingId/recurringSeries',

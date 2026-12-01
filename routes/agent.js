@@ -948,6 +948,18 @@ router.get(
     asyncMiddleware(agentController.getAddressesByPostcode)
 );
 
+// Calendar subscription link (owners / managers: all shop jobs; drivers: their own)
+router.get(
+    "/calendar-feed",
+    validateAccessToken,
+    asyncMiddleware(require('../controllers/calendarController').agentFeed)
+);
+router.post(
+    "/calendar-feed/reset",
+    validateAccessToken,
+    asyncMiddleware(require('../controllers/calendarController').agentResetFeed)
+);
+
 //!----------------------------------------------------------Notification APIs----------------------------------------------------------//
 // On hold: remind the customer to answer (only when automatic reminders are off for the shop)
 router.get(
