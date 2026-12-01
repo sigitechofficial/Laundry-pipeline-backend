@@ -1300,6 +1300,15 @@ async function listCustomerRecurringPlans(customerId) {
       orderTrackId,
       // What new orders of this series will carry (the series tip, else the latest order's).
       currentTipAmount: await effectiveSeriesTip(plan),
+      // Services the series picks up each time (the latest order's).
+      services: await (async () => {
+        try {
+          const { servicesForBookings } = require('./recurringTipService');
+          return (await servicesForBookings([displayBookingId])).get(Number(displayBookingId)) || [];
+        } catch (_) {
+          return [];
+        }
+      })(),
       // The series' currency (its zone's), for showing the tip: { code, symbol }.
       currency: await (async () => {
         try {

@@ -173,7 +173,7 @@ async function setRecurringPlanTip({ planId = null, bookingId = null, customerId
     };
 }
 
-function seriesRow(b, rootId, currentId) {
+function seriesRow(b, rootId, currentId, servicesByBooking = new Map()) {
     return {
         id: b.id,
         orderTrackId: b.orderTrackId || null,
@@ -183,10 +183,37 @@ function seriesRow(b, rootId, currentId) {
         collectionTimeTo: b.collectionTimeTo || null,
         bookingStatusId: b.bookingStatusId,
         bookingStatusName: b.bookingStatus?.title || null,
+        deliveryDate: b.deliveryDate || null,
+        deliveryTimeFrom: b.deliveryTimeFrom || null,
+        deliveryTimeTo: b.deliveryTimeTo || null,
+        services: servicesByBooking.get(Number(b.id)) || [],
         isRecurringAutoCreated: Boolean(b.isRecurringAutoCreated),
         isStart: Number(b.id) === Number(rootId),
         isCurrent: currentId != null && Number(b.id) === Number(currentId),
     };
+}
+
+/** bookingId → its services [{ id, name }] (distinct, in the order picked). */
+async function servicesForBookings(bookingIds) {
+    const map = new Map();
+    if (!bookingIds.length) return map;
+    const { customerSelectedService, service } = db;
+    const rows = await customerSelectedService.findAll({
+        where: { bookingId: { [Op.in]: bookingIds } },
+        attributes: ['id', 'bookingId', 'serviceId'],
+        include: [{ model: service, attributes: ['id', 'name'], required: false, paranoid: false }],
+        order: [['id', 'ASC']],
+    });
+    for (const r of rows) {
+        const id = Number(r.bookingId);
+        const list = map.get(id) || [];
+        const sid = Number(r.serviceId);
+        if (!list.some((x) => x.id === sid)) {
+            list.push({ id: sid, name: r.service?.name || `Service #${sid}` });
+        }
+        map.set(id, list);
+    }
+    return map;
 }
 
 /**
@@ -210,13 +237,18 @@ async function getRecurringSeries({ bookingId = null, planId = null, customerId 
         attributes: [
             'id', 'orderTrackId', 'createdAt', 'collectionDate', 'collectionTimeFrom',
             'collectionTimeTo', 'bookingStatusId', 'isRecurringAutoCreated',
+            'deliveryDate', 'deliveryTimeFrom', 'deliveryTimeTo',
         ],
         include: [{ model: bookingStatus, attributes: ['id', 'title'], required: false }],
         order: [['id', 'ASC']],
     });
 
     const rootId = plan.sourceBookingId || rows[0]?.id || null;
-    const orders = rows.map((b) => seriesRow(b, rootId, bookingId));
+    const servicesByBooking = await servicesForBookings(rows.map((b) => b.id));
+    const orders = rows.map((b) => seriesRow(b, rootId, bookingId, servicesByBooking));
+    const customer = await db.users.findByPk(plan.customerId, {
+        attributes: ['id', 'firstName', 'lastName'],
+    });
     const { serializeRecurringPlan } = require('./recurringBookingService');
     return {
         plan: serializeRecurringPlan(plan),
@@ -224,6 +256,11 @@ async function getRecurringSeries({ bookingId = null, planId = null, customerId 
         tipSetBy: plan.tipUpdatedBy || null,
         tipUpdatedAt: plan.tipUpdatedAt || null,
         startedFrom: orders.find((o) => o.isStart) || null,
+        // What the series picks up each time (the latest order's services).
+        services: orders.length ? orders[orders.length - 1].services : [],
+        customer: customer
+            ? { id: customer.id, name: [customer.firstName, customer.lastName].filter(Boolean).join(' ') }
+            : null,
         orderCount: orders.length,
         orders,
     };
@@ -236,4 +273,5 @@ module.exports = {
     applyTipToOpenBooking,
     setRecurringPlanTip,
     getRecurringSeries,
+    servicesForBookings,
 };

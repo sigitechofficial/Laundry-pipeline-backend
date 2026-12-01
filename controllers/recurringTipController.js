@@ -55,3 +55,12 @@ exports.adminSeriesForOrder = async (req, res) => {
     const series = await recurringTipService.getRecurringSeries({ bookingId: Number(req.params.orderId) });
     return ResponseHelper.success(res, series ? 'Recurring series' : 'Not a recurring order', { series });
 };
+
+/** Customer: GET /customer/bookings/:bookingId/recurringSeries — every order of the series. */
+exports.customerSeries = async (req, res) => {
+    const series = await recurringTipService.getRecurringSeries({
+        bookingId: Number(req.params.bookingId),
+        customerId: req.user.id,
+    });
+    return ResponseHelper.success(res, series ? 'Recurring series' : 'Not a recurring order', { series });
+};

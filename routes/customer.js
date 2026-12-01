@@ -267,6 +267,13 @@ router.get(
     validateAccessToken,
     asyncMiddleware(customerOtherController.listCustomerRecurringPlans)
 );
+// Every order of the recurring series this order belongs to (the start order first)
+router.get(
+    '/bookings/:bookingId/recurringSeries',
+    validateAccessToken,
+    ownBooking,
+    asyncMiddleware(require('../controllers/recurringTipController').customerSeries)
+);
 // Change or remove (amount 0) the tip of a recurring series
 router.post(
     '/recurringPlan/tip',
