@@ -123,7 +123,7 @@ async function computeShopOrderDistances(
 
 /**
  * Admin "Assign shop" order: the shop that currently holds the order first,
- * then nearest to the pickup (unknown distance last), then the shop where the
+ * then shops offering every service on the order, then nearest to the pickup (unknown distance last), then the shop where the
  * customer has the most completed orders, then name.
  * Mutates and returns [shops].
  */
@@ -132,6 +132,10 @@ function sortAssignableShops(shops) {
     if (Boolean(a.isCurrentShop) !== Boolean(b.isCurrentShop)) {
       return a.isCurrentShop ? -1 : 1;
     }
+    // Shops that can't take the order (a service they don't offer) go last.
+    const aOk = a.offersAllServices !== false;
+    const bOk = b.offersAllServices !== false;
+    if (aOk !== bOk) return aOk ? -1 : 1;
     const ad = a.distanceKm == null ? Number.POSITIVE_INFINITY : Number(a.distanceKm);
     const bd = b.distanceKm == null ? Number.POSITIVE_INFINITY : Number(b.distanceKm);
     if (ad !== bd) return ad - bd;
