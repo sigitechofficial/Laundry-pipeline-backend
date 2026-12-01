@@ -90,6 +90,32 @@ const svc = require('../services/app/appReleaseService');
         models.appRelease.findOne = realFindOne;
     }
 
+    // Versions installed apps report, and the warning when "latest" is older than them
+    const hash = {};
+    const fakeRedis = {
+        isReady: true,
+        hIncrBy: async (k, f, n) => { hash[k] = hash[k] || {}; hash[k][f] = (Number(hash[k][f]) || 0) + n; },
+        expire: async () => true,
+        hGetAll: async (k) => hash[k] || {},
+    };
+    await svc.recordSeenVersion('customer', 'android', '5.0.5+11', { redis: fakeRedis });
+    await svc.recordSeenVersion('customer', 'android', '5.0.5', { redis: fakeRedis });
+    await svc.recordSeenVersion('customer', 'android', '5.0.4', { redis: fakeRedis });
+    await svc.recordSeenVersion('customer', 'android', 'junk', { redis: fakeRedis });
+    assert.deepStrictEqual(await svc.seenVersions('customer', 'android', { redis: fakeRedis }), [
+        { version: '5.0.5', opens: 2 },
+        { version: '5.0.4', opens: 1 },
+    ]);
+    const realFindAll = models.appRelease.findAll;
+    models.appRelease.findAll = async () => [{ app: 'customer', platform: 'android', latestVersion: '1.4.4', storeUrl: 'u' }];
+    try {
+        const [row] = await svc.listReleases({ redis: fakeRedis });
+        assert.strictEqual(row.highestSeenVersion, '5.0.5');
+        assert.strictEqual(row.latestBelowInstalled, true, '1.4.4 is older than what is installed');
+    } finally {
+        models.appRelease.findAll = realFindAll;
+    }
+
     console.log('appRelease.test.js: ok');
     process.exit(0);
 })().catch((err) => { console.error(err); process.exit(1); });

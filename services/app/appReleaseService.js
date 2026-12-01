@@ -85,11 +85,54 @@ async function findRow(app, platform) {
     return row;
 }
 
+const SEEN_TTL_SECONDS = 30 * 24 * 60 * 60;
+const seenKey = (app, platform) => `appver:seen:${app}:${platform}`;
+
+function redisClient(deps = {}) {
+    if (deps.redis !== undefined) return deps.redis;
+    try {
+        return require('../../redis/redis');
+    } catch (_) {
+        return null;
+    }
+}
+
+/**
+ * Count the version an installed app reports (last 30 days), so the admin page
+ * can show which versions are really in use. Never throws or delays the answer.
+ */
+async function recordSeenVersion(app, platform, version, deps = {}) {
+    const v = normalizeVersion(version);
+    const redis = redisClient(deps);
+    if (!v || !redis?.isReady) return;
+    try {
+        await redis.hIncrBy(seenKey(app, platform), v, 1);
+        await redis.expire(seenKey(app, platform), SEEN_TTL_SECONDS);
+    } catch (_) {
+        /* counting is best effort */
+    }
+}
+
+/** Versions in use for one app and platform, most opens first: [{ version, opens }]. */
+async function seenVersions(app, platform, deps = {}) {
+    const redis = redisClient(deps);
+    if (!redis?.isReady) return [];
+    try {
+        const all = await redis.hGetAll(seenKey(app, platform));
+        return Object.entries(all || {})
+            .map(([version, n]) => ({ version, opens: Number(n) || 0 }))
+            .sort((x, y) => y.opens - x.opens || compareVersions(y.version, x.version));
+    } catch (_) {
+        return [];
+    }
+}
+
 /** GET /app/version?app=&platform=&version= (public: the apps call it before sign-in). */
-async function versionStatus({ app, platform, version }) {
+async function versionStatus({ app, platform, version }, deps = {}) {
     const a = assertApp(app);
     const p = assertPlatform(platform);
     const row = await appRelease.findOne({ where: { app: a, platform: p } });
+    recordSeenVersion(a, p, version, deps).catch(() => {});
     return { app: a, platform: p, ...updateStatus(row, version) };
 }
 
@@ -109,9 +152,25 @@ function toAdminRow(row) {
     };
 }
 
-async function listReleases() {
+/**
+ * Admin list. Each row carries the versions installed apps report (last 30
+ * days) and a warning when the latest version set here is older than versions
+ * already in use (then nobody is offered the update).
+ */
+async function listReleases(deps = {}) {
     const rows = await appRelease.findAll({ order: [['app', 'ASC'], ['platform', 'ASC']] });
-    return rows.map(toAdminRow);
+    return Promise.all(rows.map(async (r) => {
+        const out = toAdminRow(r);
+        const seen = await seenVersions(out.app, out.platform, deps);
+        const highest = seen.reduce(
+            (best, s) => (!best || compareVersions(s.version, best) > 0 ? s.version : best), null);
+        out.seenVersions = seen.slice(0, 6);
+        out.highestSeenVersion = highest;
+        out.latestBelowInstalled = Boolean(
+            out.latestVersion && highest && compareVersions(out.latestVersion, highest) < 0
+        );
+        return out;
+    }));
 }
 
 function cleanVersionInput(value, label) {
@@ -215,4 +274,6 @@ module.exports = {
     listReleases,
     updateRelease,
     notifyUsers,
+    recordSeenVersion,
+    seenVersions,
 };
