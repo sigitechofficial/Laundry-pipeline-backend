@@ -143,8 +143,11 @@ async function createBooking(req, res) {
         collectionImageUrls,
     }, userId);
 
-    // Return response using ResponseHelper success method
-    return ResponseHelper.success(res, result.message, {});
+    // The new order, so the app can offer "Add to calendar" right away.
+    return ResponseHelper.success(res, result.message, {
+        bookingId: result.bookingId ?? null,
+        orderTrackId: result.orderTrackId ?? null,
+    });
 }
 
 /*

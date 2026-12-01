@@ -2426,6 +2426,8 @@ class CustomerOrderService {
                 ? "Booking Created. Agents will be notified when shops open."
                 : "Booking Created",
             agentBroadcastHeld,
+            bookingId: bookingData.id,
+            orderTrackId: ordertrackingNumber,
         };
     }
 
