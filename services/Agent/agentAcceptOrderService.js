@@ -270,13 +270,15 @@ async function acceptOrderForAgent(agentUserId, bookingId) {
     });
 
     // Auto-assign after accept — must not fail the accept itself
+    let autoAssigned = null;
     try {
         const autoAssignService = require("./autoAssignService");
-        await autoAssignService.tryAutoAssignAfterAccept({
+        const auto = await autoAssignService.tryAutoAssignAfterAccept({
             shopAgentId: shopOwnerUserId,
             bookingId: Number(bookingId),
             actedByUserId: Number(agentUserId),
         });
+        autoAssigned = await describeAutoAssignment(auto, shopOwnerUserId);
     } catch (autoErr) {
         console.error(
             "[acceptOrder] auto-assign after accept failed:",
@@ -289,6 +291,29 @@ async function acceptOrderForAgent(agentUserId, bookingId) {
         laundryShopId: shopAddress.id,
         bookingStatusId: 3,
         ...(capacity ? { capacity } : {}),
+        // A staff member the shop's auto-assign gave the job to (not the owner),
+        // so the app can say who and offer to keep, change or take it back.
+        autoAssigned,
+    };
+}
+
+/**
+ * { userId, name, pickup, delivery } when auto-assign gave the order to a staff
+ * member other than the shop owner; null otherwise (off, nobody free, owner fallback).
+ */
+async function describeAutoAssignment(auto, shopOwnerUserId) {
+    if (!auto || auto.skipped || auto.assignedTo == null) return null;
+    if (Number(auto.assignedTo) === Number(shopOwnerUserId)) return null;
+    const { users } = require("../../models");
+    const u = await users.findByPk(Number(auto.assignedTo), {
+        attributes: ["id", "firstName", "lastName"],
+    });
+    const scope = String(auto.scope || "both").toLowerCase();
+    return {
+        userId: Number(auto.assignedTo),
+        name: u ? [u.firstName, u.lastName].filter(Boolean).join(" ").trim() || `Staff #${u.id}` : `Staff #${auto.assignedTo}`,
+        pickup: scope === "pickup" || scope === "both",
+        delivery: scope === "delivery" || scope === "both",
     };
 }
 
@@ -310,4 +335,5 @@ async function acceptedByThisShop(bookingRow, shopAddressId) {
 module.exports = {
     acceptOrderForAgent,
     acceptedByThisShop,
+    describeAutoAssignment,
 };
