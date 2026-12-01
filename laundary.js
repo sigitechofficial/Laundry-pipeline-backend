@@ -396,6 +396,7 @@ app.get('/release.json', asyncMiddleware(async (req, res) => {
   return res.status(200).json(getDeploymentInfo());
 }));
 app.use('/ops', require('./routes/ops'));
+app.use('/app', require('./routes/appVersion'));
 app.use('/customer', customerRouter);
 app.use('/admin', adminRouter);
 app.use('/driver', driverRouter);
