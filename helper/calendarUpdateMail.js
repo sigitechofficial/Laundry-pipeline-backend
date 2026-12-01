@@ -7,7 +7,7 @@ const { generateCalendarUpdateTemplate } = require('./email');
  * The order is read when the mail is sent, so the email always has its latest times.
  * @param {Object} params
  * @param {number} params.bookingId
- * @param {'update'|'cancel'} params.kind
+ * @param {'new'|'update'|'cancel'} params.kind (new: the next order of a recurring series)
  * @param {string[]} [params.legs] legs whose time changed ('pickup' | 'delivery')
  */
 module.exports = async function ({ bookingId, kind = 'update', legs = [] }, deps = {}) {
@@ -45,7 +45,9 @@ module.exports = async function ({ bookingId, kind = 'update', legs = [] }, deps
   });
 
   const method = cancel ? 'CANCEL' : 'REQUEST';
-  const ics = cal.customerIcs(loaded, { method });
+  const changes = deps.calendarChanges || require('../services/calendar/calendarChangeService');
+  const sequence = await changes.nextSequence(bookingId, deps);
+  const ics = cal.customerIcs(loaded, { method, sequence });
   await send({
     from: {
       address: process.env.FROM_EMAIL || 'noreply@serviprapp.com',

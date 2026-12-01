@@ -22,6 +22,8 @@ module.exports = {
         // 'confirmation' | 'update' | 'cancel' | 'seen'
         lastKind: { type: Sequelize.STRING(16), allowNull: false },
         lastSentAt: { type: Sequelize.DATE, allowNull: true },
+        // SEQUENCE of the last .ics sent: the next one is always higher
+        lastSequence: { type: Sequelize.INTEGER, allowNull: true },
         createdAt: { type: Sequelize.DATE, allowNull: false },
         updatedAt: { type: Sequelize.DATE, allowNull: false },
       });

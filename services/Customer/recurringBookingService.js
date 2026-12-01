@@ -958,6 +958,10 @@ async function generateNextBookingFromCompleted({
 
     // Customer: their next order exists. Admins: nobody could be offered it.
     notifyCustomerRecurringCreated(created).catch(() => {});
+    // Customers who keep the series in their calendar get this order there too.
+    require('../calendar/calendarChangeService')
+      .announceRecurringOrder(created.id, source.id)
+      .catch((err) => console.warn('[calendar] recurring invite failed:', err?.message || err));
     if (assignmentResult.mode === 'held_no_agents') {
       try {
         const { alertAdminNoShopOnce } = require('./customerOrderService');

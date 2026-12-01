@@ -27,7 +27,7 @@ function loadImage(filePath, cid) {
  * @param {Object} data
  * @param {string} data.userName
  * @param {string} data.orderNumber
- * @param {'update'|'cancel'} data.kind
+ * @param {'new'|'update'|'cancel'} data.kind
  * @param {{label:string, when:string, changed:boolean}[]} data.legs
  */
 function generateCalendarUpdateTemplate(data) {
@@ -56,7 +56,10 @@ function generateCalendarUpdateTemplate(data) {
       </tr>`
     )
     .join('');
-  const intro = cancel
+  const fresh = kind === 'new';
+  const intro = fresh
+    ? `Your next recurring order <strong>#${esc(orderNumber)}</strong> is booked. Open the attached calendar file to add its pickup and delivery to your calendar.`
+    : cancel
     ? `Order <strong>#${esc(orderNumber)}</strong> has been cancelled. Open the attached calendar file and the pickup and delivery will be removed from your calendar.`
     : `The time of order <strong>#${esc(orderNumber)}</strong> has changed. Open the attached calendar file to move it in your calendar; if you added it from the app, tap <strong>Add to calendar</strong> on the order again.`;
   const html = `
@@ -97,7 +100,9 @@ function generateCalendarUpdateTemplate(data) {
 </html>
   `;
   return {
-    subject: cancel
+    subject: fresh
+      ? `Next order #${orderNumber} - add it to your calendar`
+      : cancel
       ? `Order #${orderNumber} cancelled - remove it from your calendar`
       : `New time for order #${orderNumber} - update your calendar`,
     html,

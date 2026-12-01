@@ -32,12 +32,13 @@ async function confirmationCalendar(bookingId, orderNumber, deps = {}) {
     const changes = deps.calendarChanges || require('../services/calendar/calendarChangeService');
     const loaded = await cal.loadBookingCalendar(bookingId, {}, deps);
     if (!loaded || cal.isCancelled(loaded.booking)) return null;
-    const ics = cal.customerIcs(loaded, { method: 'REQUEST' });
+    const sequence = await changes.nextSequence(bookingId, deps);
+    const ics = cal.customerIcs(loaded, { method: 'REQUEST', sequence });
     return {
       attachment: cal.icsAttachment(ics, { filename: `order-${orderNumber || bookingId}.ics` }),
       recordSent: () =>
         changes
-          .recordState(bookingId, cal.fingerprint(loaded.booking), 'confirmation', deps)
+          .recordState(bookingId, cal.fingerprint(loaded.booking), 'confirmation', deps, { sequence })
           .catch((err) => console.warn('[calendar] record failed:', err?.message || err)),
     };
   } catch (err) {

@@ -281,14 +281,14 @@ function customerCalendarJson(loaded, now = new Date()) {
  * with organizer and the customer as attendee so mail apps update the event
  * they already added instead of adding another.
  */
-function customerIcs(loaded, { method = 'REQUEST', now = new Date() } = {}) {
+function customerIcs(loaded, { method = 'REQUEST', now = new Date(), sequence = null } = {}) {
     const { booking: b } = loaded;
     const cancel = method === 'CANCEL' || isCancelled(b);
     const events = bookingEvents(b, { ...loaded, audience: 'customer' });
     const email = b.customer?.email || null;
     return buildIcs(events, {
         method: cancel ? 'CANCEL' : 'REQUEST',
-        sequence: sequenceAt(now),
+        sequence: Number.isInteger(sequence) ? sequence : sequenceAt(now),
         now,
         organizer: { email: ORGANIZER_EMAIL, name: BRAND },
         attendee: email ? { email, name: b.customer?.firstName || null } : null,

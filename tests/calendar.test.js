@@ -204,6 +204,17 @@ const TZ = 'Europe/London';
         assert.strictEqual(emails.length, 1);
     });
 
+    await test('SEQUENCE always goes up, even for two files in the same second', async () => {
+        let row = { lastSequence: null, update: async (v) => Object.assign(row, v) };
+        const deps = { models: { bookingCalendarState: { findOne: async () => row } } };
+        const now = new Date('2026-12-01T12:00:00Z');
+        const s1 = await changes.nextSequence(445, deps, now);
+        const s2 = await changes.nextSequence(445, deps, now);
+        const s3 = await changes.nextSequence(445, deps, new Date(now.getTime() - 60000));
+        assert.ok(s2 > s1 && s3 > s2, `${s1} ${s2} ${s3}`);
+        assert.strictEqual(row.lastSequence, s3);
+    });
+
     await test('feed links: https, webcal, Google and Outlook', () => {
         const l = feeds.feedLinks('abcdefghijklmnopqrstuvwxyz012345', 'https://api.example.com');
         assert.strictEqual(l.url, 'https://api.example.com/calendar/feed/abcdefghijklmnopqrstuvwxyz012345.ics');

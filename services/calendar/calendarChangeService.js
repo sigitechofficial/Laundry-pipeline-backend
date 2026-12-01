@@ -83,17 +83,31 @@ function changePushText(booking, legs, tz) {
  * Record what a customer's calendar was just sent (or that the order was seen
  * for the first time). Upsert by bookingId.
  */
-async function recordState(bookingId, fp, kind, deps = {}) {
+async function recordState(bookingId, fp, kind, deps = {}, { sequence = null } = {}) {
     const db = deps.models || models();
     const now = new Date();
+    const seq = Number.isInteger(sequence) ? { lastSequence: sequence } : {};
     const [row, created] = await db.bookingCalendarState.findOrCreate({
         where: { bookingId: Number(bookingId) },
-        defaults: { fingerprint: fp, lastKind: kind, lastSentAt: kind === 'seen' ? null : now },
+        defaults: { fingerprint: fp, lastKind: kind, lastSentAt: kind === 'seen' ? null : now, ...seq },
     });
     if (!created) {
-        await row.update({ fingerprint: fp, lastKind: kind, lastSentAt: kind === 'seen' ? row.lastSentAt : now });
+        await row.update({ fingerprint: fp, lastKind: kind, lastSentAt: kind === 'seen' ? row.lastSentAt : now, ...seq });
     }
     return row;
+}
+
+/**
+ * SEQUENCE for the next .ics of an order: the time now, but always above the
+ * last one sent (two sent in the same second must still differ, or calendars
+ * ignore the second). Remembered on the order's record when there is one.
+ */
+async function nextSequence(bookingId, deps = {}, now = new Date()) {
+    const db = deps.models || models();
+    const row = await db.bookingCalendarState.findOne({ where: { bookingId: Number(bookingId) } });
+    const seq = Math.max(cal.sequenceAt(now), Number(row?.lastSequence || 0) + 1);
+    if (row) await row.update({ lastSequence: seq });
+    return seq;
 }
 
 /** Move the record from `fromFp` to `toFp` only if nobody else did (true = ours to send). */
@@ -177,6 +191,31 @@ async function scanChanges({ since, now = new Date() } = {}, deps = {}) {
     return out;
 }
 
+/**
+ * A recurring series made its next order: when the customer's calendar has the
+ * previous order (they got its invite or added it from the app), send this one
+ * as an invite too and record it, so its own changes are announced later.
+ * @returns {Promise<boolean>} whether an invite was queued
+ */
+async function announceRecurringOrder(bookingId, previousBookingId, deps = {}) {
+    const db = deps.models || models();
+    if (!previousBookingId) return false;
+    const prev = await db.bookingCalendarState.findOne({ where: { bookingId: Number(previousBookingId) } });
+    if (!prev) return false;
+    if (await db.bookingCalendarState.findOne({ where: { bookingId: Number(bookingId) } })) return false;
+    const loaded = await cal.loadBookingCalendar(bookingId, {}, deps);
+    if (!loaded || cal.isCancelled(loaded.booking) || !loaded.booking.customer?.email) return false;
+    const fp = cal.fingerprint(loaded.booking);
+    await recordState(bookingId, fp, 'confirmation', deps);
+    const enqueue = deps.enqueueEmail || require('../email/emailOutbox').enqueueEmail;
+    await enqueue(
+        'calendarUpdate',
+        { bookingId: Number(bookingId), kind: 'new', legs: [] },
+        { dedupeKey: `calendar:${bookingId}:${fp}` }
+    );
+    return true;
+}
+
 let timer = null;
 let lastScanAt = null;
 let running = false;
@@ -209,7 +248,9 @@ module.exports = {
     decideChange,
     changePushText,
     recordState,
+    nextSequence,
     claim,
     scanChanges,
+    announceRecurringOrder,
     startCalendarChangeJob,
 };
