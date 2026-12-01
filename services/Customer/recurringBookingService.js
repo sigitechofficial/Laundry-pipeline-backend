@@ -1300,6 +1300,16 @@ async function listCustomerRecurringPlans(customerId) {
       orderTrackId,
       // What new orders of this series will carry (the series tip, else the latest order's).
       currentTipAmount: await effectiveSeriesTip(plan),
+      // The series' currency (its zone's), for showing the tip: { code, symbol }.
+      currency: await (async () => {
+        try {
+          const { bookingCurrency } = require('../../utils/zoneCurrency');
+          const c = await bookingCurrency(plan.sourceBookingId);
+          return { code: c.currencyCode || null, symbol: c.currencySymbol || null };
+        } catch (_) {
+          return null;
+        }
+      })(),
       canChangeTip: plain.status !== 'cancelled',
       // The order that started the series.
       startedFrom: start
