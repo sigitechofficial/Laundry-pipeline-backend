@@ -37,16 +37,13 @@ const {
  * Handles complete agent registration process for admin side
  */
 /**
- * Admin Add Shop status.
- * active  → approved now, shop can sign in.
- * inactive → pending, listed under Onboarding Requests until an admin approves.
- * Omitted / empty stays approved so older clients keep the previous behaviour.
+ * Admin Add Shop status: always pending. A shop added from the admin panel goes
+ * to Onboarding Requests and can sign in only once an admin approves it there
+ * (the same review as a shop that registers itself). The old "active" choice,
+ * which skipped the review, is no longer honoured from any client.
  */
-function resolveAdminRegistrationApproval(raw) {
-    const value = String(raw ?? '').trim().toLowerCase();
-    if (!value || value === 'active' || value === 'approved') return 'approved';
-    if (value === 'inactive' || value === 'pending') return 'pending';
-    throw new ValidationError('registrationStatus must be active or inactive');
+function resolveAdminRegistrationApproval(_raw) {
+    return 'pending';
 }
 
 class AgentRegistrationService {
