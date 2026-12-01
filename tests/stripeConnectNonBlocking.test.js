@@ -15,8 +15,9 @@ const assert = require('assert');
 // CI has no Stripe key, and the Stripe client refuses to start without one.
 // Every Stripe call here is replaced below, so a placeholder is enough.
 process.env.STRIPE_SECRET_KEY = process.env.STRIPE_SECRET_KEY || 'sk_test_unit_placeholder';
+// No database in CI: stand-in models (this test stubs what it uses).
+const models = require('./helpers/stubModels')();
 const stripe = require('../controllers/stripe');
-const models = require('../models');
 const authService = require('../services/Agent/authService');
 
 (async () => {

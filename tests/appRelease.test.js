@@ -8,7 +8,8 @@
  */
 
 const assert = require('assert');
-const models = require('../models');
+// No database in CI: stand-in models (this test stubs what it uses).
+const models = require('./helpers/stubModels')();
 const svc = require('../services/app/appReleaseService');
 
 (async () => {

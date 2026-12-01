@@ -8,6 +8,9 @@
  */
 
 const assert = require('assert');
+
+// No database in CI: stand-in models (only pure helpers are tested here).
+require('./helpers/stubModels')();
 const { parseTipAmount, MAX_TIP } = require('../services/Customer/recurringTipService');
 const { bookingTipAmountFromTips } = require('../utils/bookingTips');
 
