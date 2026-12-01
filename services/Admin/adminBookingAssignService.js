@@ -32,6 +32,7 @@ const {
     sortAssignableShops,
 } = require("../../utils/shopOrderDistanceRank");
 const agentBookingDeclineService = require("../Agent/agentBookingDeclineService");
+const { coverageForBooking, joinNames } = require("../../utils/shopServiceCoverage");
 const { notifyAdminBookingAssignment } = require("../../utils/bookingAdminAssignNotify");
 const { notifyBookingTakenByAgent } = require("../../utils/bookingTakenNotify");
 
@@ -183,6 +184,13 @@ class AdminBookingAssignService {
             null
         );
 
+        // Which of the order's services each shop does not offer: such a shop
+        // never saw the order and can't be given it (same rule as the broadcast).
+        const coverage = await coverageForBooking(
+            bookingRow.id,
+            shops.map((s) => s.userId)
+        );
+
         const shopList = [];
         for (const shop of shops) {
             if (Number(shop.zoneId) !== orderZoneId) {
@@ -227,9 +235,14 @@ class AdminBookingAssignService {
                 bookingRow.get({ plain: true }),
                 { excludeBookingId: bookingRow.id }
             ).catch(() => null);
+            const missingServices =
+                coverage.missingByOwner.get(Number(ownerId)) || [];
+            const offersAllServices = missingServices.length === 0;
             shopList.push({
                 laundryShopId: shop.id,
                 userId: ownerId,
+                offersAllServices,
+                missingServices,
                 zoneId: orderZoneId,
                 zoneName,
                 distanceKm,
@@ -243,7 +256,12 @@ class AdminBookingAssignService {
                     : null,
                 shopName: biz?.shopName || `Shop #${shop.id}`,
                 isOpenNow: openNow,
-                canAssign: !isCurrentShop,
+                canAssign: !isCurrentShop && offersAllServices,
+                cannotAssignReason: isCurrentShop
+                    ? "Already assigned to this shop"
+                    : offersAllServices
+                      ? null
+                      : `Doesn't offer ${joinNames(missingServices)}`,
                 isCurrentShop,
                 customerOrdersAtShop,
                 customerTotalOrdersAtShop,
@@ -280,6 +298,7 @@ class AdminBookingAssignService {
             collectionTimeFrom: bookingRow.collectionTimeFrom,
             collectionTimeTo: bookingRow.collectionTimeTo,
             shopCount: shopList.length,
+            requiredServices: coverage.required,
             // False when the pickup address has no coordinates → no distances.
             pickupHasCoords: shopList.some((s) => s.distanceKm != null),
             shops: shopList,
@@ -334,6 +353,21 @@ class AdminBookingAssignService {
         }
 
         const ownerId = shop.userId;
+
+        // The shop must offer every service on the order (the broadcast never
+        // showed it to a shop that doesn't, and it couldn't do the work).
+        const coverage = await coverageForBooking(bookingRow.id, [ownerId]);
+        const missing = coverage.missingByOwner.get(Number(ownerId)) || [];
+        if (missing.length) {
+            const biz = await bussinessInformation.findOne({
+                where: { shopAddressId: shop.id },
+                attributes: ["shopName"],
+            });
+            throw new ValidationError(
+                `${biz?.shopName || `Shop #${shop.id}`} doesn't offer ${joinNames(missing)}. ` +
+                    "Choose a shop that offers every service on this order."
+            );
+        }
 
         let previousOwnerUserId = null;
         if (bookingRow.laundryShopId) {
