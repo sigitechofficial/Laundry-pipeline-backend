@@ -267,6 +267,12 @@ router.get(
     validateAccessToken,
     asyncMiddleware(customerOtherController.listCustomerRecurringPlans)
 );
+// Change or remove (amount 0) the tip of a recurring series
+router.post(
+    '/recurringPlan/tip',
+    validateAccessToken,
+    asyncMiddleware(require('../controllers/recurringTipController').customerSetTip)
+);
 //Get Customer Cancellation History
 router.get('/cancellationHistory', validateAccessToken, asyncMiddleware(customerOtherController.getCustomerCancellationHistory));
 //Get Active Policies (cancellation, reschedule, no-show)
