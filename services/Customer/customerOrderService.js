@@ -3701,7 +3701,7 @@ class CustomerOrderService {
             ],
             attributes: includeAnswered
                 ? ['id', 'onHoldImg', 'description', 'customerResponse', 'noOfItems', 'serviceId', 'subCategoryId',
-                    'responseConformation', 'deleted', 'customerNote', 'createdAt', 'respondedAt', 'resolvedAt']
+                    'responseConformation', 'deleted', 'customerNote', 'returnReasonCode', 'createdAt', 'respondedAt', 'resolvedAt']
                 : ['id', 'onHoldImg', 'description', 'customerResponse', 'noOfItems', 'serviceId', 'subCategoryId'],
         });
 
@@ -3760,7 +3760,9 @@ class CustomerOrderService {
             throw new ValidationError("responses must be a non-empty array");
         }
 
-        // Validate all items first
+        // Validate all items first (a return may carry a reason: utils/onHoldReturnReasons.js)
+        const { cleanReturnReason, returnReasonLabel } = require('../../utils/onHoldReturnReasons');
+        const reasons = new Map();
         for (const r of responses) {
             const { customerResponse, onHoldId, note } = r ?? {};
             if (typeof customerResponse !== "boolean") {
@@ -3771,6 +3773,15 @@ class CustomerOrderService {
             }
             if (note != null && typeof note !== "string") {
                 throw new ValidationError("note must be a string when provided");
+            }
+            try {
+                reasons.set(onHoldId, cleanReturnReason({
+                    keep: customerResponse,
+                    code: r.returnReason,
+                    note,
+                }));
+            } catch (err) {
+                throw new ValidationError(err.message);
             }
         }
 
@@ -3808,6 +3819,8 @@ class CustomerOrderService {
 
             onHoldBooking.customerResponse = customerResponse;   // true = keep, false = remove
             onHoldBooking.responseConformation = true;
+            // Why it goes back uncleaned (none when kept).
+            onHoldBooking.returnReasonCode = reasons.get(onHoldId)?.code || null;
             onHoldBooking.respondedAt = new Date();
 
             // The customer's note has its own column, so the shop's issue text
@@ -3823,6 +3836,8 @@ class CustomerOrderService {
                 id: onHoldBooking.id,
                 bookingId: onHoldBooking.bookingId,
                 customerResponse: onHoldBooking.customerResponse,
+                returnReason: onHoldBooking.returnReasonCode,
+                returnReasonLabel: returnReasonLabel(onHoldBooking.returnReasonCode),
                 updatedAt: onHoldBooking.updatedAt
             });
         }
@@ -3862,10 +3877,25 @@ class CustomerOrderService {
         const shopUserId = bookingFind.laundryShop?.userId;
         if (shopUserId) {
             const { sendNotification } = require('../../utils/notification');
+            const { onHoldAnswerSummary } = require('../../utils/onHoldSummary');
+            let body = `Order ${bookingFind.orderTrackId || bookingId}: the customer has answered the on-hold item(s)`;
+            try {
+                const answered = await OnHoldConfirmation.findAll({
+                    where: { bookingId, deleted: false },
+                    include: [
+                        { model: service, attributes: ['id', 'name'], paranoid: false, required: false },
+                        { model: subCategories, attributes: ['id', 'name'], paranoid: false, required: false },
+                    ],
+                    order: [['id', 'ASC']],
+                });
+                body = onHoldAnswerSummary(answered, bookingFind.orderTrackId || bookingId);
+            } catch (err) {
+                console.warn('[onHold] answer summary failed:', err?.message || err);
+            }
             sendNotification(
                 shopUserId,
                 "Customer answered on-hold items",
-                `Order ${bookingFind.orderTrackId || bookingId}: the customer has answered the on-hold item(s)`,
+                body,
                 { bookingId: String(bookingId), type: "on_hold_response" }
             );
         }

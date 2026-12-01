@@ -1,5 +1,7 @@
 'use strict';
 
+const { returnReasonLabel } = require('./onHoldReturnReasons');
+
 /**
  * On-hold items, put in words for the customer (push, email) and the admin
  * (list reason, report, order detail).
@@ -82,11 +84,38 @@ function toAdminOnHoldItem(row) {
         customerKeeps: answered ? Boolean(r.customerResponse) : null,
         customerAnswer: answerText(r),
         customerNote: (r.customerNote && String(r.customerNote).trim()) || legacyCustomerNote,
+        returnReason: answered && !r.customerResponse ? r.returnReasonCode || null : null,
+        returnReasonLabel:
+            answered && !r.customerResponse ? returnReasonLabel(r.returnReasonCode) : null,
         heldAt: r.createdAt || null,
         respondedAt: r.respondedAt || (answered ? r.updatedAt || null : null),
         resolvedAt: r.resolvedAt || null,
         handledByShop: Boolean(r.deleted),
     };
+}
+
+/**
+ * Push text for the shop once every item is answered: how many to clean, and
+ * each one to return uncleaned with the customer's reason.
+ * "Order #12-345: clean 2 · return uncleaned 1: Dry Clean · Silk Shirt (I'll get it cleaned elsewhere)"
+ */
+function onHoldAnswerSummary(rows, orderTrackId) {
+    const list = (rows || []).map(plainRow).filter((r) => !r.deleted && r.responseConformation);
+    const keep = list.filter((r) => r.customerResponse);
+    const back = list.filter((r) => !r.customerResponse);
+    const parts = [];
+    if (keep.length) parts.push(`clean ${keep.length}`);
+    if (back.length) {
+        const named = back
+            .map((r) => {
+                const why = returnReasonLabel(r.returnReasonCode);
+                return why ? `${itemLabel(r)} (${why})` : itemLabel(r);
+            })
+            .join('; ');
+        parts.push(`return uncleaned ${back.length}: ${named}`);
+    }
+    const head = `Order #${orderTrackId}`;
+    return parts.length ? `${head}: ${parts.join(' · ')}` : `${head}: the customer has answered the on-hold item(s)`;
 }
 
 /** Push text for the customer, naming the item and the issue. */
@@ -108,4 +137,5 @@ module.exports = {
     answerText,
     toAdminOnHoldItem,
     onHoldPushBody,
+    onHoldAnswerSummary,
 };

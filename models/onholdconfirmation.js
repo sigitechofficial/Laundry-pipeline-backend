@@ -34,6 +34,11 @@ module.exports = (sequelize, DataTypes) => {
       type:DataTypes.BOOLEAN,
       defaultValue:false
     },
+    // Why the customer wants it returned uncleaned (utils/onHoldReturnReasons.js).
+    returnReasonCode: {
+      type: DataTypes.STRING(32),
+      allowNull: true,
+    },
     responseConformation:{
       type:DataTypes.BOOLEAN,
       defaultValue:false,

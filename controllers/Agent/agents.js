@@ -4400,7 +4400,7 @@ exports.invoiceCreation = async (req, res) => {
             {
                 model: OnHoldConfirmation,
                 required: false,
-                attributes: ["id", "description", "serviceId", "subCategoryId", "bookingId", "onHoldImg", "customerResponse", "responseConformation", "deleted", "noOfItems"],
+                attributes: ["id", "description", "serviceId", "subCategoryId", "bookingId", "onHoldImg", "customerResponse", "responseConformation", "deleted", "noOfItems", "customerNote", "returnReasonCode"],
                 include: [
                     { model: service, attributes: ["id", "name"] },
                     { model: subCategories, attributes: ["id", "name", "price"] },
@@ -5077,7 +5077,7 @@ exports.rejectedServiceItems = async (req, res) => {
                 attributes: ['id', 'name', 'price', 'unitCount']
             }
         ],
-        attributes: ['id', 'noOfItems', 'description', 'serviceId', 'subCategoryId', 'customerResponse', 'responseConformation', 'deleted', 'customerNote', 'respondedAt']
+        attributes: ['id', 'noOfItems', 'description', 'serviceId', 'subCategoryId', 'customerResponse', 'responseConformation', 'deleted', 'customerNote', 'returnReasonCode', 'respondedAt']
     })
 
     // Shop app builds before customerNote read the customer's note from the
@@ -5087,6 +5087,12 @@ exports.rejectedServiceItems = async (req, res) => {
         const note = typeof r.customerNote === 'string' ? r.customerNote.trim() : '';
         if (note && !(r.description || '').includes(`Customer: ${note}`)) {
             r.description = r.description ? `${r.description}\nCustomer: ${note}` : `Customer: ${note}`;
+        }
+        // Why the customer wants it back uncleaned; older shop builds read it from description.
+        const { returnReasonLabel } = require('../../utils/onHoldReturnReasons');
+        r.returnReasonLabel = r.responseConformation && !r.customerResponse ? returnReasonLabel(r.returnReasonCode) : null;
+        if (r.returnReasonLabel && !(r.description || '').includes(`Return reason: ${r.returnReasonLabel}`)) {
+            r.description = `${r.description || ''}\nReturn reason: ${r.returnReasonLabel}`.trim();
         }
         return r;
     });
