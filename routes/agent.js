@@ -954,6 +954,11 @@ router.get(
     validateAccessToken,
     asyncMiddleware(require('../controllers/calendarController').agentFeed)
 );
+router.get(
+    "/calendar-feed/events",
+    validateAccessToken,
+    asyncMiddleware(require('../controllers/calendarController').agentFeedEvents)
+);
 router.post(
     "/calendar-feed/reset",
     validateAccessToken,

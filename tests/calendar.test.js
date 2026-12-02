@@ -269,6 +269,36 @@ const TZ = 'Europe/London';
         assert.ok(!ics.includes('ORGANIZER'), 'feeds are not invitations');
     });
 
+    await test('shop app JSON: uid per leg, ISO times, version changes only when the job changes', async () => {
+        const db = require('../models');
+        db.users.findByPk = async () => ({ id: 31, classifiedAsId: 1, roleId: 6, employeeOff: 5 });
+        db.addressDb.findAll = async () => [{ id: 16 }];
+        let b = booking();
+        db.booking.findAll = async () => [b];
+        const deps = {
+            timeZoneFor: async () => TZ,
+            servicesFor: async () => new Map([[445, [{ name: 'Wash' }]]]),
+            shopNames: async () => new Map([[16, 'Clean Co']]),
+            now: new Date('2026-07-01T00:00:00Z'),
+        };
+        const one = await feeds.feedEventsJson(31, deps);
+        assert.strictEqual(one.scope, 'mine');
+        assert.strictEqual(one.calendarName, 'My Just Dry Cleans jobs');
+        assert.deepStrictEqual(one.events.map((e) => e.leg), ['pickup'], 'driver 31 has only the pickup');
+        const e = one.events[0];
+        assert.strictEqual(e.uid, 'order-445-pickup@justdrycleans.com');
+        assert.strictEqual(e.bookingId, 445);
+        assert.strictEqual(e.start, '2026-07-14T08:00:00.000Z');
+        assert.ok(/^[0-9a-f]{16}$/.test(e.version));
+        const again = await feeds.feedEventsJson(31, deps);
+        assert.strictEqual(again.events[0].version, e.version, 'same job, same version');
+        b = booking({ collectionTimeFrom: '10:00:00', collectionTimeTo: '12:00:00' });
+        const moved = await feeds.feedEventsJson(31, deps);
+        assert.notStrictEqual(moved.events[0].version, e.version, 'moved time, new version');
+        db.users.findByPk = async () => ({ id: 9, classifiedAsId: 2 });
+        assert.strictEqual(await feeds.feedEventsJson(9, deps), null, 'zone admins get no shop jobs');
+    });
+
     await test('a plain .ics without options is valid PUBLISH', () => {
         const ics = buildIcs([], {});
         assert.ok(ics.startsWith('BEGIN:VCALENDAR\r\nVERSION:2.0\r\n'));

@@ -127,15 +127,16 @@ const cache = new Map();
  * The .ics text for a feed token, or null when the link is unknown, reset, or
  * its account can no longer see shop jobs.
  */
-async function feedIcs(token, deps = {}) {
+/**
+ * The jobs a shop user's calendar shows, worked out now (role, assignments):
+ * owners and managers every leg of the shop, drivers their own. Null when the
+ * account can no longer see shop jobs (removed, or not shop staff).
+ * @returns {Promise<null | {scope:string, name:string, events:object[]}>}
+ */
+async function feedEventsForUser(userId, deps = {}) {
     const db = deps.models || models();
     const now = deps.now || new Date();
-    const hit = cache.get(token);
-    if (hit && now.getTime() - hit.at < CACHE_MS) return hit.ics;
-
-    const row = await db.calendarFeedToken.findOne({ where: { token: String(token), revokedAt: null } });
-    if (!row) return null;
-    const user = await db.users.findByPk(row.userId, {
+    const user = await db.users.findByPk(userId, {
         attributes: ['id', 'firstName', 'classifiedAsId', 'roleId', 'employeeOff', 'status'],
     });
     const ctx = require('../../utils/shopAgentContext');
@@ -163,7 +164,9 @@ async function feedIcs(token, deps = {}) {
     for (const b of rows) {
         try {
             const tz = await (deps.timeZoneFor || cal.timeZoneFor)(b);
-            events.push(...feedEventsFor(b, { scope, userId: user.id, tz, services: services.get(Number(b.id)) || [] }));
+            for (const e of feedEventsFor(b, { scope, userId: user.id, tz, services: services.get(Number(b.id)) || [] })) {
+                events.push({ ...e, bookingId: Number(b.id) });
+            }
         } catch (err) {
             console.warn(`[calendarFeed] booking=${b.id} skipped:`, err?.message || err);
         }
@@ -171,13 +174,61 @@ async function feedIcs(token, deps = {}) {
     const name = scope === 'shop'
         ? `${shopName || cal.BRAND} jobs`
         : `My ${cal.BRAND} jobs`;
+    return { scope, name, events };
+}
+
+/**
+ * The .ics text for a feed token, or null when the link is unknown, reset, or
+ * its account can no longer see shop jobs.
+ */
+async function feedIcs(token, deps = {}) {
+    const db = deps.models || models();
+    const now = deps.now || new Date();
+    const hit = cache.get(token);
+    if (hit && now.getTime() - hit.at < CACHE_MS) return hit.ics;
+
+    const row = await db.calendarFeedToken.findOne({ where: { token: String(token), revokedAt: null } });
+    if (!row) return null;
+    const feed = await feedEventsForUser(row.userId, { ...deps, now });
+    if (!feed) return null;
     const { buildIcs } = require('../../utils/icsCalendar');
-    const ics = buildIcs(events, { method: 'PUBLISH', name, sequence: cal.sequenceAt(now), now });
+    const ics = buildIcs(feed.events, { method: 'PUBLISH', name: feed.name, sequence: cal.sequenceAt(now), now });
 
     row.update({ lastUsedAt: now }).catch(() => {});
     cache.set(token, { at: now.getTime(), ics });
     if (cache.size > 500) cache.delete(cache.keys().next().value);
     return ics;
+}
+
+/**
+ * The same jobs as JSON for the shop app, which writes them into the phone's
+ * own calendar and keeps them right (GET /agent/calendar-feed/events).
+ * Each event: uid (stable per order and leg), times as ISO instants, and a
+ * version that changes whenever anything shown about it changes.
+ */
+async function feedEventsJson(userId, deps = {}) {
+    const feed = await feedEventsForUser(userId, deps);
+    if (!feed) return null;
+    const crypto = require('crypto');
+    return {
+        scope: feed.scope,
+        calendarName: feed.name,
+        events: feed.events.map((e) => {
+            const out = {
+                uid: e.uid,
+                bookingId: e.bookingId,
+                leg: e.leg,
+                title: e.summary,
+                description: e.description,
+                location: e.location,
+                start: e.start.toISOString(),
+                end: e.end.toISOString(),
+                alarmMinutes: e.alarmMinutes,
+            };
+            out.version = crypto.createHash('sha1').update(JSON.stringify(out)).digest('hex').slice(0, 16);
+            return out;
+        }),
+    };
 }
 
 module.exports = {
@@ -188,5 +239,7 @@ module.exports = {
     getOrCreateFeed,
     resetFeed,
     feedIcs,
+    feedEventsForUser,
+    feedEventsJson,
     _cache: cache,
 };

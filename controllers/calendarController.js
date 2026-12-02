@@ -35,6 +35,16 @@ exports.agentResetFeed = async (req, res) => {
     return ResponseHelper.success(res, 'New calendar link made. The old link no longer works.', data);
 };
 
+/**
+ * Shop app: GET /agent/calendar-feed/events — this user's jobs as JSON, for
+ * "Keep my jobs in this phone's calendar".
+ */
+exports.agentFeedEvents = async (req, res) => {
+    const data = await feeds.feedEventsJson(req.user.id);
+    if (!data) throw new NotFoundError('No shop jobs for this account');
+    return ResponseHelper.success(res, 'Calendar jobs', data);
+};
+
 /** Public: GET /calendar/feed/:token.ics — what calendar apps subscribe to. */
 exports.publicFeed = async (req, res) => {
     const token = String(req.params.token || '').replace(/\.ics$/i, '');
