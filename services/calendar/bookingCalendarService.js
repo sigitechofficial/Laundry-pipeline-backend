@@ -77,6 +77,14 @@ function formatAddress(addr) {
         .join(', ');
 }
 
+/** How the order's own clock is named for people: 'UK time', else the zone's city. */
+function zoneLabel(tz) {
+    if (!tz) return '';
+    if (tz === 'Europe/London') return 'UK time';
+    const city = String(tz).split('/').pop().replace(/_/g, ' ');
+    return `${city} time`;
+}
+
 function sequenceAt(at = new Date()) {
     const t = at instanceof Date ? at.getTime() : new Date(at).getTime();
     return Math.max(0, Math.floor((t - SEQUENCE_EPOCH) / 1000));
@@ -144,7 +152,7 @@ function bookingEvents(b, ctx) {
             if (audience === 'shop') {
                 summary = `${Leg} #${ref}${customerFirst ? ` · ${customerFirst}` : ''}`;
                 description = [
-                    `${Leg} window ${windowText} (${ctx.tz})`,
+                    `${Leg} window ${windowText} ${zoneLabel(ctx.tz)}`,
                     services.length ? `Services: ${services.join(', ')}` : null,
                     l.how ? `Instructions: ${l.how}` : null,
                     b.driverInstruction ? `Note: ${b.driverInstruction}` : null,
@@ -154,7 +162,9 @@ function bookingEvents(b, ctx) {
             } else {
                 summary = `${BRAND} ${l.leg} · Order #${ref}`;
                 description = [
-                    `${Leg} window ${windowText}`,
+                    // The event itself shows in the phone's own time; this line is the
+                    // booked window, so it says whose clock it is.
+                    `${Leg} window ${windowText} ${zoneLabel(ctx.tz)}`,
                     services.length ? `Services: ${services.join(', ')}` : null,
                     ctx.shopName ? `Shop: ${ctx.shopName}` : null,
                     l.leg === 'pickup' ? 'Please have your items ready.' : 'Your clean items are on the way in this window.',
@@ -164,6 +174,8 @@ function bookingEvents(b, ctx) {
             return {
                 uid: legUid(b.id, l.leg),
                 leg: l.leg,
+                zoneDay: l.w.day,
+                zoneWindow: windowText,
                 start: l.w.start,
                 end: l.w.end,
                 summary: cancelled ? `Cancelled: ${summary}` : summary,
@@ -261,6 +273,7 @@ function customerCalendarJson(loaded, now = new Date()) {
         bookingId: b.id,
         orderNumber: b.orderTrackId || String(b.id),
         timeZone: tz,
+        zoneLabel: zoneLabel(tz),
         cancelled: isCancelled(b),
         events: events.map((e) => ({
             id: e.uid,
@@ -271,6 +284,8 @@ function customerCalendarJson(loaded, now = new Date()) {
             start: e.start.toISOString(),
             end: e.end.toISOString(),
             alarmMinutes: e.alarmMinutes,
+            // The booked window on the order's own clock (e.g. 09:00–11:00 UK time).
+            zoneWindow: e.zoneWindow,
             past: e.end.getTime() <= now.getTime(),
         })),
     };
@@ -314,6 +329,7 @@ module.exports = {
     windowInstants,
     formatAddress,
     sequenceAt,
+    zoneLabel,
     legUid,
     isCancelled,
     bookingEvents,

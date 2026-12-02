@@ -127,7 +127,8 @@ async function announce(loaded, change, deps = {}) {
     if (b.customer?.email) {
         await enqueue(
             'calendarUpdate',
-            { bookingId: b.id, kind: change.kind, legs: change.legs || [] },
+            // email: the outbox's recipient (it queues nothing without one)
+            { email: b.customer.email, bookingId: b.id, kind: change.kind, legs: change.legs || [] },
             { dedupeKey: `calendar:${b.id}:${fp}` }
         );
     }
@@ -210,7 +211,7 @@ async function announceRecurringOrder(bookingId, previousBookingId, deps = {}) {
     const enqueue = deps.enqueueEmail || require('../email/emailOutbox').enqueueEmail;
     await enqueue(
         'calendarUpdate',
-        { bookingId: Number(bookingId), kind: 'new', legs: [] },
+        { email: loaded.booking.customer.email, bookingId: Number(bookingId), kind: 'new', legs: [] },
         { dedupeKey: `calendar:${bookingId}:${fp}` }
     );
     return true;

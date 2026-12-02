@@ -130,6 +130,18 @@ const TZ = 'Europe/London';
         assert.strictEqual(att.content_type, 'text/calendar');
     });
 
+    await test('the booked window says whose clock it is (UK time), app gets it too', () => {
+        assert.strictEqual(cal.zoneLabel('Europe/London'), 'UK time');
+        assert.strictEqual(cal.zoneLabel('America/New_York'), 'New York time');
+        const ev = cal.bookingEvents(booking(), { tz: TZ });
+        assert.ok(ev[0].description.startsWith('Pickup window 09:00–11:00 UK time'), ev[0].description);
+        const shop = cal.bookingEvents(booking(), { tz: TZ, audience: 'shop' });
+        assert.ok(shop[0].description.startsWith('Pickup window 09:00–11:00 UK time'));
+        const data = cal.customerCalendarJson({ booking: booking(), tz: TZ, services: [] });
+        assert.strictEqual(data.zoneLabel, 'UK time');
+        assert.strictEqual(data.events[0].zoneWindow, '09:00–11:00');
+    });
+
     await test('app JSON: ISO instants, zone, past flag', () => {
         const data = cal.customerCalendarJson(
             { booking: booking(), tz: TZ, services: [], shopName: null },
@@ -196,7 +208,7 @@ const TZ = 'Europe/London';
         const r1 = await changes.scanChanges({ since: now, now }, deps);
         assert.deepStrictEqual(r1, { checked: 1, updates: 1, cancels: 0 });
         assert.strictEqual(emails[0].t, 'calendarUpdate');
-        assert.deepStrictEqual(emails[0].p, { bookingId: 445, kind: 'update', legs: ['pickup'] });
+        assert.deepStrictEqual(emails[0].p, { email: 'sara@example.com', bookingId: 445, kind: 'update', legs: ['pickup'] });
         assert.strictEqual(pushes[0][0], 77);
         assert.strictEqual(pushes[0][3].type, 'BOOKING_TIME_CHANGED');
         const r2 = await changes.scanChanges({ since: now, now }, deps);
