@@ -1,5 +1,6 @@
 const ResponseHelper = require("../../utils/responseHelper");
 const agentSettlementService = require("../../services/Agent/agentSettlementService");
+const { getConnectBankSummary } = require("../../services/Agent/payoutBankSummary");
 
 /** Zone managers are limited to their own zone's shops; platform admins → null (all). */
 const { scopedZoneOf: scopedZone } = require("../../services/Admin/adminShopZoneScope");
@@ -225,6 +226,19 @@ exports.getShopPayoutAccount = async (req, res) => {
     await shopInScope(req);
     const data = await agentWithdrawalService.getShopPayoutAccount(req.params.shopId);
     return ResponseHelper.success(res, "Shop payout account", data);
+};
+
+/** GET /admin/shops/:shopId/payout-account/bank — read-only bank summary from Stripe. */
+exports.getShopPayoutBank = async (req, res) => {
+    await shopInScope(req);
+    const account = await agentWithdrawalService.getShopPayoutAccount(req.params.shopId);
+    const bank = await getConnectBankSummary(account.connectAccountId);
+    return ResponseHelper.success(res, "Shop payout bank", {
+        shopId: account.shopId,
+        connectAccountId: account.connectAccountId,
+        canReceiveTransfers: account.canReceiveTransfers,
+        bank,
+    });
 };
 
 exports.ensureShopPayoutAccount = async (req, res) => {

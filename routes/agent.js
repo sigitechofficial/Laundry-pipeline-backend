@@ -192,6 +192,15 @@ router.get(
     asyncMiddleware(agentAuthController.generateStripeOnboardingLink)
 );
 
+// Read-only payout account for the signed-in owner's own shop: Stripe Connect
+// status plus the bank (bank name, sort code, last 4) added in Stripe onboarding.
+router.get(
+    "/payoutAccount",
+    validateAccessToken,
+    requireShopOwner,
+    asyncMiddleware(require("../controllers/Agent/payoutAccountController").getMyPayoutAccount)
+);
+
 //!-----------------------------------------------------------Drawer-----------------------------------------------------------------------//
 //get Profile
 router.get(

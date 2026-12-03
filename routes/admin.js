@@ -885,6 +885,11 @@ router.get(
     '/shops/:shopId/payout-account',
     asyncMiddleware(agentSettlementController.getShopPayoutAccount)
 )
+// Read-only: the bank the shop added in Stripe onboarding (name, sort code, last 4).
+router.get(
+    '/shops/:shopId/payout-account/bank',
+    asyncMiddleware(agentSettlementController.getShopPayoutBank)
+)
 router.post(
     '/shops/:shopId/payout-account/ensure',
     asyncMiddleware(agentSettlementController.ensureShopPayoutAccount)
