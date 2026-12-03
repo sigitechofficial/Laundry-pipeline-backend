@@ -200,6 +200,13 @@ router.get(
     requireShopOwner,
     asyncMiddleware(require("../controllers/Agent/payoutAccountController").getMyPayoutAccount)
 );
+// One-time Stripe Express Dashboard link to change the bank (null → use onboarding).
+router.get(
+    "/payoutAccount/manageLink",
+    validateAccessToken,
+    requireShopOwner,
+    asyncMiddleware(require("../controllers/Agent/payoutAccountController").getMyPayoutManageLink)
+);
 
 //!-----------------------------------------------------------Drawer-----------------------------------------------------------------------//
 //get Profile

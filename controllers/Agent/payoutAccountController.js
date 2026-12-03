@@ -12,9 +12,9 @@ const { shopAgentIdFromReq } = require('../../utils/shopAgentContext');
 const { bussinessInformation } = require('../../models');
 const { NotFoundError, UnauthorizedError } = require('../../middlewares/universalErrorHandler');
 const agentWithdrawalService = require('../../services/Agent/agentWithdrawalService');
-const { getConnectBankSummary } = require('../../services/Agent/payoutBankSummary');
+const { getConnectBankSummary, createBankManageLink } = require('../../services/Agent/payoutBankSummary');
 
-const getMyPayoutAccount = async (req, res) => {
+const myShopPayoutAccount = async (req) => {
     const shopOwnerId = shopAgentIdFromReq(req);
     if (!shopOwnerId) throw new UnauthorizedError('Sign in as the shop owner to see payout details');
 
@@ -25,9 +25,28 @@ const getMyPayoutAccount = async (req, res) => {
     });
     if (!biz) throw new NotFoundError('Business information not found for this shop');
 
-    const account = await agentWithdrawalService.getShopPayoutAccount(biz.id);
+    return agentWithdrawalService.getShopPayoutAccount(biz.id);
+};
+
+const getMyPayoutAccount = async (req, res) => {
+    const account = await myShopPayoutAccount(req);
     const bank = await getConnectBankSummary(account.connectAccountId);
     return ResponseHelper.success(res, 'Payout account', { ...account, bank });
 };
 
-module.exports = { getMyPayoutAccount };
+/**
+ * GET /agent/payoutAccount/manageLink — where "Change bank account" goes.
+ * A shop that finished Stripe onboarding gets a one-time Stripe Express
+ * Dashboard link (bank can be changed there). Otherwise url is null and the
+ * app opens the existing onboarding link, which is left unchanged.
+ */
+const getMyPayoutManageLink = async (req, res) => {
+    const account = await myShopPayoutAccount(req);
+    const url = await createBankManageLink(account.connectAccountId);
+    return ResponseHelper.success(res, url ? 'Stripe dashboard link' : 'Use Stripe onboarding', {
+        url,
+        kind: url ? 'dashboard' : 'onboarding',
+    });
+};
+
+module.exports = { getMyPayoutAccount, getMyPayoutManageLink };

@@ -88,7 +88,26 @@ async function getConnectBankSummary(connectAccountId, { stripe = null } = {}) {
     }
 }
 
+/**
+ * One-time link to the shop's Stripe Express Dashboard, where a shop that has
+ * finished onboarding changes its bank. Stripe makes these only for accounts
+ * that finished onboarding; otherwise (or on any Stripe error) this returns
+ * null and the app uses the existing onboarding link instead. Never throws.
+ */
+async function createBankManageLink(connectAccountId, { stripe = null } = {}) {
+    if (!connectAccountId) return null;
+    try {
+        const client = stripe || stripeClient();
+        const link = await client.accounts.createLoginLink(connectAccountId);
+        return link && link.url ? link.url : null;
+    } catch (err) {
+        console.warn(`[payout-bank] Stripe login link failed for ${connectAccountId}:`, err.message);
+        return null;
+    }
+}
+
 module.exports = {
+    createBankManageLink,
     formatSortCode,
     mapBankAccount,
     summarizeExternalAccounts,

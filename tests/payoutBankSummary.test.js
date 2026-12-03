@@ -13,6 +13,7 @@ const {
     mapBankAccount,
     summarizeExternalAccounts,
     getConnectBankSummary,
+    createBankManageLink,
 } = require('../services/Agent/payoutBankSummary');
 
 const ukBank = {
@@ -81,6 +82,19 @@ const ukBank = {
     console.warn = origWarn;
     assert.strictEqual(failed.hasBankAccount, false);
     assert.ok(failed.error);
+
+    // Change-bank link: Express dashboard login link, null when Stripe refuses.
+    assert.strictEqual(await createBankManageLink(null, { stripe }), null);
+    const linking = { accounts: { createLoginLink: async (id) => {
+        assert.strictEqual(id, 'acct_1');
+        return { url: 'https://connect.stripe.com/express/x' };
+    } } };
+    assert.strictEqual(await createBankManageLink('acct_1', { stripe: linking }),
+        'https://connect.stripe.com/express/x');
+    const refusing = { accounts: { createLoginLink: async () => { throw new Error('not onboarded'); } } };
+    console.warn = () => {};
+    assert.strictEqual(await createBankManageLink('acct_1', { stripe: refusing }), null);
+    console.warn = origWarn;
 
     console.log('payoutBankSummary: all assertions passed');
 })().catch((e) => { console.error(e); process.exit(1); });
