@@ -411,7 +411,14 @@ async function getCustomerSummary(customerId, { currency } = {}) {
     const byCurrency = new Map();
     for (const it of items) byCurrency.set(it.currency, round((byCurrency.get(it.currency) || 0) + it.amount));
     const totals = [...byCurrency.entries()].map(([code, amount]) => ({ currency: code, amount }));
-    const want = currency ? String(currency).toUpperCase() : totals[0]?.currency || null;
+    let want = currency ? String(currency).toUpperCase() : totals[0]?.currency || null;
+    if (!want) {
+      // Nothing owed: still say "£0.00" in the currency of the customer's latest order.
+      const last = await db.booking.findOne({ where: { customerId }, attributes: ['zoneId'], order: [['id', 'DESC']], raw: true });
+      if (last?.zoneId) {
+        try { want = await require('../utils/zoneCurrency').zoneCurrencyCode(last.zoneId); } catch (_) { want = null; }
+      }
+    }
     const total = want ? byCurrency.get(want) || 0 : 0;
     const orderCount = new Set(items.map((i) => i.sourceBookingId)).size;
     const blockThreshold = await cashBlockThreshold();
