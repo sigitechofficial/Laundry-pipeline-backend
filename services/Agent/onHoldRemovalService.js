@@ -223,6 +223,9 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
                 done.push(hold.id);
             } else if (status === "unset") {
                 legacy.push(hold);
+            } else if (options.length === 0) {
+                // The shop already took the item off the invoice: nothing left to remove.
+                done.push(hold.id);
             } else {
                 // The chosen line changed or is gone: never guess, ask the shop / admin.
                 needsChoice.push({ id: hold.id, key, lineStatus: status });
