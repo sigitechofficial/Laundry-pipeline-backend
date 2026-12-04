@@ -6014,6 +6014,17 @@ exports.printLabelData = async (req, res) => {
 
     const selectedServices = bookingData.customerSelectedServices || [];
 
+    // What the customer chose in the app per service (wash type, temperature, detergent,
+    // instructions): printed bold on every garment tag of that service.
+    let preferenceLinesFor = () => [];
+    try {
+        const declared = await require("../../services/Agent/customerDeclaredServicesService")
+            .getCustomerDeclaredServices(bookingData.id);
+        preferenceLinesFor = require("../../utils/printLabelPreferences").buildPreferenceLinesByService(declared);
+    } catch (err) {
+        console.warn(`[printLabelData] booking ${bookingData.id}: customer preferences not added:`, err?.message || err);
+    }
+
     // Tags per line = line quantity × catalog unitCount (min 1 each).
     // Each tag carries the add-ons of the line/split it belongs to.
     const rawTags = [];
@@ -6083,6 +6094,10 @@ exports.printLabelData = async (req, res) => {
                     copyIndexWithinSubCategory,
                     addOns,
                     addOnsDisplay,
+                    customerPreferences: preferenceLinesFor(
+                        selectedService.serviceId,
+                        selectedService.category?.name
+                    ),
                 });
             }
         });
