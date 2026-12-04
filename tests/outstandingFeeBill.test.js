@@ -1,5 +1,8 @@
 'use strict';
 const assert = require('assert');
+// CI has no config/config.json: these pure checks never touch the database.
+const modelsPath = require.resolve('../models');
+require.cache[modelsPath] = { id: modelsPath, filename: modelsPath, loaded: true, exports: {} };
 const { buildInvoiceBill } = require('../utils/invoiceBill');
 const { describeMoneyFlow, describeReason } = require('../services/outstandingFeeService');
 require('../utils/currencySymbols').primeCurrencySymbols([{ id: 5, name: 'GBP', symbol: '£' }]);

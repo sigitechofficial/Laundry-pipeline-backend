@@ -1,5 +1,8 @@
 'use strict';
 const assert = require('assert');
+// CI has no config/config.json: these pure checks never touch the database.
+const modelsPath = require.resolve('../models');
+require.cache[modelsPath] = { id: modelsPath, filename: modelsPath, loaded: true, exports: {} };
 const { computeFromHistory, describePolicy, validatePolicyInput } = require('../services/storageFeeService');
 
 const DAY = 24 * 3600 * 1000;
