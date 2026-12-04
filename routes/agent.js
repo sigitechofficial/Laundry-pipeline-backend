@@ -855,6 +855,13 @@ router.get(
     checkPermissions,
     asyncMiddleware(agentController.printLabelData)
 );
+// Change which invoice line an on-hold item is about
+router.patch(
+    "/onHoldLine/:onHoldId",
+    validateAccessToken,
+    checkPermissions,
+    asyncMiddleware(agentController.setOnHoldLine)
+);
 // Get rejectedServiceItems
 router.get(
     "/rejectedServiceItems/:bookingId",

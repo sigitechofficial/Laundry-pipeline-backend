@@ -59,7 +59,10 @@ async function removePiecesFromLine(line, removeQty) {
           })
         : 0;
 
-    if (removeQty >= current || repairCount > 0) {
+    // A repair row is priced per piece like any other line (its garments are only the
+    // customer's notes), so it loses pieces like one. Only the un-priced placeholder for
+    // a whole alteration booking (no item) goes as a whole.
+    if (removeQty >= current || (repairCount > 0 && line.subCategoryId == null)) {
         await line.update({ status: false });
         return current;
     }
@@ -117,6 +120,72 @@ async function removePiecesFromLine(line, removeQty) {
 }
 
 /**
+ * Take pieces off the one line a hold points to.
+ * Add-ons on every piece shrink with the line; an add-on on only some pieces stays
+ * unless the customer / admin ticked it (removeAddOnIds), then it loses the same pieces.
+ * @returns {Promise<number>} pieces removed
+ */
+async function removePiecesFromTarget(option, removeQty, { removeAddOnIds = [], repairItemId = null } = {}) {
+    const row = await customerSelectedService.findByPk(option.targetServiceRowId);
+    if (!row || row.status === false) return 0;
+    const rowItems = Number(row.items) || 0;
+    const qty = Math.min(removeQty, rowItems, Number(option.items) || 0);
+    if (qty <= 0) return 0;
+    const ticked = new Set((removeAddOnIds || []).map(Number));
+
+    const shrinkAddOns = async (addOnRows, newLineItems) => {
+        for (const a of addOnRows) {
+            const items = Number(a.items) || 0;
+            let left = ticked.has(Number(a.addOnServiceId)) ? Math.max(0, items - qty) : items;
+            left = Math.min(left, newLineItems);
+            if (left <= 0) await a.destroy();
+            else if (left !== items) await a.update({ items: left });
+        }
+    };
+
+    if (option.targetLineNum != null) {
+        const split = await customerSelectedServiceLine.findOne({
+            where: { customerSelectedServiceId: row.id, lineNum: option.targetLineNum },
+            order: [["id", "ASC"]],
+        });
+        if (split) {
+            const newSplit = Math.max(0, (Number(split.items) || 0) - qty);
+            const lineAddOns = await customerSelectedServiceAddOn.findAll({
+                where: { customerSelectedServiceLineId: split.id },
+            });
+            await shrinkAddOns(lineAddOns, newSplit);
+            if (newSplit <= 0) await split.destroy();
+            else await split.update({ items: newSplit });
+        }
+    }
+    // Flat add-ons (no split line) belong to the whole row.
+    const flat = await customerSelectedServiceAddOn.findAll({
+        where: { customerSelectedServiceId: row.id, customerSelectedServiceLineId: null },
+    });
+    await shrinkAddOns(flat, rowItems - qty);
+
+    if (repairItemId && customerSelectedRepairItem) {
+        const garment = await customerSelectedRepairItem.findOne({
+            where: { id: repairItemId, customerSelectedServiceId: row.id },
+        });
+        if (garment) {
+            const { customerSelectedRepairItemOption, customerSelectedRepairItemImage } = require("../../models");
+            if (customerSelectedRepairItemOption) {
+                await customerSelectedRepairItemOption.destroy({ where: { customerSelectedRepairItemId: garment.id } });
+            }
+            if (customerSelectedRepairItemImage) {
+                await customerSelectedRepairItemImage.destroy({ where: { customerSelectedRepairItemId: garment.id } });
+            }
+            await garment.destroy();
+        }
+    }
+
+    if (qty >= rowItems) await row.update({ status: false });
+    else await row.update({ items: rowItems - qty });
+    return qty;
+}
+
+/**
  * Remove the pieces the customer asked to remove, mark those rows handled and
  * recalculate the invoice totals.
  * @param {number} bookingId
@@ -124,8 +193,9 @@ async function removePiecesFromLine(line, removeQty) {
  * @returns {Promise<{ changed: boolean, removedPieces: number }>}
  */
 async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
+    const lineTargets = require("./onHoldLineTargetService");
     const wanted = Array.isArray(keys) ? new Set(keys) : null;
-    const rows = await OnHoldConfirmation.findAll({ where: { bookingId } });
+    const rows = await OnHoldConfirmation.findAll({ where: { bookingId }, order: [["id", "ASC"]] });
 
     const groups = new Map();
     for (const row of rows) {
@@ -137,30 +207,65 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
     }
 
     let removedPieces = 0;
-    for (const group of groups.values()) {
-        let remaining = group.reduce((sum, row) => sum + onHoldPieces(row), 0);
-        const lines = await customerSelectedService.findAll({
-            where: {
-                bookingId,
-                serviceId: group[0].serviceId,
-                subCategoryId: group[0].subCategoryId,
-                status: true,
-            },
-            order: [["id", "DESC"]],
-        });
-        for (const line of lines) {
-            if (remaining <= 0) break;
-            const removed = await removePiecesFromLine(
-                line,
-                Math.min(remaining, Number(line.items) || 0)
-            );
-            remaining -= removed;
-            removedPieces += removed;
+    const needsChoice = [];
+    for (const [key, group] of groups) {
+        // Holds that name their line first, each against the invoice as it is now.
+        const legacy = [];
+        const done = [];
+        for (const hold of group) {
+            const options = (await lineTargets.loadLineOptions(bookingId, { keys: [key] })).get(key) || [];
+            const { status, option } = lineTargets.resolveTarget(hold, options);
+            if (status === "ok" || status === "auto") {
+                removedPieces += await removePiecesFromTarget(option, onHoldPieces(hold), {
+                    removeAddOnIds: lineTargets.parseAddOnIds(hold.removeAddOnIds),
+                    repairItemId: hold.targetRepairItemId,
+                });
+                done.push(hold.id);
+            } else if (status === "unset") {
+                legacy.push(hold);
+            } else {
+                // The chosen line changed or is gone: never guess, ask the shop / admin.
+                needsChoice.push({ id: hold.id, key, lineStatus: status });
+            }
         }
-        await OnHoldConfirmation.update(
-            { deleted: true },
-            { where: { id: group.map((row) => row.id) } }
-        );
+
+        if (legacy.length) {
+            // Holds from older apps (no line saved): newest lines first, but lines with
+            // repair garments last, so a plain piece goes before a repaired one.
+            let remaining = legacy.reduce((sum, row) => sum + onHoldPieces(row), 0);
+            const lines = await customerSelectedService.findAll({
+                where: {
+                    bookingId,
+                    serviceId: legacy[0].serviceId,
+                    subCategoryId: legacy[0].subCategoryId,
+                    status: true,
+                },
+                order: [["id", "DESC"]],
+            });
+            const withRepairs = new Set();
+            if (customerSelectedRepairItem && lines.length > 1) {
+                const garments = await customerSelectedRepairItem.findAll({
+                    where: { customerSelectedServiceId: lines.map((l) => l.id) },
+                    attributes: ["customerSelectedServiceId"],
+                });
+                garments.forEach((g) => withRepairs.add(Number(g.customerSelectedServiceId)));
+            }
+            lines.sort((a, b) => (withRepairs.has(a.id) ? 1 : 0) - (withRepairs.has(b.id) ? 1 : 0));
+            for (const line of lines) {
+                if (remaining <= 0) break;
+                const removed = await removePiecesFromLine(
+                    line,
+                    Math.min(remaining, Number(line.items) || 0)
+                );
+                remaining -= removed;
+                removedPieces += removed;
+            }
+            done.push(...legacy.map((row) => row.id));
+        }
+
+        if (done.length) {
+            await OnHoldConfirmation.update({ deleted: true }, { where: { id: done } });
+        }
     }
 
     if (removedPieces > 0) {
@@ -168,9 +273,15 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
             bookingId,
             preserveInvoiceStatus: true,
         });
+        try {
+            // Garment count on the order / delivery proof follows the removal.
+            await invoiceManagementService.updateBookingTotalItems(bookingId);
+        } catch (err) {
+            console.warn("[onHold] total items not updated:", err?.message || err);
+        }
     }
 
-    return { changed: removedPieces > 0, removedPieces };
+    return { changed: removedPieces > 0, removedPieces, needsChoice };
 }
 
 /**
@@ -202,5 +313,6 @@ module.exports = {
     isPendingRemoval,
     isAwaitingCustomer,
     applyCustomerRemovals,
+    removePiecesFromTarget,
     acknowledgeKeptRows,
 };

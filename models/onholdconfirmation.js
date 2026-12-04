@@ -53,6 +53,13 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: true,
       comment: 'When the customer answered this item'
     },
+    // Which invoice line the hold is about (migration 20261205100000-onhold-line-target).
+    targetServiceRowId: { type: DataTypes.INTEGER, allowNull: true },
+    targetLineNum: { type: DataTypes.INTEGER, allowNull: true },
+    targetSignature: { type: DataTypes.TEXT, allowNull: true },
+    targetRepairItemId: { type: DataTypes.INTEGER, allowNull: true },
+    targetChosenBy: { type: DataTypes.STRING(16), allowNull: true },
+    removeAddOnIds: { type: DataTypes.TEXT, allowNull: true },
     resolvedAt: {
       type: DataTypes.DATE,
       allowNull: true,

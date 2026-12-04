@@ -2699,6 +2699,25 @@ async function getOnHoldCustomerOptions(req, res) {
 /*
   * Get All On Hold Bookings
 */
+/**
+ * Admin: change which invoice line an on-hold item is about, and which partial add-ons
+ * go with the returned piece. Only before the shop has dealt with the item.
+ */
+async function setOnHoldLine(req, res) {
+    const onHoldId = Number(req.params.onHoldId);
+    const hold = Number.isInteger(onHoldId) ? await OnHoldConfirmation.findByPk(onHoldId) : null;
+    if (!hold) throw new NotFoundError('On-hold item not found');
+    const lineTargets = require('../../services/Agent/onHoldLineTargetService');
+    try {
+        await lineTargets.setHoldTarget(hold, req.body || {}, 'admin');
+    } catch (err) {
+        if (err.code) throw new ValidationError(err.message);
+        throw err;
+    }
+    const [row] = await lineTargets.attachLineInfo(hold.bookingId, [hold.get({ plain: true })]);
+    return ResponseHelper.success(res, 'On-hold line updated', { onHold: row });
+}
+
 async function getOnHoldBookings(req, res) {
     const page = clampPage(req.query.page);
     const limit = clampListLimit(req.query.limit, 25);
@@ -3214,6 +3233,7 @@ module.exports = {
     getOnHoldCustomerOptions,
     getOnHoldOptions,
     getOnHoldBookings,
+    setOnHoldLine,
     //!------------Customer Management-------//
     getAllCustomers,
     customerCount,

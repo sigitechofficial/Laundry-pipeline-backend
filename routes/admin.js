@@ -515,6 +515,7 @@ router.get('/getOnHoldCustomerOptions', asyncMiddleware(adminController.getOnHol
 router.get('/getOnHoldOptions', asyncMiddleware(adminController.getOnHoldOptions))
 //Get All On Hold Bookings
 router.get('/getOnHoldBookings', asyncMiddleware(adminController.getOnHoldBookings))
+router.patch('/onHoldLine/:onHoldId', asyncMiddleware(adminController.setOnHoldLine))
 //!-------------------------------Customer Management---------------------------------//
 //Get All Customers
 router.get('/getAllCustomers', asyncMiddleware(adminController.getAllCustomers))

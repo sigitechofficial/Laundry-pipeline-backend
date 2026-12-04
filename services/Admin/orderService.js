@@ -1400,6 +1400,18 @@ class OrderService {
             });
             enriched.onHoldItems = held.map(toAdminOnHoldItem);
             enriched.onHoldSummary = summarizeOnHold(held);
+            // Which invoice line each hold is about (admin can change it until the shop
+            // has dealt with the item).
+            try {
+                const lineTargets = require('../Agent/onHoldLineTargetService');
+                const plain = held.map((h) => h.get({ plain: true }));
+                await lineTargets.attachLineInfo(Number(orderId), plain);
+                enriched.onHoldItems.forEach((item, i) => {
+                    item.line = plain[i].line || null;
+                });
+            } catch (lineErr) {
+                console.warn(`[getOrderForEdit] on-hold lines skipped for booking ${orderId}:`, lineErr?.message || lineErr);
+            }
         } catch (err) {
             console.warn(
                 `[getOrderForEdit] onHoldItems skipped for booking ${orderId}:`,

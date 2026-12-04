@@ -61,6 +61,7 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/allCancelOrders', K.ORDER_MANAGEMENT],
     ['/completeOrders', K.ORDER_MANAGEMENT],
     ['/getOnHoldBookings', K.ORDER_MANAGEMENT],
+    ['/onHoldLine', K.ORDER_MANAGEMENT],
     ['/getOrderForEdit', K.ORDER_MANAGEMENT],
     ['/orderPromotions', K.ORDER_MANAGEMENT],
     ['/editOrder', K.ORDER_MANAGEMENT],

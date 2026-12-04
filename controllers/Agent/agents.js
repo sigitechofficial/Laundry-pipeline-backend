@@ -4187,7 +4187,12 @@ exports.agentUpdateInvoice = async (req, res) => {
     // Only what the customer asked to remove comes off; the server works out the
     // pieces and the new totals (the app's `total` is not trusted).
     await onHoldRemovalService.acknowledgeKeptRows(bookingId, keys);
-    const { changed } = await onHoldRemovalService.applyCustomerRemovals(bookingId, { keys });
+    const { changed, needsChoice } = await onHoldRemovalService.applyCustomerRemovals(bookingId, { keys });
+    if (!changed && needsChoice.length > 0) {
+        throw new ValidationError(
+            "The invoice changed after the hold: choose which line the customer's \"don't clean\" is about first"
+        );
+    }
 
     if (changed) {
         const customerId = bookings.customerId;
@@ -4943,7 +4948,20 @@ exports.onHoldConformation = async (req, res) => {
         const description = typeof record?.description === "string"
             ? record.description.trim().slice(0, ON_HOLD_DESCRIPTION_MAX)
             : "";
-        return { serviceId, subCategoryId, noOfItems, description };
+        return {
+            serviceId,
+            subCategoryId,
+            noOfItems,
+            description,
+            // Which invoice line (newer shop app); older builds leave these out.
+            choice: record?.targetServiceRowId
+                ? {
+                      targetServiceRowId: record.targetServiceRowId,
+                      targetLineNum: record.targetLineNum,
+                      targetRepairItemId: record.targetRepairItemId,
+                  }
+                : null,
+        };
     });
 
     const bookingRow = await booking.findByPk(bookingId, {
@@ -4980,12 +4998,51 @@ exports.onHoldConformation = async (req, res) => {
         }
     }
 
+    // The line each hold is about. A chosen line is checked against the pieces other
+    // holds (this round and earlier, not yet dealt with) already take from it. An item
+    // that is on the invoice once gets that line; an older app's hold on an item with
+    // several lines is left open for the customer / admin to choose.
+    const onHoldLineTargets = require("../../services/Agent/onHoldLineTargetService");
+    const lineOptions = await onHoldLineTargets.loadLineOptions(bookingId, {
+        keys: [...requestedByKey.keys()],
+    });
+    const earlierHolds = await OnHoldConfirmation.findAll({
+        where: { bookingId, deleted: false },
+    });
+    const claimed = onHoldLineTargets.claimedByOption(earlierHolds);
+    const targetsByIndex = cleanRecords.map((rec) => {
+        const key = onHoldRemovalService.onHoldKey(rec.serviceId, rec.subCategoryId);
+        const options = lineOptions.get(key) || [];
+        let choice = rec.choice;
+        let chosenBy = "shop";
+        if (!choice && options.length === 1) {
+            choice = { targetServiceRowId: options[0].targetServiceRowId, targetLineNum: options[0].targetLineNum };
+            chosenBy = "auto";
+        }
+        if (!choice) return {};
+        const onRow = options.filter((o) => o.targetServiceRowId === Number(choice.targetServiceRowId));
+        const lineNum = Number(choice.targetLineNum) > 0
+            ? Number(choice.targetLineNum)
+            : onRow.length === 1 ? onRow[0].targetLineNum : null;
+        const optionId = onHoldLineTargets.optionIdOf(choice.targetServiceRowId, lineNum);
+        let cols;
+        try {
+            cols = onHoldLineTargets.targetColumns(choice, options, rec.noOfItems, claimed.get(optionId) || 0, chosenBy);
+        } catch (err) {
+            throw new ValidationError(err.message);
+        }
+        claimed.set(optionId, (claimed.get(optionId) || 0) + rec.noOfItems);
+        return cols || {};
+    });
+
     const { date: currentDate, time: currentTime } = await bookingWallClockNow(bookingId);
 
     const responseData = [];
     for (let i = 0; i < cleanRecords.length; i++) {
+        const { choice, ...recordColumns } = cleanRecords[i];
         const createConformation = await OnHoldConfirmation.create({
-            ...cleanRecords[i],
+            ...recordColumns,
+            ...targetsByIndex[i],
             bookingId,
             onHoldImg: images[i].path.replace(/\\/g, "/"),
         });
@@ -5086,7 +5143,8 @@ exports.rejectedServiceItems = async (req, res) => {
                 attributes: ['id', 'name', 'price', 'unitCount']
             }
         ],
-        attributes: ['id', 'noOfItems', 'description', 'serviceId', 'subCategoryId', 'customerResponse', 'responseConformation', 'deleted', 'customerNote', 'returnReasonCode', 'respondedAt']
+        attributes: ['id', 'noOfItems', 'description', 'serviceId', 'subCategoryId', 'customerResponse', 'responseConformation', 'deleted', 'customerNote', 'returnReasonCode', 'respondedAt',
+            'targetServiceRowId', 'targetLineNum', 'targetSignature', 'targetRepairItemId', 'targetChosenBy', 'removeAddOnIds']
     })
 
     // Shop app builds before customerNote read the customer's note from the
@@ -5106,10 +5164,32 @@ exports.rejectedServiceItems = async (req, res) => {
         return r;
     });
 
+    // Which line each hold is about, and whether someone still has to choose it.
+    await require("../../services/Agent/onHoldLineTargetService").attachLineInfo(Number(bookingId), withNotes);
+
     return ResponseHelper.success(res, "Rejected Services Items", { rejectedItems: withNotes })
 
 }
 
+
+/*
+ * Shop: change which invoice line a hold is about (before it is dealt with).
+ * Body: { targetServiceRowId, targetLineNum?, targetRepairItemId?, removeAddOnIds? }
+ */
+exports.setOnHoldLine = async (req, res) => {
+    const onHoldId = Number(req.params.onHoldId);
+    const hold = Number.isInteger(onHoldId) ? await OnHoldConfirmation.findByPk(onHoldId) : null;
+    if (!hold) throw new NotFoundError("On-hold item not found");
+    const onHoldLineTargets = require("../../services/Agent/onHoldLineTargetService");
+    try {
+        await onHoldLineTargets.setHoldTarget(hold, req.body || {}, "shop");
+    } catch (err) {
+        if (err.code) throw new ValidationError(err.message);
+        throw err;
+    }
+    const [row] = await onHoldLineTargets.attachLineInfo(hold.bookingId, [hold.get({ plain: true })]);
+    return ResponseHelper.success(res, "On-hold line updated", { onHold: row });
+};
 
 /*
  * Agent Update Status To issue resoved
@@ -5135,7 +5215,12 @@ exports.agentIssueResolved = async (req, res) => {
     // comes off now, so the customer's answer always reaches the invoice.
     // (Status 22 is only set once every item is answered; an unanswered row
     // from an order raised before that rule is left on the invoice.)
-    const { changed } = await onHoldRemovalService.applyCustomerRemovals(bookingId);
+    const { changed, needsChoice } = await onHoldRemovalService.applyCustomerRemovals(bookingId);
+    if (needsChoice.length > 0) {
+        throw new ValidationError(
+            "The invoice changed after the hold: choose which line the customer's \"don't clean\" is about first"
+        );
+    }
 
     await booking.update(
         {
@@ -6215,6 +6300,30 @@ exports.getCustomerServicesForOnHold = async (req, res) => {
         }
         return acc;
     }, []);
+
+    // Each item's invoice lines, so the shop can say which one the hold is about when
+    // the item is on the invoice more than once (older app builds ignore `lines`).
+    try {
+        const onHoldLineTargets = require("../../services/Agent/onHoldLineTargetService");
+        const byKey = await onHoldLineTargets.loadLineOptions(Number(bookingId));
+        const pending = await OnHoldConfirmation.findAll({ where: { bookingId, deleted: false } });
+        const claimed = onHoldLineTargets.claimedByOption(pending);
+        for (const group of groupedServices) {
+            for (const sub of group.subCategories) {
+                const options = byKey.get(onHoldLineTargets.keyOf(group.service.id, sub.id)) || [];
+                sub.lines = options.map((o) => onHoldLineTargets.describeHold(
+                    { targetServiceRowId: o.targetServiceRowId, targetLineNum: o.targetLineNum, noOfItems: 1 },
+                    [o]
+                ).target).map((line) => ({
+                    ...line,
+                    alreadyOnHold: claimed.get(line.optionId) || 0,
+                    availableToHold: Math.max(0, line.items - (claimed.get(line.optionId) || 0)),
+                }));
+            }
+        }
+    } catch (err) {
+        console.warn("[onHold] lines for the hold sheet failed:", err?.message || err);
+    }
 
     // Return the grouped data in the response
     return ResponseHelper.success(res, "Services of Customer", { customerServicesFind: groupedServices });

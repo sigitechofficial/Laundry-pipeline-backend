@@ -3832,10 +3832,13 @@ class CustomerOrderService {
                     paranoid: false,
                 }
             ],
-            attributes: includeAnswered
-                ? ['id', 'onHoldImg', 'description', 'customerResponse', 'noOfItems', 'serviceId', 'subCategoryId',
-                    'responseConformation', 'deleted', 'customerNote', 'returnReasonCode', 'createdAt', 'respondedAt', 'resolvedAt']
-                : ['id', 'onHoldImg', 'description', 'customerResponse', 'noOfItems', 'serviceId', 'subCategoryId'],
+            attributes: [
+                ...(includeAnswered
+                    ? ['id', 'onHoldImg', 'description', 'customerResponse', 'noOfItems', 'serviceId', 'subCategoryId',
+                        'responseConformation', 'deleted', 'customerNote', 'returnReasonCode', 'createdAt', 'respondedAt', 'resolvedAt']
+                    : ['id', 'onHoldImg', 'description', 'customerResponse', 'noOfItems', 'serviceId', 'subCategoryId']),
+                'targetServiceRowId', 'targetLineNum', 'targetSignature', 'targetRepairItemId', 'targetChosenBy', 'removeAddOnIds',
+            ],
         });
 
         if (!onHoldBookings || onHoldBookings.length === 0) {
@@ -3864,6 +3867,11 @@ class CustomerOrderService {
             }
             return json;
         });
+
+        // Which invoice line each hold is about, and the other lines of the same item
+        // (the customer can say which one to send back when there are several).
+        await require('../Agent/onHoldLineTargetService').attachLineInfo(Number(bookingId), rows);
+        for (const r of rows) delete r.targetSignature;
 
         // Prices on the on-hold items are in the booking's (zone's) currency.
         const { currencyCode, currencySymbol } = await bookingCurrency(bookingId);
@@ -3937,7 +3945,7 @@ class CustomerOrderService {
 
         const updatedResponses = [];
 
-        for (const { customerResponse, onHoldId, note } of responses) {
+        for (const { customerResponse, onHoldId, note, targetServiceRowId, targetLineNum, targetRepairItemId, removeAddOnIds } of responses) {
             const onHoldBooking = await OnHoldConfirmation.findOne({
                 where: { id: onHoldId, bookingId }
             });
@@ -3948,6 +3956,21 @@ class CustomerOrderService {
             // Already handled by the shop in an earlier hold: leave it as it is.
             if (onHoldBooking.deleted) {
                 continue;
+            }
+
+            // Sending it back: the customer may say which line it is (when the item is on
+            // the invoice more than once) and which partial add-ons go with it.
+            if (customerResponse === false && (targetServiceRowId != null || removeAddOnIds != null)) {
+                try {
+                    await require('../Agent/onHoldLineTargetService').setHoldTarget(
+                        onHoldBooking,
+                        { targetServiceRowId, targetLineNum, targetRepairItemId, removeAddOnIds },
+                        'customer'
+                    );
+                } catch (err) {
+                    if (err.code) throw new ValidationError(err.message);
+                    throw err;
+                }
             }
 
             onHoldBooking.customerResponse = customerResponse;   // true = keep, false = remove
