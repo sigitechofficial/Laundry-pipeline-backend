@@ -21,6 +21,7 @@ const { Op } = require('sequelize');
 const { snapshotPolicy } = require('../../utils/bookingPolicyAttach');
 const moment = require('moment-timezone');
 const { assertDeliveryMeetsTurnaround } = require('../../utils/turnaroundTime');
+const { isPostPickupRescheduleStatus } = require('../../utils/reschedulePhase');
 const {
     ValidationError,
     NotFoundError,
@@ -336,7 +337,7 @@ class RescheduleBookingService {
             deliveryTimeTo,
             rescheduleType,
         } = newSchedule;
-        const isDeliveryOnlyReschedule = rescheduleType === 'delivery';
+        let isDeliveryOnlyReschedule = rescheduleType === 'delivery';
 
         const scheduleTotalBags =
             newSchedule.totalBags != null && newSchedule.totalBags !== ""
@@ -350,11 +351,8 @@ class RescheduleBookingService {
                 : null;
 
         // Normalize time strings to HH:mm:ss, store as-is
-        const normalizedCollectionTimeFrom = this._getTimePart(collectionTimeFrom, 'collectionTimeFrom');
-        const normalizedCollectionTimeTo   = this._getTimePart(collectionTimeTo,   'collectionTimeTo');
         const normalizedDeliveryTimeFrom   = this._getTimePart(deliveryTimeFrom,   'deliveryTimeFrom');
         const normalizedDeliveryTimeTo     = this._getTimePart(deliveryTimeTo,     'deliveryTimeTo');
-        const normalizedCollectionDate     = this._getDatePart(collectionDate,     'collectionDate');
         const normalizedDeliveryDate       = this._getDatePart(deliveryDate,       'deliveryDate');
 
         // Step 1: Fetch booking and verify ownership
@@ -373,13 +371,29 @@ class RescheduleBookingService {
                 'driverInstruction', 'totalItems',                 'pickupAddresId', 'dropOffAddressId',
                 'paymentMethodId', 'paymentType', 'driverId', 'adminAssignedShopId',
                 'pickupAttemptCount', 'pickupRescheduleRequired', 'pickupDriverLate', 'deliveryAttemptCount',
-                'invoiceStatus'
+                'invoiceStatus', 'rescheduleCharge'
             ]
         });
 
         if (!bookingData) {
             throw new NotFoundError("Booking not found or you don't have permission to reschedule this booking");
         }
+
+        // After pickup the laundry is already with the shop: only the delivery slot can move.
+        // Keep the collection that happened, whatever the app sent (older apps send a collection
+        // slot or block on it), and skip the collection checks.
+        if (isPostPickupRescheduleStatus(bookingData.bookingStatusId)) {
+            isDeliveryOnlyReschedule = true;
+        }
+        const normalizedCollectionTimeFrom = isDeliveryOnlyReschedule
+            ? this._getTimePart(String(bookingData.collectionTimeFrom || collectionTimeFrom || ''), 'collectionTimeFrom')
+            : this._getTimePart(collectionTimeFrom, 'collectionTimeFrom');
+        const normalizedCollectionTimeTo = isDeliveryOnlyReschedule
+            ? this._getTimePart(String(bookingData.collectionTimeTo || collectionTimeTo || ''), 'collectionTimeTo')
+            : this._getTimePart(collectionTimeTo, 'collectionTimeTo');
+        const normalizedCollectionDate = isDeliveryOnlyReschedule
+            ? this._getDatePart(bookingData.collectionDate || collectionDate, 'collectionDate')
+            : this._getDatePart(collectionDate, 'collectionDate');
 
         // Step 2: Status validation — block invalid states
         const statusId = bookingData.bookingStatusId;
@@ -692,7 +706,11 @@ class RescheduleBookingService {
                 orderAmount: newOrderAmount,
                 rescheduledCount: bookingData.rescheduledCount + 1,
                 rescheduleReason: reasonText || null,
-                rescheduleCharge: feeDetails.rescheduleCharge,
+                // Running total of reschedule fees on this order (reports and shop net read it
+                // as the order's total); each reschedule's own fee is in booking_reschedules.
+                rescheduleCharge:
+                    Math.round(((parseFloat(bookingData.rescheduleCharge) || 0) +
+                        (parseFloat(feeDetails.rescheduleCharge) || 0)) * 100) / 100,
                 ...(scheduleTotalBags != null ? { totalBags: scheduleTotalBags } : {}),
                 sameBagForAllServices: scheduleSameBagForAllServices,
                 ...(scheduleTotalItems != null ? { totalItems: scheduleTotalItems } : {}),
@@ -703,13 +721,39 @@ class RescheduleBookingService {
 
         // Step 8b: One log row per reschedule (courtesy counts these). A late-driver reschedule
         // is logged but never uses up a courtesy reschedule.
-        await bookingReschedule.create({
+        const rescheduleRow = await bookingReschedule.create({
             bookingId,
             customerId,
             phase: [1, 2, 3].includes(statusId) ? 'pickup' : 'delivery',
             charge: feeDetails.rescheduleCharge || 0,
             driverLate: feeDetails.policyApplied === 'Free Reschedule — Driver Late',
         });
+        // Not charged now (cash order, no card, declined card): the customer owes it to this
+        // order's shop and it is added to their next bill (services/outstandingFeeService.js).
+        if (chargeAmount > 0 && !stripeChargeResult) {
+            await require('../outstandingFeeService').recordUnpaidFee({
+                feeType: 'reschedule',
+                sourceRefId: rescheduleRow.id,
+                bookingId,
+                amount: chargeAmount,
+                currency: feeDetails.currency,
+                actorType: 'customer',
+                actorId: customerId,
+            });
+        }
+        // Charged to the card now: the platform holds it; the order's shop gets its share.
+        if (chargeAmount > 0 && stripeChargeResult) {
+            await require('../outstandingFeeService').recordChargedFee({
+                feeType: 'reschedule',
+                sourceRefId: rescheduleRow.id,
+                bookingId,
+                amount: chargeAmount,
+                currency: feeDetails.currency,
+                paymentIntentId: stripeChargeResult?.id || null,
+                actorType: 'customer',
+                actorId: customerId,
+            });
+        }
 
         // Step 9: Add booking history entry on the booking's operational wall clock
         const rescheduleMoment = moment.tz(resolvedTz);

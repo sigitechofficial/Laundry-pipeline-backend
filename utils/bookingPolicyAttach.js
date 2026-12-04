@@ -12,6 +12,7 @@ const activePoliciesService = require('../services/Admin/activePoliciesService')
  *   must use activePoliciesService (zone row, then global `zoneId: null`).
  *
  * Since 2026-11-21 every new booking also stores `policySnapshot`: a copy of all three rule sets
+ * (since 2026-12-04 also `storage`, the storage fee rules)
  * at booking. Cancel, reschedule and no-show use that copy first, so editing a policy only changes
  * it for new orders. Bookings made before have no copy and keep the lookups above.
  */
@@ -84,6 +85,8 @@ async function snapshotPoliciesOnBooking(bookingId, zoneId) {
         cancellation: rulesOf(cancellation, 'cancellationConfig'),
         reschedule: rulesOf(reschedule, 'rescheduleConfig'),
         noShow: rulesOf(noShow, 'noShowConfig'),
+        // Storage fee after a missed delivery (services/storageFeeService.js); null = none.
+        storage: await require('../services/storageFeeService').snapshotForZone(zoneId),
     };
     await booking.update({ policySnapshot: snapshot }, { where: { id: bookingId } });
     return snapshot;

@@ -880,6 +880,12 @@ async function getAgentSettlementDetail(agentUserId, options = {}) {
             ),
         },
         summary,
+        // Customers' unpaid fees: owed to this shop (from its orders) and collected by it for
+        // other shops (in cash, owed to admin).
+        outstandingFees: await require("../outstandingFeeService").shopSummary(shop.id).catch((err) => {
+            console.warn(`[settlement-detail] unpaid fees skipped for shop ${shop.id}:`, err.message);
+            return null;
+        }),
         ledger: ledger.transactions,
         ledgerPagination: ledger.pagination,
         statement: ledger.statement || null,
@@ -891,6 +897,8 @@ async function getAgentSettlementDetail(agentUserId, options = {}) {
         formulas: {
             cashDue:
                 "Ledger cash due = cash collected − cash refunded − commission credited (cash + card, net of clawbacks) − cash remitted ± admin adjustments. Recording cash raises remitted and can make live due 0 — remitted history stays.",
+            outstandingFees:
+                "Customer unpaid fees: a fee from this shop's order collected later (by card or by another shop's cash) is credited to this shop in full and added to what the platform still owes it. A fee this shop collected in cash for another shop's order is added to its cash due.",
             cashInTill:
                 "Physical cash still with the agent before commission netting = collected − refunded − remitted.",
             payable:

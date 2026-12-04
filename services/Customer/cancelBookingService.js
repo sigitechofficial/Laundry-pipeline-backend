@@ -15,7 +15,8 @@ const { resolveCancelReasonId } = require('../../utils/cancelReason');
 const { notifyShopOfCustomerCancellation } = require('../../utils/bookingCancelNotify');
 const { sendEvent } = require('../../socket_io');
 const { sendNotification } = require('../../utils/notification');
-const { Op } = require('sequelize');
+const { Op } = require('sequelize');
+
 const { zoneCurrencyCode, bookingCurrencyCode } = require('../../utils/zoneCurrency');
 const { snapshotPolicy } = require('../../utils/bookingPolicyAttach');
 const moment = require('moment-timezone');
@@ -381,7 +382,7 @@ class CancelBookingService {
             charged: stripeChargeResult !== null,
             chargeError: stripeChargeError,
         });
-        await cancelBooking.create({
+        const cancelRow = await cancelBooking.create({
             bookingId: bookingId,
             reasonId: reasonId,
             reasonText: reasonText,
@@ -390,6 +391,45 @@ class CancelBookingService {
             feeCurrency: cancellationDetails.currency || null,
             ...feeRecord,
         });
+        // Not collected now (cash order, no card, declined card): the customer owes it to this
+        // order's shop and it is added to their next bill (services/outstandingFeeService.js).
+        if (feeRecord.feeStatus === 'owed' && Number(feeRecord.feeOwed) > 0) {
+            await require('../outstandingFeeService').recordUnpaidFee({
+                feeType: 'cancellation',
+                sourceRefId: cancelRow.id,
+                bookingId,
+                amount: feeRecord.feeOwed,
+                currency: cancellationDetails.currency,
+                detail: cancellationDetails.reason,
+                actorType: 'customer',
+                actorId: customerId,
+            });
+        }
+        // Fee taken by card (charged now and / or kept from the upfront payment): the platform
+        // holds it; the order's shop gets its share (admin owes it, paid with its payout).
+        {
+            const chargedNow = stripeChargeResult !== null ? Number(separateCancelChargeAmount) || 0 : 0;
+            const keptFromPrepaid = Number(prepaidRetainedAsFee) || 0;
+            const ofs = require('../outstandingFeeService');
+            if (feeRecord.feeStatus === 'owed') {
+                // The unpaid rest is the row above; the part kept from the upfront payment gets its own row.
+                if (keptFromPrepaid > 0) {
+                    await ofs.recordChargedFee({
+                        feeType: 'cancellation', sourceRefId: -cancelRow.id, bookingId,
+                        amount: keptFromPrepaid, currency: cancellationDetails.currency,
+                        detail: 'kept from the upfront card payment', actorType: 'customer', actorId: customerId,
+                    });
+                }
+            } else if (chargedNow + keptFromPrepaid > 0) {
+                await ofs.recordChargedFee({
+                    feeType: 'cancellation', sourceRefId: cancelRow.id, bookingId,
+                    amount: chargedNow + keptFromPrepaid, currency: cancellationDetails.currency,
+                    detail: cancellationDetails.reason,
+                    paymentIntentId: stripeChargeResult?.id || null,
+                    actorType: 'customer', actorId: customerId,
+                });
+            }
+        }
 
         // Step 9: Cancel booking; attach cancellation policy only when a real policy exists
         const cancelPayload = { bookingStatusId: 19 };

@@ -439,11 +439,12 @@ async function getTopShopsReport(rawFilters = {}) {
             COALESCE(SUM(bd.total), 0) AS grossRevenue,
             COALESCE(SUM(bd.zoneAdminCommission), 0) AS commissionAmount,
             COALESCE(SUM(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0)), 0) AS driversCommission,
-            COALESCE(SUM(b.rescheduleCharge), 0) AS deduction,
+            -- Reschedule fees are the customer's, not a deduction from the shop (they go to the
+            -- shop through the unpaid-fees ledger when collected later).
+            0 AS deduction,
             COALESCE(SUM(bd.total), 0)
                 - COALESCE(SUM(bd.zoneAdminCommission), 0)
-                - COALESCE(SUM(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0)), 0)
-                - COALESCE(SUM(b.rescheduleCharge), 0) AS netPayout
+                - COALESCE(SUM(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0)), 0) AS netPayout
         FROM \`${T.bookings}\` b
         JOIN \`${T.addressDb}\` a ON a.id = b.laundryShopId
         JOIN \`${T.bussinessInformation}\` bi ON bi.shopAddressId = a.id

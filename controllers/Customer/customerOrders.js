@@ -1,4 +1,5 @@
 require("dotenv").config();
+const outstandingFeeService = require('../../services/outstandingFeeService');
 const {
     users,
     userType,
@@ -287,6 +288,16 @@ async function customerAddresses(req, res) {
 /*
  *  fetch Specific Zone and Charges
  */
+/*
+ *  GET /customer/outstandingFees — the customer's unpaid fees, why, and whether cash is blocked.
+ */
+async function outstandingFees(req, res) {
+    const data = await outstandingFeeService.getCustomerSummary(req.user.id, {
+        currency: req.query?.currency,
+    });
+    return ResponseHelper.success(res, 'Unpaid fees', data);
+}
+
 async function fetchZoneAndCharges(req, res) {
     const { lat, lng, subCategoryIds, addOnServiceIds, repairOptionIds } = req.query;
     const result = await customerOrderService.fetchZoneAndCharges({
@@ -296,6 +307,27 @@ async function fetchZoneAndCharges(req, res) {
         addOnServiceIds,
         repairOptionIds,
     });
+
+    // Signed-in customer: their unpaid fees from earlier orders (checkout shows them and
+    // disables cash when blocked). New optional key; old apps ignore it.
+    if (req.user?.id && !req.user?.guest && result?.data) {
+        try {
+            result.data.outstandingFees = await outstandingFeeService.getCustomerSummary(req.user.id, {
+                currency: result.data.currency?.name,
+            });
+        } catch (err) {
+            console.warn('[fetchZoneAndCharges] unpaid fees not added:', err.message);
+        }
+    }
+    // Storage fee rules after a missed delivery in this zone (checkout / policies). Optional key.
+    if (result?.data?.zoneId) {
+        try {
+            result.data.storagePolicy = await require('../../services/storageFeeService')
+                .policyForDisplay(result.data.zoneId, result.data.currency?.symbol || '');
+        } catch (err) {
+            console.warn('[fetchZoneAndCharges] storage policy not added:', err.message);
+        }
+    }
 
     // Return response using ResponseHelper success method
     return ResponseHelper.success(res, result.message, result.data);
@@ -547,7 +579,7 @@ async function cancelCustomerBooking(req, res) {
  */
 async function updateCustomerRecurringPlan(req, res) {
     const customerId = req.user.id;
-    const { bookingId, planId, action, notes } = req.body || {};
+    const { bookingId, planId, action, notes, paymentType } = req.body || {};
 
     if (!bookingId && !planId) {
         throw new ValidationError('bookingId or planId is required');
@@ -564,6 +596,7 @@ async function updateCustomerRecurringPlan(req, res) {
         action,
         actor: 'customer',
         notes: notes || null,
+        paymentType: paymentType || null,
     });
 
     const messages = {
@@ -1086,6 +1119,7 @@ module.exports = {
     customerAddresses,
     updateBookingUpfrontAmount,
     fetchZoneAndCharges,
+    outstandingFees,
     getBookingSlots,
     createIntentUsingStripe,
     getOnHoldBookings,

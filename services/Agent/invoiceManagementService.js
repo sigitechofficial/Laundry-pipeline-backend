@@ -698,6 +698,13 @@ class AgentInvoiceManagementService {
             }
         );
 
+        // The customer's unpaid fees from earlier orders go on this bill: added to what is
+        // left to pay only (never to the order total, discount or commission base), so every
+        // charge path (card auto-charge, agent card charge, cash) collects them.
+        await require("../outstandingFeeService").applyToPaymentSummary(paymentSummary, bookingId, {
+            attach: true,
+        });
+
         await attachInvoiceBill(paymentSummary, bookingId, {
             bookingStatusId: known.bookingStatusId,
             creditSpent: resolved.creditSpent,

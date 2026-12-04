@@ -309,7 +309,12 @@ class NoShowEnforcementService {
         });
     }
 
-    /** No-shows by this customer in the last windowDays days; attemptType null = pickup and delivery. */
+    /**
+     * No-shows by this customer in the last windowDays days; attemptType null = pickup and delivery.
+     * Only the customer's own no-shows count toward auto-forgive and the cap: a failed attempt
+     * whose fee was waived because the driver was late, or whose reason carries no fee (not the
+     * customer's fault), is left out.
+     */
     async _countCustomerFailedAttempts(customerId, attemptType, windowDays) {
         const since = moment().subtract(windowDays, 'days').toDate();
         return bookingAttempt.count({
@@ -317,6 +322,10 @@ class NoShowEnforcementService {
                 ...(attemptType ? { attemptType } : {}),
                 status: 'failed',
                 createdAt: { [Op.gte]: since },
+                [Op.and]: [
+                    { [Op.or]: [{ failureChargesFee: null }, { failureChargesFee: { [Op.ne]: false } }] },
+                    { [Op.or]: [{ feeWaiveReason: null }, { feeWaiveReason: { [Op.notLike]: 'Driver arrived%' } }] },
+                ],
             },
             include: [
                 {
@@ -899,6 +908,35 @@ class NoShowEnforcementService {
             attemptId: openAttempt.id,
             attemptType: normalizedType,
         });
+
+        // Not charged now (cash order, no card, declined card): the customer owes it to this
+        // order's shop and it is added to their next bill (services/outstandingFeeService.js).
+        if (Number(feeResult.feeAmount) > 0 && !feeResult.feeWaived && !stripeCharge.stripeCharged) {
+            await require('../outstandingFeeService').recordUnpaidFee({
+                feeType: 'no_show',
+                sourceRefId: openAttempt.id,
+                bookingId,
+                amount: feeResult.feeAmount,
+                currency: feeResult.currency,
+                detail: normalizedType === 'pickup' ? 'missed collection' : 'missed delivery',
+                actorType: 'agent',
+                actorId: actorUserId || null,
+            });
+        }
+        // Charged to the card now: the platform holds it; the order's shop gets its share.
+        if (Number(feeResult.feeAmount) > 0 && !feeResult.feeWaived && stripeCharge.stripeCharged) {
+            await require('../outstandingFeeService').recordChargedFee({
+                feeType: 'no_show',
+                sourceRefId: openAttempt.id,
+                bookingId,
+                amount: feeResult.feeAmount,
+                currency: feeResult.currency,
+                detail: normalizedType === 'pickup' ? 'missed collection' : 'missed delivery',
+                paymentIntentId: stripeCharge.stripeChargeResult?.id || null,
+                actorType: 'agent',
+                actorId: actorUserId || null,
+            });
+        }
 
         const feeWithStripe = {
             ...feeResult,

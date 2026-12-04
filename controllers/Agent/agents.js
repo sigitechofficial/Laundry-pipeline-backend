@@ -41,6 +41,7 @@ const {
     preferenceValues
 } = require("../../models");
 const runtimeSettingsService = require('../../services/Admin/runtimeSettingsService');
+const outstandingFeeService = require('../../services/outstandingFeeService');
 const { notifyWhatsApp } = require('../../services/whatsappService');
 const { paymentWindowEndsAt, remainingMinutes } = require('../../utils/invoicePaymentWindow');
 const sequelize = require("sequelize");
@@ -2880,6 +2881,8 @@ exports.createIntentUsingStripeForAgent = async (req, res) => {
         },
         { where: { bookingId } }
     );
+    // The charge included the customer's unpaid fees from earlier orders: mark them paid.
+    await outstandingFeeService.settleForBooking(bookingId, { via: "card" });
 
     const pickupPaymentIntentId =
         invoiceAutoChargeService.resolvePickupPaymentIntentId(
@@ -3135,6 +3138,9 @@ exports.recordCashPayment = async (req, res) => {
     const collectedAmount = amountDue;
     const fullOrderTotal =
         paymentSummary?.orderSummary?.totalOrderAmount ?? collectedAmount;
+    // Part of the cash may be the customer's unpaid fees from earlier orders: that part is not
+    // this order's money (the shop hands it to admin, admin pays the original shop).
+    const earlierFeesInCash = await outstandingFeeService.feesOnBill(bookingId);
 
     await billingDetails.update(
         {
@@ -3154,7 +3160,10 @@ exports.recordCashPayment = async (req, res) => {
         { where: { id: bookingId } }
     );
 
-    await tryCreditAgentWallet(bookingId, { cashCollectedAmount: collectedAmount });
+    await outstandingFeeService.settleForBooking(bookingId, { via: "cash" });
+    await tryCreditAgentWallet(bookingId, {
+        cashCollectedAmount: Math.round((collectedAmount - earlierFeesInCash) * 100) / 100,
+    });
 
     const updatedPaymentSummary =
         await invoiceManagementService.getPaymentSummaryForBooking(bookingId);

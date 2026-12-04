@@ -62,7 +62,6 @@ const SHOP_NET_EXPR = `(CASE
           - COALESCE(bd.zoneAdminCommission, 0)
           - COALESCE(bd.serviceCharge, 0)
           - ${DRIVER_PAY}
-          - COALESCE(b.rescheduleCharge, 0)
       ELSE 0
     END)`;
 

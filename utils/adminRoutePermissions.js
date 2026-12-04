@@ -88,6 +88,8 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/deleteCustomer', K.CUSTOMER_MANAGEMENT],
     ['/customers', K.CUSTOMER_MANAGEMENT],
     ['/customerCredit', K.CUSTOMER_MANAGEMENT],
+    ['/outstandingFees', K.CUSTOMER_MANAGEMENT],
+    ['/storageFeePolicies', K.POLICIES_MANAGEMENT],
 
     ['/AddServices', K.SERVICE_MANAGEMENT],
     ['/editServices', K.SERVICE_MANAGEMENT],

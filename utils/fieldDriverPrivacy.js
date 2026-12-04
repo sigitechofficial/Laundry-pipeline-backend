@@ -141,6 +141,11 @@ function slimPaymentSummaryForFieldStaff(summary, flags = {}) {
             summary.invoicePaymentWindowApplies ??
             flags.invoicePaymentWindowApplies,
         amountDueNow: summary.amountDueNow ?? flags.amountDueNow ?? 0,
+        // Part of amountDueNow that is the customer's unpaid fees from earlier orders (the
+        // driver collects it too; it goes to admin). Amount only, no customer history.
+        outstandingFeesTotal: summary.outstandingFees && !summary.outstandingFees.collected
+            ? summary.outstandingFees.total
+            : 0,
         ...flags,
     };
 }

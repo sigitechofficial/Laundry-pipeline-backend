@@ -494,7 +494,7 @@ async function getOrderForEdit(req, res) {
  */
 async function updateOrderRecurringPlan(req, res) {
     const { orderId } = req.params;
-    const { action, notes, planId } = req.body || {};
+    const { action, notes, planId, paymentType } = req.body || {};
 
     if (!orderId && !planId) {
         throw new ValidationError('Order ID or planId is required');
@@ -510,6 +510,7 @@ async function updateOrderRecurringPlan(req, res) {
         action,
         actor: 'admin',
         notes: notes || null,
+        paymentType: paymentType || null,
     });
 
     const messages = {
@@ -546,7 +547,7 @@ async function listCustomerRecurringPlansAdmin(req, res) {
 async function updateCustomerRecurringPlanAdmin(req, res) {
     const customerId = Number(req.params.customerId);
     const planId = Number(req.params.planId || req.body?.planId);
-    const { action, notes } = req.body || {};
+    const { action, notes, paymentType } = req.body || {};
 
     if (!customerId) {
         throw new ValidationError('Customer ID is required');
@@ -570,6 +571,7 @@ async function updateCustomerRecurringPlanAdmin(req, res) {
         action,
         actor: 'admin',
         notes: notes || null,
+        paymentType: paymentType || null,
     });
 
     const messages = {

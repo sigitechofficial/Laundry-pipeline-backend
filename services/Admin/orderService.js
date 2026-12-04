@@ -954,7 +954,7 @@ class OrderService {
         });
 
         if (!orderDetails) {
-            throw new Error("Order not found");
+            throw new NotFoundError("Order not found");
         }
 
         await ensureOrderTrackId(booking, orderDetails);
@@ -1034,6 +1034,14 @@ class OrderService {
             enriched.cancellationFee = cancelRow && cancelRow.feeStatus ? cancelRow.toJSON() : null;
         } catch (err) {
             enriched.cancellationFee = null;
+        }
+
+        // Customer unpaid fees linked to this order: fees that came from it, and earlier fees on
+        // (or collected with) its bill, with who owes whom.
+        try {
+            enriched.outstandingFees = await require('../outstandingFeeService').forBooking(Number(orderId));
+        } catch (feeErr) {
+            console.warn(`[getOrderForEdit] unpaid fees unavailable for booking ${orderId}:`, feeErr.message);
         }
 
         try {

@@ -183,6 +183,7 @@ router.get('/getPrefrencesValues',validateAccessToken,asyncMiddleware(customerOt
 router.get('/updateBookingUpfrontAmount',validateAccessToken,ownBooking,asyncMiddleware(customerOtherController.updateBookingUpfrontAmount))
 //fetch Zone and Charges (registered or guest)
 router.get('/fetchZoneAndCharges',validateAccessTokenOrGuest,asyncMiddleware(customerOtherController.fetchZoneAndCharges))
+router.get('/outstandingFees', validateAccessToken, asyncMiddleware(customerOtherController.outstandingFees))
 router.get('/bookingSlots',validateAccessTokenOrGuest,asyncMiddleware(customerOtherController.getBookingSlots))
 //Create Intent Using Stripe
 router.post('/createIntentUsingStripe',validateAccessToken,asyncMiddleware(customerOtherController.createIntentUsingStripe))

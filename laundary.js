@@ -487,6 +487,8 @@ async function startServer() {
     startEmailOutboxJob();
     const { startOnHoldReminderJob } = require('./services/onHoldReminderService');
     startOnHoldReminderJob();
+    const { startStorageFeeJob } = require('./services/storageFeeService');
+    startStorageFeeJob();
     const { startCalendarChangeJob } = require('./services/calendar/calendarChangeService');
     startCalendarChangeJob();
 

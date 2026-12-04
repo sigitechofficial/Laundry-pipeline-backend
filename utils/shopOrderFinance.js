@@ -28,8 +28,7 @@ function presentShopOrderFinance(plain, refundedAmount = 0) {
       gross -
         platformCommission -
         serviceCharge -
-        drivers -
-        money(plain.rescheduleCharge)
+        drivers
     )
   );
   const hasRefund = refunded > 0.02;

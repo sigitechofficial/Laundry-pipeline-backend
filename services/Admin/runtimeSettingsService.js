@@ -310,6 +310,37 @@ const DEFINITIONS = {
     envKey: "WHATSAPP_AUTO_REPLY_ENABLED",
     defaultValue: true,
   },
+  outstandingFeesEnabled: {
+    type: "boolean",
+    label: "Unpaid fees: add to the customer's next bill",
+    description:
+      "A cancellation, no-show or reschedule fee that could not be taken (cash order, no card, declined card) is kept as an unpaid fee and added to the customer's next order bill. The shop of the original order gets its share (see platform share %). Also records every customer fee and storage fees.",
+    group: "outstanding_fees",
+    envKey: "OUTSTANDING_FEES_ENABLED",
+    defaultValue: true,
+  },
+  outstandingFeesCashBlockOrders: {
+    type: "integer",
+    label: "Unpaid fees: card only after this many orders",
+    description:
+      "When a customer has unpaid fees from this many orders or more, they cannot book with cash and must pay by card (the unpaid fees are added to that order). 0 = never block cash.",
+    group: "outstanding_fees",
+    envKey: "OUTSTANDING_FEES_CASH_BLOCK_ORDERS",
+    defaultValue: 2,
+    min: 0,
+    max: 20,
+  },
+  policyFeePlatformSharePercent: {
+    type: "integer",
+    label: "Customer fees: platform share %",
+    description:
+      "Share of every cancellation, no-show, reschedule and storage fee the platform keeps; the rest goes to the shop of that order (added to what admin owes it). 0 = all to the shop. A fee from an order no shop had is always the platform's.",
+    group: "outstanding_fees",
+    envKey: "POLICY_FEE_PLATFORM_SHARE_PERCENT",
+    defaultValue: 0,
+    min: 0,
+    max: 100,
+  },
 };
 
 let cache = { at: 0, byKey: null };

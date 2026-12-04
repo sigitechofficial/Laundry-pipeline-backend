@@ -15,6 +15,7 @@ const CHARGE_TYPE_LABELS = {
     cancellation_fee: "Cancellation fee",
     reschedule_fee: "Reschedule fee",
     no_show_fee: "No-show fee",
+    storage_fee: "Storage fee",
 };
 
 const PAYMENT_STAGE = {

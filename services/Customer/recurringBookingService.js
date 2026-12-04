@@ -639,6 +639,102 @@ async function applyAssignmentVisibility({
   };
 }
 
+// ─── Series payment method / unpaid-fees pause ───────────────────────────────
+// recurringPlans.paymentType / pauseReason are read and written with plain SQL so a server
+// whose database has not had the 2026-12-04 migration yet keeps working (they read as empty).
+
+async function readPlanExtras(planId) {
+  try {
+    const [rows] = await db.sequelize.query(
+      'SELECT paymentType, pauseReason FROM recurringPlans WHERE id = ? LIMIT 1',
+      { replacements: [Number(planId)] }
+    );
+    return rows?.[0] || {};
+  } catch (_) {
+    return {};
+  }
+}
+
+async function writePlanExtras(planId, fields = {}) {
+  const sets = [];
+  const values = [];
+  for (const key of ['paymentType', 'pauseReason']) {
+    if (Object.prototype.hasOwnProperty.call(fields, key)) {
+      sets.push(`${key} = ?`);
+      values.push(fields[key]);
+    }
+  }
+  if (!sets.length) return false;
+  try {
+    await db.sequelize.query(`UPDATE recurringPlans SET ${sets.join(', ')} WHERE id = ?`, {
+      replacements: [...values, Number(planId)],
+    });
+    return true;
+  } catch (err) {
+    console.warn(`[recurring] plan ${planId}: payment / pause fields not saved (${err?.message || err})`);
+    return false;
+  }
+}
+
+/** Payment the next order of the series will use: the series' choice, else the latest order's. */
+async function seriesPaymentType(plan) {
+  const extras = await readPlanExtras(plan.id);
+  if (extras.paymentType) return String(extras.paymentType).toLowerCase();
+  const tail = await booking.findOne({
+    where: { recurringPlanId: plan.id },
+    order: [['id', 'DESC']],
+    attributes: ['id', 'paymentType'],
+  });
+  const source = tail || (await booking.findByPk(plan.sourceBookingId, { attributes: ['id', 'paymentType'] }));
+  return String(source?.paymentType || 'card').toLowerCase();
+}
+
+/** Text for a series that cannot go on with cash because of unpaid fees. */
+function unpaidFeesSeriesText(summary) {
+  const ofs = require('../outstandingFeeService');
+  const owe = (summary.totals || []).map((t) => ofs.formatMoney(t.amount, t.currency)).join(' + ');
+  return `You have unpaid fees of ${owe} from ${summary.orderCount} earlier orders, so this repeat order cannot continue with cash. Switch it to card to carry on — the unpaid fees will be added to the next order's bill.`;
+}
+
+/** Adds paymentType / pause reason (and the unpaid-fees text) to a serialized plan. */
+async function withSeriesPayment(summary, plan) {
+  if (!summary || !plan) return summary;
+  try {
+    const extras = await readPlanExtras(plan.id);
+    summary.paymentType = await seriesPaymentType(plan);
+    summary.pauseReason = extras.pauseReason || null;
+    summary.pausedForUnpaidFees = summary.status === 'paused' && extras.pauseReason === 'unpaid_fees';
+    if (summary.pausedForUnpaidFees) {
+      const ofs = require('../outstandingFeeService');
+      const s = await ofs.getCustomerSummary(plan.customerId);
+      summary.unpaidFees = s.total > 0
+        ? { total: s.total, currency: s.currency, currencySymbol: s.currencySymbol || null, orderCount: s.orderCount, cashBlocked: s.cashBlocked, message: unpaidFeesSeriesText(s) }
+        : null;
+      summary.canResumeWithCash = !s.cashBlocked;
+    } else {
+      summary.canResumeWithCash = true;
+    }
+  } catch (err) {
+    console.warn(`[recurring] plan ${plan.id}: payment info not added (${err?.message || err})`);
+  }
+  return summary;
+}
+
+/** Push: the series stopped because cash is blocked by unpaid fees. */
+async function notifyCustomerSeriesPausedForFees(plan, result) {
+  try {
+    const { sendNotification } = require('../../utils/notification');
+    await sendNotification(
+      plan.customerId,
+      'Your repeat order is paused',
+      `${result.message} Open Repeat orders in the app to switch to card.`,
+      { type: 'recurring_paused_unpaid_fees', planId: String(plan.id) }
+    );
+  } catch (err) {
+    console.warn(`[recurring] pause push for plan ${plan.id} failed:`, err?.message || err);
+  }
+}
+
 /** Push to the customer: their next recurring order was booked. */
 async function notifyCustomerRecurringCreated(created) {
   const { sendNotification } = require('../../utils/notification');
@@ -736,6 +832,24 @@ async function generateNextBookingFromCompleted({
       return { generated: false, reason: 'plan_not_active' };
     }
 
+    // Payment for this order: the series' choice (set when the customer switched it), else the
+    // previous order's. Cash is not allowed while the customer has unpaid fees from too many
+    // orders: the series pauses until they switch it to card.
+    const planExtras = plan ? await readPlanExtras(plan.id) : {};
+    const paymentType = String(planExtras.paymentType || source.paymentType || 'card').toLowerCase();
+    if (paymentType === 'cash') {
+      const feeSummary = await require('../outstandingFeeService').getCustomerSummary(source.customerId);
+      if (feeSummary.cashBlocked) {
+        await tx.rollback();
+        return {
+          generated: false,
+          reason: 'cash_blocked_unpaid_fees',
+          message: unpaidFeesSeriesText(feeSummary),
+          unpaidFees: { total: feeSummary.total, currency: feeSummary.currency, orderCount: feeSummary.orderCount },
+        };
+      }
+    }
+
     // The plan's frequency is the source of truth (an admin may have changed
     // it on an earlier order of the series).
     const cycleFrequency = plan?.frequency || source.frequency;
@@ -750,10 +864,11 @@ async function generateNextBookingFromCompleted({
       console.log(`[recurring] source=${source.id} skipped ${skippedCycles} past cycle(s); next pickup ${nextCollectionDate.toISOString().slice(0, 10)}`);
     }
 
-    const paymentType = source.paymentType || 'card';
     const paymentMethodId =
       paymentType === 'card'
-        ? source.paymentMethodId || customerUser?.defaultPaymentMethodId || null
+        ? (String(source.paymentType || 'card').toLowerCase() === 'card' ? source.paymentMethodId : null) ||
+          customerUser?.defaultPaymentMethodId ||
+          null
         : null;
 
     created = await booking.create(
@@ -1076,6 +1191,16 @@ async function runDueRecurringPlans({ limit = 100 } = {}) {
       } else if (result.reason === 'already_generated') {
         // Tail already had a child — advance so we pick the new tail next tick.
         await plan.update({ nextRunAt: await computeNextRunAt(new Date(), plan.frequency) });
+      } else if (result.reason === 'cash_blocked_unpaid_fees') {
+        // Paused (not failed): the customer switches the series to card to carry on.
+        const wasActive = plan.status === 'active';
+        await plan.update({
+          ...(wasActive ? { status: 'paused' } : {}),
+          nextRunAt: null,
+          notes: `Paused automatically: ${result.message}`.slice(0, 500),
+        });
+        await writePlanExtras(plan.id, { pauseReason: 'unpaid_fees' });
+        if (wasActive) await notifyCustomerSeriesPausedForFees(plan, result);
       } else if (
         ['just_once', 'source_not_found', 'customer_blocked', 'plan_not_active', 'invalid_source_dates']
           .includes(result.reason)
@@ -1229,7 +1354,7 @@ async function findPlanForBooking(bookingId, { customerId = null } = {}) {
 async function getRecurringPlanSummaryForBooking(bookingId, { customerId = null } = {}) {
   const { booking: row, plan } = await findPlanForBooking(bookingId, { customerId });
   const frequency = normalizeFrequencyLabel(row.frequency);
-  const summary = serializeRecurringPlan(plan);
+  const summary = await withSeriesPayment(serializeRecurringPlan(plan), plan);
   if (summary) {
     // The tip new orders of the series will carry (series tip, else the latest order's).
     try {
@@ -1271,7 +1396,7 @@ async function listCustomerRecurringPlans(customerId) {
 
   const result = [];
   for (const plan of plans) {
-    const plain = serializeRecurringPlan(plan);
+    const plain = await withSeriesPayment(serializeRecurringPlan(plan), plan);
     let displayBookingId = plan.sourceBookingId;
     let orderTrackId = null;
 
@@ -1353,8 +1478,13 @@ async function updateRecurringPlanStatus({
   action,
   actor = 'customer',
   notes = null,
+  paymentType = null,
 }) {
   const normalizedAction = String(action || '').trim().toLowerCase();
+  const wantedPayment = paymentType ? String(paymentType).trim().toLowerCase() : null;
+  if (wantedPayment && !['card', 'cash'].includes(wantedPayment)) {
+    throw new ValidationError('paymentType must be card or cash');
+  }
   if (!['pause', 'resume', 'cancel'].includes(normalizedAction)) {
     throw new ValidationError('action must be pause, resume, or cancel');
   }
@@ -1415,8 +1545,9 @@ async function updateRecurringPlanStatus({
         noteText ||
         `Paused by ${actorLabel} (temporary off — no further auto orders).`,
     });
+    await writePlanExtras(plan.id, { pauseReason: null });
     await plan.reload();
-    return serializeRecurringPlan(plan);
+    return withSeriesPayment(serializeRecurringPlan(plan), plan);
   }
 
   if (normalizedAction === 'cancel') {
@@ -1440,8 +1571,27 @@ async function updateRecurringPlanStatus({
       'Recurring service was cancelled. Place a new recurring order to start again.'
     );
   }
+  // Payment for the next orders: switch it when asked; cash only while it is not blocked.
+  let seriesPay = await seriesPaymentType(plan);
+  if (wantedPayment === 'card' && seriesPay !== 'card') {
+    const customer = await users.findByPk(plan.customerId, { attributes: ['id', 'defaultPaymentMethodId', 'stripeCustomerId'] });
+    if (!customer?.defaultPaymentMethodId || !customer?.stripeCustomerId) {
+      throw new ValidationError('Add a card in the app first, then switch this repeat order to card.');
+    }
+  }
+  if (wantedPayment) seriesPay = wantedPayment;
+  if (seriesPay === 'cash') {
+    const feeSummary = await require('../outstandingFeeService').getCustomerSummary(plan.customerId);
+    if (feeSummary.cashBlocked) {
+      const err = new ValidationError(unpaidFeesSeriesText(feeSummary));
+      err.code = 'CASH_BLOCKED_UNPAID_FEES';
+      throw err;
+    }
+  }
+  if (wantedPayment) await writePlanExtras(plan.id, { paymentType: wantedPayment });
+
   if (plan.status === 'active') {
-    return serializeRecurringPlan(plan);
+    return withSeriesPayment(serializeRecurringPlan(plan), plan);
   }
 
   const nextRunAt = await computeNextRunAt(
@@ -1454,10 +1604,11 @@ async function updateRecurringPlanStatus({
     failureCount: 0,
     notes:
       noteText ||
-      `Resumed by ${actorLabel} — next auto order scheduled.`,
+      `Resumed by ${actorLabel}${wantedPayment ? ` (pays by ${wantedPayment})` : ''} — next auto order scheduled.`,
   });
+  await writePlanExtras(plan.id, { pauseReason: null });
   await plan.reload();
-  return serializeRecurringPlan(plan);
+  return withSeriesPayment(serializeRecurringPlan(plan), plan);
 }
 
 /**

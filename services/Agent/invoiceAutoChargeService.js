@@ -300,6 +300,8 @@ async function markChargeSuccess(bookingRow, paymentIntent, amount, paymentSumma
     );
     // Paid: lock the promotions the charge was priced with (never throws).
     await require("../promotions/bookingPromotionService").settleForBooking(bookingRow.id);
+    // The charge included the customer's unpaid fees from earlier orders: mark them paid.
+    await require("../outstandingFeeService").settleForBooking(bookingRow.id, { via: "card" });
 
     const invoiceSuccessUpdate = {
         orderAmount: fullOrderTotal,

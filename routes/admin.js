@@ -1176,6 +1176,16 @@ router.post('/orderPromotions/:bookingId/remove/:promotionId', asyncMiddleware(o
 const customerCreditController = require('../controllers/Admin/customerCreditController');
 router.get('/customerCredit/:customerId', asyncMiddleware(customerCreditController.get));
 router.post('/customerCredit/:customerId/adjust', asyncMiddleware(customerCreditController.adjust));
+// Customer unpaid fees ledger (cancellation / no-show / reschedule fees collected on a later bill).
+const outstandingFeeController = require('../controllers/Admin/outstandingFeeController');
+router.get('/outstandingFees', asyncMiddleware(outstandingFeeController.list));
+router.post('/outstandingFees/backfill', asyncMiddleware(outstandingFeeController.backfill));
+router.get('/outstandingFees/customer/:customerId', asyncMiddleware(outstandingFeeController.customer));
+router.get('/outstandingFees/:id/events', asyncMiddleware(outstandingFeeController.events));
+router.post('/outstandingFees/:id/waive', asyncMiddleware(outstandingFeeController.waive));
+router.get('/storageFeePolicies', asyncMiddleware(outstandingFeeController.storagePolicies));
+router.put('/storageFeePolicies', asyncMiddleware(outstandingFeeController.saveStoragePolicy));
+router.delete('/storageFeePolicies/:id', asyncMiddleware(outstandingFeeController.deleteStoragePolicy));
 
 //!-----------------------------------Enterprise Promotions------------------------------------>>>>
 router.get('/promotions', asyncMiddleware(promotionController.list));

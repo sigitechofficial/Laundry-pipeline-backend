@@ -226,8 +226,7 @@ class DashboardService {
                 COALESCE(SUM(bd.zoneAdminCommission), 0) AS adminRevenue,
                 COALESCE(SUM(bd.total), 0)
                     - COALESCE(SUM(bd.zoneAdminCommission), 0)
-                    - COALESCE(SUM(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0)), 0)
-                    - COALESCE(SUM(b.rescheduleCharge), 0) AS shopRevenue
+                    - COALESCE(SUM(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0)), 0) AS shopRevenue
             FROM \`${T.bookings}\` b
             LEFT JOIN \`${T.billingDetails}\` bd ON bd.bookingId = b.id
             WHERE b.deletedAt IS NULL
@@ -303,8 +302,7 @@ class DashboardService {
                 COALESCE(SUM(bd.zoneAdminCommission), 0) AS adminRevenue,
                 COALESCE(SUM(bd.total), 0)
                     - COALESCE(SUM(bd.zoneAdminCommission), 0)
-                    - COALESCE(SUM(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0)), 0)
-                    - COALESCE(SUM(b.rescheduleCharge), 0) AS shopRevenue
+                    - COALESCE(SUM(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0)), 0) AS shopRevenue
             FROM \`${T.bookings}\` b
             JOIN \`${T.addressDb}\` a ON a.id = b.laundryShopId
             JOIN \`${T.bussinessInformation}\` bi ON bi.shopAddressId = a.id

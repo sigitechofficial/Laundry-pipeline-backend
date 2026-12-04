@@ -40,6 +40,14 @@ const EXTRA_TIP_CLAWBACK_REFERENCE = "extra_tip_clawback";
 // Debit when an agent requests / completes a withdrawal to Stripe Connect.
 const WITHDRAWAL_REFERENCE = "agent_withdrawal";
 const CUSTOMER_REFUND_REFERENCE = "customer_refund";
+// Customer unpaid fees (services/outstandingFeeService.js):
+//  - credit to the shop of the order the fee came from (payable: admin owes it, like extra_tip);
+//  - debit to a shop that collected that fee in cash with another order (raises its cash due).
+const OUTSTANDING_FEE_CREDIT_REFERENCE = "outstanding_fee_credit";
+const OUTSTANDING_FEE_COLLECTED_REFERENCE = "outstanding_fee_collected";
+// Shop's share of a customer fee charged to the card at the time / paid with its own order
+// (cancellation, no-show, reschedule, storage). Admin owes it, like outstanding_fee_credit.
+const POLICY_FEE_CREDIT_REFERENCE = "policy_fee_credit";
 const MIN_WITHDRAWAL_AMOUNT = 1;
 
 async function resolveShopOwnerUserId(laundryShopId) {
@@ -826,11 +834,22 @@ async function getWalletSummary(agentUserId) {
     const netExtraTips = parseFloat(
         Math.max(0, extraTipCredits - extraTipClawbacks).toFixed(2)
     );
+    // Customers' unpaid fees from this shop's orders, collected later (admin owes the shop).
+    const outstandingFeeCredits = await sumWalletAmount(agentUserId, "credit", {
+        referenceType: OUTSTANDING_FEE_CREDIT_REFERENCE,
+    });
+    const policyFeeCredits = await sumWalletAmount(agentUserId, "credit", {
+        referenceType: POLICY_FEE_CREDIT_REFERENCE,
+    });
+    // Other shops' customer fees this shop collected in cash (it owes them to admin).
+    const outstandingFeesCollected = await sumWalletAmount(agentUserId, "debit", {
+        referenceType: OUTSTANDING_FEE_COLLECTED_REFERENCE,
+    });
 
     // cash_refunded credits stay in settlementCredits (reduce cash due).
     // extra_tip (+ clawback) stay off cash-due and on payable instead.
     const settlementCredits =
-        totalCreditedAll - agentPayoutCredits - extraTipCredits;
+        totalCreditedAll - agentPayoutCredits - extraTipCredits - outstandingFeeCredits - policyFeeCredits;
     const settlementDebits =
         totalDebitedAll - totalPayouts - totalWithdrawn - extraTipClawbacks;
     const balance = parseFloat((settlementCredits - settlementDebits).toFixed(2));
@@ -883,7 +902,10 @@ async function getWalletSummary(agentUserId) {
     const totalEarning = parseFloat(earnings.totalEarning.toFixed(2));
 
     const platformOwesAgent = parseFloat(
-        Math.max(totalEarningCard - agentPayoutCredits - pendingAgentPayouts, 0).toFixed(2)
+        Math.max(
+            totalEarningCard + outstandingFeeCredits + policyFeeCredits - agentPayoutCredits - pendingAgentPayouts,
+            0
+        ).toFixed(2)
     );
 
     const totalCashRefunded = await sumWalletAmount(agentUserId, "credit", {
@@ -930,6 +952,12 @@ async function getWalletSummary(agentUserId) {
         totalEarningCash: earnings.totalEarningCash,
         totalEarningCard,
         totalExtraTips: netExtraTips,
+        outstandingFeesOwedToShop: parseFloat(outstandingFeeCredits.toFixed(2)),
+        // Customer fees for this shop's orders taken by card at the time / with the order.
+        policyFeesOwedToShop: parseFloat(policyFeeCredits.toFixed(2)),
+        // All customer fees admin owes this shop (both of the above).
+        customerFeesOwedToShop: parseFloat((outstandingFeeCredits + policyFeeCredits).toFixed(2)),
+        outstandingFeesCollectedForAdmin: parseFloat(outstandingFeesCollected.toFixed(2)),
         totalCashCollected: parseFloat(totalCashCollected.toFixed(2)),
         totalCashRemitted: parseFloat(totalCashRemitted.toFixed(2)),
         pendingCashRemittance: parseFloat(pendingCashRemitted.toFixed(2)),
@@ -959,6 +987,7 @@ async function getWalletSummary(agentUserId) {
         rails: {
             cashFromAgent: {
                 collected: parseFloat(totalCashCollected.toFixed(2)),
+                outstandingFeesCollected: parseFloat(outstandingFeesCollected.toFixed(2)),
                 refundedToCustomers: parseFloat(totalCashRefunded.toFixed(2)),
                 commissionOffset: netCommissionOffset,
                 commissionCredited: parseFloat(totalCommissionCredits.toFixed(2)),
@@ -974,6 +1003,8 @@ async function getWalletSummary(agentUserId) {
             payableToAgent: {
                 cardCommission: commissionCardOnly,
                 extraTips: netExtraTips,
+                outstandingFees: parseFloat(outstandingFeeCredits.toFixed(2)),
+                policyFees: parseFloat(policyFeeCredits.toFixed(2)),
                 extraTipClawbacks: parseFloat(extraTipClawbacks.toFixed(2)),
                 releasedToWallet: walletCredit,
                 stillOwed: platformOwesAgent,
@@ -1156,6 +1187,9 @@ async function getWalletTransactions(agentUserId, options = {}) {
                           ADMIN_SETTLEMENT_REFERENCE,
                           EXTRA_TIP_REFERENCE,
                           EXTRA_TIP_CLAWBACK_REFERENCE,
+                          OUTSTANDING_FEE_CREDIT_REFERENCE,
+                          OUTSTANDING_FEE_COLLECTED_REFERENCE,
+                          POLICY_FEE_CREDIT_REFERENCE,
                           AGENT_PAYOUT_REFERENCE,
                           WITHDRAWAL_REFERENCE,
                       ]
@@ -1271,6 +1305,12 @@ function describeWalletReferenceType(referenceType, type) {
             return "Extra tip clawed back (refund)";
         case CUSTOMER_REFUND_REFERENCE:
             return "Customer refund audit";
+        case OUTSTANDING_FEE_CREDIT_REFERENCE:
+            return "Customer's unpaid fee for your order (admin owes you)";
+        case OUTSTANDING_FEE_COLLECTED_REFERENCE:
+            return "Other shop's fee collected in cash (hand to admin)";
+        case POLICY_FEE_CREDIT_REFERENCE:
+            return "Customer fee for your order (admin owes you)";
         default:
             return referenceType || "Wallet entry";
     }
@@ -1283,10 +1323,13 @@ const LEDGER_RAILS = {
         CASH_REMITTED_REFERENCE,
         COMMISSION_REFERENCE,
         ADMIN_SETTLEMENT_REFERENCE,
+        OUTSTANDING_FEE_COLLECTED_REFERENCE,
     ],
     payable: [
         AGENT_PAYOUT_REFERENCE,
         EXTRA_TIP_REFERENCE,
+        OUTSTANDING_FEE_CREDIT_REFERENCE,
+        POLICY_FEE_CREDIT_REFERENCE,
         EXTRA_TIP_CLAWBACK_REFERENCE,
         WITHDRAWAL_REFERENCE,
         PAYOUT_REFERENCE,
@@ -1305,6 +1348,8 @@ function affectsSettlementBalance(referenceType) {
         referenceType !== AGENT_PAYOUT_REFERENCE &&
         referenceType !== EXTRA_TIP_REFERENCE &&
         referenceType !== EXTRA_TIP_CLAWBACK_REFERENCE &&
+        referenceType !== OUTSTANDING_FEE_CREDIT_REFERENCE &&
+        referenceType !== POLICY_FEE_CREDIT_REFERENCE &&
         referenceType !== WITHDRAWAL_REFERENCE &&
         referenceType !== PAYOUT_REFERENCE
     );
@@ -1724,6 +1769,9 @@ async function listRecentSettlementActivity(agentUserId, limit = 12) {
                     EXTRA_TIP_CLAWBACK_REFERENCE,
                     ADMIN_SETTLEMENT_REFERENCE,
                     EXTRA_TIP_REFERENCE,
+                    OUTSTANDING_FEE_CREDIT_REFERENCE,
+                    OUTSTANDING_FEE_COLLECTED_REFERENCE,
+                    POLICY_FEE_CREDIT_REFERENCE,
                 ],
             },
         },
@@ -1774,6 +1822,9 @@ module.exports = {
     AGENT_PAYOUT_REFERENCE,
     WITHDRAWAL_REFERENCE,
     CUSTOMER_REFUND_REFERENCE,
+    OUTSTANDING_FEE_CREDIT_REFERENCE,
+    OUTSTANDING_FEE_COLLECTED_REFERENCE,
+    POLICY_FEE_CREDIT_REFERENCE,
     classifyAgentEarningChannel,
     creditAgentForPaidBooking,
     creditExtraTipForBooking,

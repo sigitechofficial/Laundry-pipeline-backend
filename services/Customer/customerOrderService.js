@@ -1141,6 +1141,51 @@ function mapCustomerAttemptRow(attemptRow) {
     };
 }
 
+const { POST_PICKUP_RESCHEDULE_STATUS_IDS } = require('../../utils/reschedulePhase');
+
+/** Statuses a customer may reschedule from (same rules as rescheduleBookingService). */
+const RESCHEDULE_BLOCKED_STATUS_IDS = [11, 14, 16, 17, 19];
+
+/**
+ * What a reschedule would cost right now, shown before the customer confirms, plus the
+ * reschedule fees already on this order. Never throws: the order page must still load.
+ */
+async function buildCustomerRescheduleSummary(bookingPlain) {
+    const statusId = Number(bookingPlain.bookingStatusId);
+    const canReschedule = !RESCHEDULE_BLOCKED_STATUS_IDS.includes(statusId);
+    let feePreview = null;
+    let feesOnOrder = 0;
+    try {
+        const rows = await dbModels.bookingReschedule.findAll({
+            where: { bookingId: bookingPlain.id },
+            attributes: ['charge'],
+        });
+        feesOnOrder = rows.reduce((sum, r) => sum + (parseFloat(r.charge) || 0), 0);
+        if (canReschedule) {
+            // Lazy require: rescheduleBookingService pulls in socket/stripe helpers.
+            const rescheduleBookingService = require('./rescheduleBookingService');
+            const { snapshotPolicy } = require('../../utils/bookingPolicyAttach');
+            const activePolicy =
+                snapshotPolicy(bookingPlain, 'reschedule') ||
+                (await rescheduleBookingService.getActiveReschedulePolicy(bookingPlain.zoneId));
+            feePreview = await rescheduleBookingService.calculateRescheduleFee(
+                bookingPlain,
+                activePolicy,
+                bookingPlain.customerId
+            );
+        }
+    } catch (err) {
+        console.error(`[reschedule] fee preview for booking ${bookingPlain.id} failed:`, err.message);
+    }
+    return {
+        canReschedule,
+        // Collection already happened: only the delivery slot can move.
+        deliveryOnly: canReschedule && POST_PICKUP_RESCHEDULE_STATUS_IDS.includes(statusId),
+        feePreview,
+        feesOnOrder: Math.round(feesOnOrder * 100) / 100,
+    };
+}
+
 async function buildCustomerBookingPolicySummaries(bookingPlain) {
     let cancellationPolicyRaw = bookingPlain.cancellationPolicyBookings;
     if (!cancellationPolicyRaw?.cancellationConfig) {
@@ -1235,11 +1280,14 @@ async function buildCustomerBookingPolicySummaries(bookingPlain) {
         attempts: attemptRows.map(mapCustomerAttemptRow).filter(Boolean),
     };
 
+    const rescheduleSummary = await buildCustomerRescheduleSummary(bookingPlain);
+
     return {
         cancellationPolicy,
         noShowPolicy,
         cancellationSummary,
         noShowSummary,
+        rescheduleSummary,
         orderStatusContext: {
             bookingStatusId: bookingPlain.bookingStatusId,
             title: bookingPlain.bookingStatus?.title || null,
@@ -1560,6 +1608,11 @@ class CustomerOrderService {
             throw new ValidationError(
                 "Payment method is required for card bookings"
             );
+        }
+
+        // Unpaid fees from too many earlier orders: card only (the fees go on this order's bill).
+        if (paymentType === "cash") {
+            await require('../outstandingFeeService').assertCashAllowed(userId);
         }
 
         // IDEMPOTENCY CHECK: Prevent duplicate bookings with same setupIntentId
@@ -2421,6 +2474,26 @@ class CustomerOrderService {
             console.error('⚠️ Failed to queue booking confirmation email:', emailError.message);
         }
 
+        // The customer's unpaid fees from earlier orders go on this order's bill (same currency).
+        let outstandingFeesOnBill = null;
+        try {
+            const feeService = require('../outstandingFeeService');
+            const { currencyCode } = await zoneCurrency(zoneId);
+            const onBill = await feeService.applyFeesToBooking(
+                { id: bookingData.id, customerId: userId, orderTrackId: ordertrackingNumber },
+                { currency: currencyCode, actorType: 'customer' }
+            );
+            if (onBill.length) {
+                outstandingFeesOnBill = {
+                    total: Math.round(onBill.reduce((sum, f) => sum + Number(f.amount || 0), 0) * 100) / 100,
+                    currency: currencyCode,
+                    count: onBill.length,
+                };
+            }
+        } catch (feeErr) {
+            console.error(`[createBooking] booking ${bookingData.id}: unpaid fees not added:`, feeErr.message);
+        }
+
         return {
             message: agentBroadcastHeld
                 ? "Booking Created. Agents will be notified when shops open."
@@ -2428,6 +2501,7 @@ class CustomerOrderService {
             agentBroadcastHeld,
             bookingId: bookingData.id,
             orderTrackId: ordertrackingNumber,
+            outstandingFeesOnBill,
         };
     }
 
@@ -3002,6 +3076,7 @@ class CustomerOrderService {
             noShowPolicy,
             cancellationSummary,
             noShowSummary,
+            rescheduleSummary,
             orderStatusContext,
         } = policySummaries;
 
@@ -3075,6 +3150,8 @@ class CustomerOrderService {
             }
         );
 
+        // Unpaid fees from earlier orders that are on (or were paid with) this bill.
+        await require('../outstandingFeeService').applyToPaymentSummary(paymentSummary, bookingPlain.id);
         await attachInvoiceBill(paymentSummary, bookingPlain.id);
 
         const failureCode = bookingPlain.lastPaymentFailureCode || null;
@@ -3207,6 +3284,59 @@ class CustomerOrderService {
             noShowPolicy,
             cancellationSummary,
             noShowSummary,
+            // New optional key (old apps ignore it): reschedule fee preview + fees on this order.
+            rescheduleSummary,
+            // New optional key: fees from this order the customer has not paid yet (or paid
+            // later with another order), in plain words.
+            unpaidFeesFromThisOrder: await (async () => {
+                try {
+                    const { fromThisOrder } = await require('../outstandingFeeService').forBooking(bookingPlain.id);
+                    return fromThisOrder.map((f) => ({
+                        id: f.id,
+                        feeType: f.feeType,
+                        feeTypeLabel: f.feeTypeLabel,
+                        amount: f.amount,
+                        currency: f.currency,
+                        reason: f.reason,
+                        status: f.status,
+                        statusLabel: f.status === 'open'
+                            ? (f.appliedBookingId && f.appliedBookingId !== bookingPlain.id
+                                ? 'Unpaid — added to your next order'
+                                : 'Unpaid — will be added to your next order')
+                            : f.status === 'collected'
+                                ? (f.chargedAtTheTime
+                                    ? 'Charged to your card'
+                                    : Number(f.collectedBookingId) === Number(bookingPlain.id)
+                                        ? 'Paid with this order'
+                                        : `Paid with order #${f.collectedOrderTrackId || f.collectedBookingId}`)
+                                : 'Waived',
+                        paidWithOrderId: f.collectedBookingId,
+                        paidWithOrderTrackId: f.collectedOrderTrackId,
+                    }));
+                } catch (_) {
+                    return [];
+                }
+            })(),
+            // New optional key: storage fee rules copied at booking (null = no storage fee).
+            storagePolicy: await (async () => {
+                try {
+                    const storage = require('../storageFeeService');
+                    let rules = storage.snapshotStorage(bookingPlain);
+                    if (!rules && bookingPlain.policySnapshot === undefined) {
+                        const row = await booking.findByPk(bookingPlain.id, { attributes: ['id', 'policySnapshot'], raw: true });
+                        rules = storage.snapshotStorage(row);
+                    }
+                    if (!rules) return null;
+                    return {
+                        freeDays: rules.freeDays,
+                        dailyFee: rules.dailyFee,
+                        maxFee: rules.maxFee,
+                        text: storage.describePolicy(rules, paymentSummary?.currencySymbol || ''),
+                    };
+                } catch (_) {
+                    return null;
+                }
+            })(),
             orderStatusContext,
             pickupProofNote,
             deliveryProofNote,

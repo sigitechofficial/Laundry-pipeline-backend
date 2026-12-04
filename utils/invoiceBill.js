@@ -61,6 +61,20 @@ function buildInvoiceBill(ps = {}, facts = {}) {
   } else {
     add('total', 'Total', totalBefore, null, true);
   }
+  // Unpaid fees from the customer's earlier orders (cancellation / no-show / reschedule),
+  // collected with this bill. Not part of this order's total.
+  const earlierFees = round(ps.outstandingFees?.total);
+  if (earlierFees > 0) {
+    add('previousUnpaidFees', 'Unpaid fees from earlier orders', earlierFees, '+');
+  }
+  // This order's storage fee after a missed delivery (on this bill, or paid with it).
+  const sf = ps.storageFee;
+  // Paid part (inside "Paid") plus the part still on this bill (inside "Left to pay").
+  const storage = sf ? round((Number(sf.paidWithThisOrder) || 0) + (Number(sf.onThisBill) || 0)) : 0;
+  if (storage > 0) {
+    const days = Number(sf.chargeableDays) || 0;
+    add('storageFee', `Storage fee (${days} day${days === 1 ? '' : 's'})`, storage, '+');
+  }
   if (paidAtBooking > 0) add('paidAtBooking', 'Paid at booking', paidAtBooking, '-');
   if (paidLater > 0) add('paidLater', ps.paidLater?.label || 'Paid', paidLater, '-');
   add('leftToPay', 'Left to pay', leftToPay, null, true);
