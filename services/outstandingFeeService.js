@@ -445,9 +445,56 @@ async function assertCashAllowed(customerId) {
   return s;
 }
 
+/** Highest status before the invoice exists (10 = Invoice Generated). */
+const LAST_PRE_INVOICE_STATUS = 9;
+/** The order is delivered / finished: its bill is final, nothing more is added to it. */
+const FINISHED_STATUSES = [16, 17, 23];
+
+/**
+ * A booking whose invoice exists takes the fees still sitting on the customer's other orders
+ * that have no invoice yet (e.g. an order waiting for a new collection slot after a missed
+ * pickup), so the first order actually billed collects them.
+ */
+async function takeFromUninvoicedOrders(b, code) {
+  const status = Number(b.bookingStatusId);
+  if (!status || status <= LAST_PRE_INVOICE_STATUS) return;
+  const held = await db.customerOutstandingFee.findAll({
+    where: {
+      customerId: b.customerId,
+      status: STATUS.OPEN,
+      appliedBookingId: { [Op.and]: [{ [Op.ne]: null }, { [Op.ne]: b.id }] },
+      ...(code ? { currency: code } : {}),
+    },
+  });
+  if (!held.length) return;
+  const holders = await db.booking.findAll({
+    where: { id: [...new Set(held.map((f) => f.appliedBookingId))] },
+    attributes: ['id', 'bookingStatusId'],
+    raw: true,
+  });
+  const uninvoiced = new Set(
+    holders.filter((h) => Number(h.bookingStatusId) <= LAST_PRE_INVOICE_STATUS).map((h) => Number(h.id))
+  );
+  for (const fee of held) {
+    const from = Number(fee.appliedBookingId);
+    if (!uninvoiced.has(from)) continue;
+    const [n] = await db.customerOutstandingFee.update(
+      { appliedBookingId: null, appliedAt: null },
+      { where: { id: fee.id, status: STATUS.OPEN, appliedBookingId: from } }
+    );
+    if (n) {
+      await logEvent(fee.id, 'removed_from_bill', {
+        bookingId: from,
+        note: `Moved to order #${b.orderTrackId || b.id}, which was billed first`,
+      });
+    }
+  }
+}
+
 /**
  * Put the customer's open fees (same currency) on this booking's bill. Only fees not already on
- * another live order are taken (atomic claim). Returns the fees on the bill now.
+ * another live order are taken (atomic claim); a billed order also takes them from the
+ * customer's orders that have no invoice yet. Returns the fees on the bill now.
  */
 async function applyFeesToBooking(bookingRow, { currency, actorType = 'system' } = {}) {
   const b = plain(bookingRow);
@@ -456,6 +503,7 @@ async function applyFeesToBooking(bookingRow, { currency, actorType = 'system' }
   return guarded('apply', async () => {
     await releaseStaleApplications(b.customerId);
     const code = String(currency || '').toUpperCase();
+    await takeFromUninvoicedOrders(b, code);
     const free = await db.customerOutstandingFee.findAll({
       where: {
         customerId: b.customerId,
@@ -515,6 +563,8 @@ async function applyToPaymentSummary(ps, bookingId, { attach = false } = {}) {
     // This order's own storage fee (its own bill line; may make a paid bill due again).
     await require('./storageFeeService').applyToPaymentSummary(ps, b, { closed });
     const fullyPaid = ps.paymentState === 'fully_paid';
+    const balanceCollected = b.balanceCollectedVia === 'card' || b.balanceCollectedVia === 'cash';
+    const finished = FINISHED_STATUSES.includes(Number(b.bookingStatusId));
 
     // Fees collected with this bill, except this order's own storage fee (shown as its own line).
     const notOwn = { [Op.not]: { feeType: FEE_TYPES.STORAGE, sourceBookingId: b.id } };
@@ -526,15 +576,16 @@ async function applyToPaymentSummary(ps, bookingId, { attach = false } = {}) {
     if (closed && onBill.length) {
       await detachFromBooking(b.id, 'That order was cancelled; the fee moves to the next order');
       onBill = [];
-    } else if (fullyPaid && onBill.length) {
-      if (b.balanceCollectedVia === 'card' || b.balanceCollectedVia === 'cash') {
-        await settleForBooking(b.id, { via: b.balanceCollectedVia, lazy: true });
-        collected = await db.customerOutstandingFee.findAll({ where: { collectedBookingId: b.id, status: STATUS.COLLECTED, ...notOwn }, raw: true });
-      } else {
-        await detachFromBooking(b.id, 'The order was marked paid without collecting the fee; it moves to the next order');
-      }
+    } else if (fullyPaid && onBill.length && balanceCollected) {
+      // The balance was collected after the fees were put on the bill: they were paid with it.
+      await settleForBooking(b.id, { via: b.balanceCollectedVia, lazy: true });
+      collected = await db.customerOutstandingFee.findAll({ where: { collectedBookingId: b.id, status: STATUS.COLLECTED, ...notOwn }, raw: true });
       onBill = [];
-    } else if (!closed && !fullyPaid && attach) {
+    } else if (fullyPaid && onBill.length && finished) {
+      await detachFromBooking(b.id, 'The order was marked paid without collecting the fee; it moves to the next order');
+      onBill = [];
+    } else if (!closed && !finished && !(fullyPaid && balanceCollected) && attach) {
+      // Also when the order itself was fully paid at booking: the fees are still left to pay.
       onBill = await applyFeesToBooking(b, { currency: ps.currency });
     }
 
@@ -543,7 +594,7 @@ async function applyToPaymentSummary(ps, bookingId, { attach = false } = {}) {
       const total = round(items.reduce((s, i) => s + i.amount, 0));
       ps.outstandingFees = { total, currency: ps.currency, collected: true, items };
       if (ps.paidLater) ps.paidLater = { ...ps.paidLater, totalPaid: round((ps.paidLater.totalPaid || 0) + total) };
-    } else if (onBill.length && !fullyPaid && !closed) {
+    } else if (onBill.length && !closed && !(fullyPaid && (balanceCollected || finished))) {
       const items = await withNames(onBill);
       const total = round(items.reduce((s, i) => s + i.amount, 0));
       ps.outstandingFees = { total, currency: ps.currency, collected: false, items };
