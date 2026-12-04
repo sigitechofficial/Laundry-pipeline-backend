@@ -934,12 +934,27 @@ class AgentInvoiceManagementService {
             currentTime,
         });
 
-        const { totals, draftSavedAt, invoiceStatus } = await this.finalizeInvoiceDraftTotals({
+        const finalized = await this.finalizeInvoiceDraftTotals({
             bookingId,
             serviceCharge,
             zoneMinimumAmount,
             preserveInvoiceStatus: isFinalized,
         });
+        const { totals } = finalized;
+        let { draftSavedAt, invoiceStatus } = finalized;
+
+        // Every line removed from a draft: there is no draft any more. Back to
+        // "none" so the customer app stops showing "On your invoice" and the
+        // shop app no longer reopens the removed items. A finalized invoice
+        // keeps its status.
+        if (!isFinalized && keptActiveIds.length === 0) {
+            await booking.update(
+                { invoiceStatus: "none", invoiceDraftSavedAt: null },
+                { where: { id: bookingId } }
+            );
+            invoiceStatus = "none";
+            draftSavedAt = null;
+        }
 
         // Reset OFD retry flag + payment gate if invoice edited after a failed charge.
         if (
