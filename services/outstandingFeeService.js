@@ -779,12 +779,12 @@ async function adminList({ status, customerId, shopId, feeType, search, page = 1
       order: [['createdAt', 'DESC']],
       offset: (pageN - 1) * lim,
       limit: lim,
-      include: [{ model: db.users, as: 'customer', attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum'], required: false }],
+      include: [{ model: db.users, as: 'customer', attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum', 'countryCode'], required: false }],
     });
     const list = await withNames(rows.map(plain));
     rows.forEach((r, i) => {
       const c = r.customer;
-      list[i].customer = c ? { id: c.id, name: [c.firstName, c.lastName].filter(Boolean).join(' ') || `Customer #${c.id}`, email: c.email, phone: c.phoneNum } : { id: r.customerId };
+      list[i].customer = c ? { id: c.id, name: [c.firstName, c.lastName].filter(Boolean).join(' ') || `Customer #${c.id}`, email: c.email, phone: c.phoneNum, countryCode: c.countryCode || null } : { id: r.customerId };
       list[i].moneyFlow = describeMoneyFlow(list[i]);
     });
     const totals = await db.customerOutstandingFee.findAll({
