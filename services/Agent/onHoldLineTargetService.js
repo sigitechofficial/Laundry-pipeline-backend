@@ -232,7 +232,12 @@ function resolveTarget(hold, options) {
     }
 
     const sig = parseJson(hold.targetSignature, null);
-    const wantShape = sig ? addOnShape(sig.addOns) : null;
+    // shapeIds: the line's add-ons after an earlier hold on it was removed (our own edit).
+    const wantShape = sig
+        ? Array.isArray(sig.shapeIds)
+            ? addOnShape(sig.shapeIds.map((id) => ({ addOnServiceId: id })))
+            : addOnShape(sig.addOns)
+        : null;
     const same = list.find(
         (o) =>
             o.targetServiceRowId === Number(hold.targetServiceRowId) &&
@@ -440,7 +445,42 @@ async function setHoldTarget(hold, choice, chosenBy) {
     return hold;
 }
 
+/**
+ * After pieces were removed from a line for one hold, other open holds on that same
+ * line still point at it: record the line's new add-ons so they are not taken for an
+ * invoice edit (which would block the shop with "choose which line").
+ * @param {number} bookingId
+ * @param {object} option the line the pieces came off (before the removal)
+ * @param {number[]} excludeIds holds already dealt with
+ */
+async function followOwnRemoval(bookingId, option, excludeIds = []) {
+    const { OnHoldConfirmation } = require("../../models");
+    const others = await OnHoldConfirmation.findAll({
+        where: {
+            bookingId,
+            deleted: false,
+            targetServiceRowId: option.targetServiceRowId,
+        },
+    });
+    const skip = new Set(excludeIds.map(Number));
+    const lineNum = Number(option.targetLineNum) || 0;
+    const mine = others.filter((h) => !skip.has(Number(h.id)) && (Number(h.targetLineNum) || 0) === lineNum);
+    if (!mine.length) return;
+    const key = keyOf(mine[0].serviceId, mine[0].subCategoryId);
+    const now = ((await loadLineOptions(bookingId, { keys: [key] })).get(key) || []).find(
+        (o) => o.targetServiceRowId === Number(option.targetServiceRowId) && (Number(o.targetLineNum) || 0) === lineNum
+    );
+    if (!now) return;
+    const shapeIds = [...new Set((now.addOns || []).map((a) => Number(a.addOnServiceId)))];
+    for (const h of mine) {
+        const sig = parseJson(h.targetSignature, null);
+        if (!sig) continue;
+        await h.update({ targetSignature: JSON.stringify({ ...sig, shapeIds }) });
+    }
+}
+
 module.exports = {
+    followOwnRemoval,
     keyOf,
     optionIdOf,
     parseAddOnIds,

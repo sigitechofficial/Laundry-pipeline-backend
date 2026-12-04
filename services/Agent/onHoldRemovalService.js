@@ -213,14 +213,18 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
         const legacy = [];
         const done = [];
         for (const hold of group) {
+            // An earlier piece of this round may have updated this hold's saved line.
+            await hold.reload();
             const options = (await lineTargets.loadLineOptions(bookingId, { keys: [key] })).get(key) || [];
             const { status, option } = lineTargets.resolveTarget(hold, options);
             if (status === "ok" || status === "auto") {
-                removedPieces += await removePiecesFromTarget(option, onHoldPieces(hold), {
+                const removed = await removePiecesFromTarget(option, onHoldPieces(hold), {
                     removeAddOnIds: lineTargets.parseAddOnIds(hold.removeAddOnIds),
                     repairItemId: hold.targetRepairItemId,
                 });
+                removedPieces += removed;
                 done.push(hold.id);
+                if (removed > 0) await lineTargets.followOwnRemoval(bookingId, option, done);
             } else if (status === "unset") {
                 legacy.push(hold);
             } else if (options.length === 0) {
