@@ -61,8 +61,10 @@ function signatureOf(option) {
         rowId: option.targetServiceRowId,
         lineNum: option.targetLineNum,
         items: option.items,
+        label: option.label || null,
         addOns: (option.addOns || []).map((a) => ({
             addOnServiceId: a.addOnServiceId,
+            name: a.name || null,
             items: a.items,
         })),
         repairItemIds: (option.repairItems || []).map((r) => r.id),
@@ -304,9 +306,39 @@ function targetColumns(choice, options, pieces, alreadyClaimed = 0, chosenBy = "
  * which add-ons only cover some pieces (those are the ones that can be ticked off).
  */
 function describeHold(hold, options) {
-    const { status, option } = resolveTarget(hold, options);
     const pieces = Number(hold.noOfItems) || 1;
     const removeIds = parseAddOnIds(hold.removeAddOnIds);
+    const sig = parseJson(hold.targetSignature, null);
+    // The line as it was when it was chosen (names kept, so they still show after the
+    // piece or add-on is gone).
+    const chosen = sig
+        ? {
+              label: sig.label || null,
+              items: Number(sig.items) || null,
+              addOns: (sig.addOns || []).map((a) => ({
+                  addOnServiceId: Number(a.addOnServiceId),
+                  name: a.name || null,
+                  items: Number(a.items) || 0,
+              })),
+          }
+        : null;
+    if (hold.deleted === true || hold.deleted === 1) {
+        // Dealt with: show what was chosen, never ask again.
+        return {
+            lineStatus: "done",
+            needsLineChoice: false,
+            hasChoice: false,
+            target: chosen
+                ? { targetServiceRowId: Number(hold.targetServiceRowId) || null, targetLineNum: hold.targetLineNum ?? null, items: chosen.items, label: chosen.label, addOns: chosen.addOns, repairItems: [], canHold: false }
+                : null,
+            chosen,
+            targetChosenBy: hold.targetChosenBy || null,
+            targetRepairItemId: hold.targetRepairItemId || null,
+            removeAddOnIds: removeIds,
+            lineOptions: [],
+        };
+    }
+    const { status, option } = resolveTarget(hold, options);
     const shape = (o) => ({
         optionId: o.optionId,
         targetServiceRowId: o.targetServiceRowId,
@@ -329,6 +361,8 @@ function describeHold(hold, options) {
         needsLineChoice: status === "changed" || status === "missing" || status === "unset",
         hasChoice: (options || []).length > 1,
         target: option ? shape(option) : null,
+        // What was chosen at the time; differs from target when the invoice changed.
+        chosen,
         targetChosenBy: hold.targetChosenBy || null,
         targetRepairItemId: hold.targetRepairItemId || null,
         removeAddOnIds: removeIds,
