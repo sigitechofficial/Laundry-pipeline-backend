@@ -464,6 +464,18 @@ async function createCustomerTicket({
       order: [['id', 'DESC']],
     });
     if (open) {
+      // Keep what the customer just told us: newly ticked items (higher qty wins) and how to reply.
+      const patch = {};
+      if (pickedItems) {
+        const merged = new Map((open.items || []).map((i) => [i.id, { ...i }]));
+        for (const i of pickedItems) merged.set(i.id, { ...i, qty: Math.max(i.qty, merged.get(i.id)?.qty || 0) });
+        patch.items = [...merged.values()];
+      }
+      if (catalog.CONTACT_PREFERENCES.includes(contactPreference)) {
+        patch.contactPreference = contactPreference;
+        patch.contactTime = contactPreference === 'phone' ? clean(contactTime, 80) || null : null;
+      }
+      if (Object.keys(patch).length) await open.update(patch);
       await addCustomerMessage({ ticket: open, customer, body: text, uploaded, cfg });
       return { ticket: await getCustomerTicket(customerId, open.id), duplicate: true, promise: promiseFor(cfg, open.priority) };
     }
@@ -718,7 +730,7 @@ async function addCustomerMessage({ ticket, customer, body, uploaded = [], cfg }
   const actor = { type: 'customer', id: customer.id, name: fullName(customer) };
   await models.sequelize.transaction(async (transaction) => {
     const m = await supportTicketMessage.create(
-      { ticketId: ticket.id, channel: CHANNEL.CUSTOMER, senderType: 'customer', senderId: customer.id, senderName: fullName(customer), body: text || '(photo)' },
+      { ticketId: ticket.id, channel: CHANNEL.CUSTOMER, senderType: 'customer', senderId: customer.id, senderName: fullName(customer), body: text },
       { transaction }
     );
     await saveAttachments(ticket.id, m.id, CHANNEL.CUSTOMER, { type: 'customer', id: customer.id }, uploaded, transaction);
@@ -819,7 +831,7 @@ async function shopReply(shopUserId, actorUser, ticketId, { body, uploaded = [] 
   const actor = { type: 'shop', id: actorUser?.id || shopUserId, name: shopName };
   await models.sequelize.transaction(async (transaction) => {
     const m = await supportTicketMessage.create(
-      { ticketId: t.id, channel: CHANNEL.SHOP, senderType: 'shop', senderId: actor.id, senderName: shopName, body: text || '(photo)' },
+      { ticketId: t.id, channel: CHANNEL.SHOP, senderType: 'shop', senderId: actor.id, senderName: shopName, body: text },
       { transaction }
     );
     await saveAttachments(t.id, m.id, CHANNEL.SHOP, { type: 'shop', id: actor.id }, uploaded, transaction);
