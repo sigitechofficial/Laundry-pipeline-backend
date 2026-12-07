@@ -159,29 +159,15 @@ async function recordCashCollectedByAdmin(bookingId, summary) {
  * helper later. Every step is idempotent and never throws.
  */
 async function runAdminDeliveredSideEffects(bookingId, { customerId, orderTrackId, walletOptions = {} } = {}) {
-    const bookingPromotionService = require('../promotions/bookingPromotionService');
-    const agentWalletService = require('../Agent/agentWalletService');
-    const out = {};
-
-    await bookingPromotionService.issueCashbackForBooking(bookingId);
-    await bookingPromotionService.issueDiscountCreditForBooking(bookingId);
-
-    try {
-        out.wallet = await agentWalletService.creditAgentForPaidBooking(bookingId, walletOptions);
-    } catch (err) {
-        console.error(`[agentWallet] Credit failed for booking ${bookingId}:`, err.message);
-        out.wallet = { credited: false, reason: err.message };
-    }
-
-    try {
-        const { notifyCustomerRequestReview } = require('../../utils/reviewNotify');
-        notifyCustomerRequestReview({ customerId, bookingId, orderTrackId }).catch((err) =>
-            console.warn('[adminDelivered] requestShopReview notify failed:', err?.message || err)
-        );
-    } catch (err) {
-        console.warn('[adminDelivered] requestShopReview setup failed:', err?.message || err);
-    }
-    return out;
+    // Same steps as a driver delivery (shared with agents.js and unattended delivery).
+    const { runPostDeliverySteps } = require('../Agent/postDeliveryService');
+    const result = await runPostDeliverySteps(bookingId, {
+        customerId,
+        orderTrackId,
+        walletOptions,
+        logTag: 'adminDelivered',
+    });
+    return { wallet: result.wallet };
 }
 
 async function writeHistory(bookingId, statusId, adminUserId) {

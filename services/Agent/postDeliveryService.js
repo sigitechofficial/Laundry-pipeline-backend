@@ -45,7 +45,7 @@ function requestReview({ customerId, bookingId, orderTrackId, logTag }) {
 
 /**
  * @param {number|string} bookingId
- * @param {{ customerId: number, orderTrackId?: string|null, logTag?: string }} opts
+ * @param {{ customerId: number, orderTrackId?: string|null, logTag?: string, walletOptions?: object }} opts
  * @returns {Promise<{ cashbackIssued: number, discountCreditIssued: number, wallet: object }>}
  */
 async function runPostDeliverySteps(bookingId, opts = {}) {
@@ -62,7 +62,7 @@ async function runPostDeliverySteps(bookingId, opts = {}) {
     // Same moment: a discount the paid invoice could not take goes to credit.
     const discountCreditIssued = await bookingPromotionService.issueDiscountCreditForBooking(bookingId);
 
-    const walletResult = await creditShopWallet(bookingId);
+    const walletResult = await creditShopWallet(bookingId, opts.walletOptions || {});
 
     requestReview({
         customerId: opts.customerId,
