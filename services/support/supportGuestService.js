@@ -108,6 +108,10 @@ async function start({ orderNumber, postcodeOrEmail, ip }) {
     match = Boolean(addr?.postalcode) && normPostcode(addr.postalcode) === normPostcode(proof);
   }
   if (!match) return notFound();
+  // One code per order per minute, so the resend button cannot flood the customer's inbox.
+  if ((await bump(`support:guest:sent:${b.id}`, 60)) > 1) {
+    throw new TooManyRequestsError('We just sent a code. Please wait a minute before asking for another.', { retryAfterSeconds: 60 });
+  }
 
   const publicId = crypto.randomUUID();
   const code = generateOtpCode();

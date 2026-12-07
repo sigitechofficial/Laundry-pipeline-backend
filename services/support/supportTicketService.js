@@ -663,7 +663,7 @@ async function createAdminTicket({ admin, source = 'phone', customerId = null, b
   });
   if (notifyCustomer) {
     emailCustomer(ticket, customer, 'created', { promise: promiseFor(cfg, ticket.priority) });
-    pushTo(customer.id, `Ticket ${ticket.ticketNumber} opened`, `We've logged your ${category.label.toLowerCase()} request.`, { ticketId: String(ticket.id) });
+    pushTo(customer.id, `Ticket ${ticket.ticketNumber} opened`, `We've logged your ${category.label.toLowerCase()} request.`, { ticketId: String(ticket.id), audience: 'customer' });
   }
   return ticket;
 }
@@ -815,6 +815,7 @@ async function getShopTicket(shopUserId, ticketId, { markRead = true } = {}) {
     items: t.items || [],
     customerPhotos,
     replyHours: cfg.shopReplyHours,
+    maxPhotos: cfg.maxPhotos,
     canReply: t.status !== STATUS.CLOSED,
     messages: thread.messages,
   };
