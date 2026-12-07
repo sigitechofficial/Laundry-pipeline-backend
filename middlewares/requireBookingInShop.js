@@ -40,7 +40,12 @@ function createRequireBookingInShop(overrides = {}) {
     return async function requireBookingInShop(req, res, next) {
         try {
             const shopAgentId = req.shopAgentId ?? resolveShopAgentId(req.user);
-            const bookingId = req.params?.bookingId;
+            const fromBody = typeof deps.bookingIdOf === 'function';
+            const bookingId = fromBody ? deps.bookingIdOf(req) : req.params?.bookingId;
+            // Body-keyed routes: no id → the controller's own validation answers.
+            if (fromBody && (bookingId == null || bookingId === '') && shopAgentId != null) {
+                return next();
+            }
             if (shopAgentId == null || !bookingId) {
                 return next(new NotFoundError('Booking not found'));
             }
@@ -62,6 +67,17 @@ function createRequireBookingInShop(overrides = {}) {
 
 const requireBookingInShop = createRequireBookingInShop();
 requireBookingInShop.create = createRequireBookingInShop;
+/** Same gate for routes that carry the booking id in the body: requireBookingInShop.from((req) => req.body.bookingId). */
+requireBookingInShop.from = (bookingIdOf, overrides = {}) => createRequireBookingInShop({ ...overrides, bookingIdOf });
+/** onHoldConformation sends `records` (JSON string) whose items all share one bookingId. */
+requireBookingInShop.onHoldRecordsBookingId = (req) => {
+    try {
+        const records = typeof req.body?.records === 'string' ? JSON.parse(req.body.records) : req.body?.records;
+        return Array.isArray(records) && records.length ? records[0]?.bookingId : null;
+    } catch (_err) {
+        return null;
+    }
+};
 requireBookingInShop.isSameShopOwner = isSameShopOwner;
 
 module.exports = requireBookingInShop;

@@ -649,9 +649,10 @@ async function getActivePolicies(req, res) {
  * Test Notification
  */
 async function testNotification(req, res) {
-    const { userId, title, body, data } = req.body;
-    const loggedInUserId = req.user.id;
-    const targetUserId = userId || loggedInUserId;
+    // Diagnostics only: a signed-in user can test pushes to their OWN devices.
+    // (Before, any user could push any text to any userId and got that user's FCM tokens back.)
+    const { title, body, data } = req.body;
+    const targetUserId = req.user.id;
 
     try {
         const notificationData = data && typeof data === "object" ? data : {};
@@ -668,7 +669,12 @@ async function testNotification(req, res) {
             tokenCount: result.tokenCount,
             successCount: result.successCount,
             failureCount: result.failureCount,
-            failedTokens: result.failedTokens
+            failedTokens: (result.failedTokens || []).map((f) => ({
+                token: f?.token ? `${String(f.token).slice(0, 6)}…${String(f.token).slice(-4)}` : null,
+                code: f?.code,
+                message: f?.message,
+                verdict: f?.verdict,
+            }))
         }, ""));
     } catch (error) {
         console.error("Error sending test notification:", error);
@@ -681,8 +687,17 @@ async function testNotification(req, res) {
 /*
  * Test Email - Uses otpMail function (full OTP email template)
  */
+/** Test emails go only to the signed-in user's own account email (never to an address from the request). */
+async function ownAccountEmail(req) {
+    const { users } = require('../../models');
+    const row = await users.findByPk(req.user?.id, { attributes: ['id', 'email'] });
+    return row?.email || null;
+}
+
 async function testEmail(req, res) {
-    const { email, type = 'RegisterOTP' } = req.body;
+    const { type: rawType } = req.body;
+    const type = ['RegisterOTP', 'ForgetPassword'].includes(rawType) ? rawType : 'RegisterOTP';
+    const email = await ownAccountEmail(req);
 
     if (!email) {
         return res.status(400).json(responsefunc("0", "Email is required", {}, ""));
@@ -734,7 +749,9 @@ async function testEmail(req, res) {
  * Test Email API - Direct ZeptoMail API call (simple test)
  */
 async function testEmailAPI(req, res) {
-    const { email, subject, html } = req.body;
+    const email = await ownAccountEmail(req);
+    const subject = null;
+    const html = null;
 
     if (!email) {
         return res.status(400).json(responsefunc("0", "Email is required", {}, ""));

@@ -232,9 +232,9 @@ router.get('/getOnHoldBookingsForCustomer', validateAccessToken, asyncMiddleware
 // Route to test sending notifications
 router.post('/testNotification', validateAccessToken, asyncMiddleware(customerOtherController.testNotification));
 // Route to test sending emails (uses otpMail with full template)
-router.post('/testEmail', asyncMiddleware(customerOtherController.testEmail));
+router.post('/testEmail', validateAccessToken, asyncMiddleware(customerOtherController.testEmail));
 // Route to test sending emails directly via ZeptoMail API (simple test)
-router.post('/testEmailAPI', asyncMiddleware(customerOtherController.testEmailAPI));
+router.post('/testEmailAPI', validateAccessToken, asyncMiddleware(customerOtherController.testEmailAPI));
 // Route to get all service with preference details (registered or guest)
 router.get('/getAllServiceWithPreferenceDetails/:serviceId', validateAccessTokenOrGuest, asyncMiddleware(customerOtherController.getAllServiceWithPreferenceDetails));
 // Repair / alteration catalog for a service

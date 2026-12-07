@@ -2,6 +2,13 @@ require('dotenv').config()
 const { Server } = require('socket.io')
 const agentBookingDeclineService = require('./services/Agent/agentBookingDeclineService');
 const { notifyBookingTakenByAgent } = require('./utils/bookingTakenNotify');
+const {
+    resolveSocketAuthMode,
+    parseSocketPayload,
+    createSocketTokenVerifier,
+    authorizeRoomJoin,
+    resolveSocketActorId,
+} = require('./utils/socketAuth');
 const { triggerHeldReleaseForAgent } = require('./utils/triggerHeldReleaseForAgent');
 const {
     extractQueuedBookingId,
@@ -139,6 +146,46 @@ async function replayUnacknowledgedEvents(userId) {
     return rows.length;
 }
 
+const verifySocketToken = createSocketTokenVerifier();
+
+/**
+ * Join only the room of the user the access token belongs to (utils/socketAuth.js).
+ * A socket is in one user's room at a time: a join for another account (logout →
+ * sign in on the same phone) leaves the previous room, so the old account's
+ * offers and print jobs stop reaching this phone.
+ * @returns {Promise<string|null>} the joined room id, or null (error already emitted)
+ */
+async function joinOwnRoom(socket, message, label) {
+    let payload;
+    try {
+        payload = parseSocketPayload(message);
+    } catch (_err) {
+        socket.emit('error', { message: 'Invalid user ID. Please authenticate first.', code: 'INVALID_USER_ID' });
+        return null;
+    }
+    const result = await authorizeRoomJoin({
+        payload,
+        handshake: socket.handshake,
+        mode: resolveSocketAuthMode(),
+        verifyToken: verifySocketToken,
+    });
+    if (!result.ok) {
+        console.warn(`[socketAuth] ${label} refused (${result.code}) for socket ${socket.id}`);
+        socket.emit('error', { message: result.message, code: result.code });
+        return null;
+    }
+    for (const room of [...socket.rooms]) {
+        if (room !== socket.id && room !== result.roomId) socket.leave(room);
+    }
+    socket.join(result.roomId);
+    socket.data = socket.data || {};
+    socket.data.userId = result.roomId;
+    socket.data.authenticated = result.authenticated;
+    if (!result.authenticated) console.warn(`[socketAuth] legacy ${label} without token, room ${result.roomId}`);
+    console.log(`✅ Socket ${socket.id} ${label} room ${result.roomId}`);
+    return result.roomId;
+}
+
 const intilizeSocketFunc = (server) => {
     // 1s/0.5s ping dropped mobile agent sockets constantly, so the first
     // newBookingRequest was often missed.
@@ -152,23 +199,8 @@ const intilizeSocketFunc = (server) => {
         //Event when User Connects
         socket.on("joinRoom", async (message) => {
             try {
-                let data = JSON.parse(message);
-                console.log("🚀 ~ socket.on ~ data:", data)
-                const userId = data.userId
-                const userTypeId = data.userTypeId
-                
-                // Validate userId - ensure it's not null, undefined, or string 'null'
-                if (!userId || userId === 'null' || userId === 'undefined' || userId === null || userId === undefined) {
-                    console.error(`❌ Invalid userId received: ${userId}. Cannot join room.`);
-                    socket.emit('error', { 
-                        message: 'Invalid user ID. Please authenticate first.',
-                        code: 'INVALID_USER_ID'
-                    });
-                    return;
-                }
-                
-                socket.join(userId.toString())
-                console.log(`✅ Socket ${socket.id} joined room ${userId}`);
+                const userId = await joinOwnRoom(socket, message, 'joinRoom');
+                if (!userId) return;
 
                 // Agent shop open → release held bookings + deliver pending socket events.
                 // Cold joinRoom must replay the queue too, or an order placed while the
@@ -195,22 +227,8 @@ const intilizeSocketFunc = (server) => {
         //Reconnect User Event
         socket.on('re-connect', async (message) => {
             try {
-                let data = JSON.parse(message)
-                const userId = data.userId
-                console.log('🚀 ~ RECONNECT ROOM JOIN:', userId)
-                
-                // Validate userId
-                if (!userId || userId === 'null' || userId === 'undefined' || userId === null || userId === undefined) {
-                    console.error(`❌ Invalid userId on reconnect: ${userId}`);
-                    socket.emit('error', { 
-                        message: 'Invalid user ID on reconnect. Please authenticate first.',
-                        code: 'INVALID_USER_ID'
-                    });
-                    return;
-                }
-                
-                socket.join(userId.toString())
-                console.log(`✅ Socket ${socket.id} reconnected to room ${userId}`);
+                const userId = await joinOwnRoom(socket, message, 're-connect');
+                if (!userId) return;
 
                 await triggerHeldReleaseForAgent(userId);
                 const pendingEvents = await replayUnacknowledgedEvents(userId);
@@ -232,9 +250,19 @@ const intilizeSocketFunc = (server) => {
         //Agent Accept Order
         socket.on('agentAcceptOrder', async (bookingData) => {
             try {
-                const bookingDetails = JSON.parse(bookingData);
+                const bookingDetails = parseSocketPayload(bookingData);
                 const bookingId = bookingDetails.id;
-                const agentId = bookingDetails.agentId;
+                // An authenticated socket accepts only as its own user (a forged agentId is refused).
+                const actor = resolveSocketActorId({
+                    socketData: socket.data,
+                    requestedUserId: bookingDetails.agentId,
+                    mode: resolveSocketAuthMode(),
+                });
+                if (!actor.ok) {
+                    socket.emit('error', { message: actor.message, code: actor.code });
+                    return;
+                }
+                const agentId = actor.userId;
 
                 const { acceptOrderForAgent } = require('./services/Agent/agentAcceptOrderService');
 

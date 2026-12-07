@@ -1,4 +1,5 @@
 const express = require("express");
+const requireBookingInShop = require('../middlewares/requireBookingInShop');
 const router = express();
 //const agentAuthController = require("../controllers/Agent/agentAuth");
 const agentAuthController = require("../controllers/Agent/authController");
@@ -375,6 +376,7 @@ router.patch(
     "/agentInspectionStatus/:bookingId",
     validateAccessToken,
     checkPermissions,
+    requireBookingInShop,
     asyncMiddleware(agentController.agentInspectionStatus)
 );
 //Agent Added the categories and items to make the Invoice
@@ -382,6 +384,7 @@ router.post(
     "/AgentAddSerivces",
     validateAccessToken,
     checkPermissions,
+    requireBookingInShop.from((req) => req.body?.bookingId),
     asyncMiddleware(agentController.driverAddSerivces)
 );
 //Order Details of Specific Order
@@ -404,6 +407,7 @@ router.patch(
     "/laundryWashCompleted/:bookingId",
     validateAccessToken,
     checkPermissions,
+    requireBookingInShop,
     asyncMiddleware(agentController.laundryWashCompleted)
 );
 //Driver out deliver Laundry to Customer
@@ -448,6 +452,7 @@ router.patch(
     validateAccessToken,
     checkPermissions,
     uploadonHoldImages.fields([{ name: "onHoldImg", maxCount: 50 }]),
+    requireBookingInShop.from(requireBookingInShop.onHoldRecordsBookingId),
     asyncMiddleware(agentController.onHoldConformation)
 );
 //Agent Set onHold Order issue to resolved
@@ -455,6 +460,7 @@ router.patch(
     "/agentIssueResolved/:bookingId",
     validateAccessToken,
     checkPermissions,
+    requireBookingInShop,
     asyncMiddleware(agentController.agentIssueResolved)
 );
 //Agent reached to deliver Laundry to customer
@@ -507,6 +513,7 @@ router.patch(
     "/bookingInvoiceGeneratedStatusUpdated/:bookingId",
     validateAccessToken,
     checkPermissions,
+    requireBookingInShop,
     asyncMiddleware(agentController.bookingInvoiceGeneratedStatusUpdated)
 );
 //Update Invoice
@@ -514,6 +521,7 @@ router.patch(
     "/updateInvoice",
     validateAccessToken,
     checkPermissions,
+    requireBookingInShop.from((req) => req.body?.bookingId),
     asyncMiddleware(agentController.updateInvoice)
 );
 //Update Invoice OnHold Status
@@ -521,6 +529,7 @@ router.patch(
     "/agentUpdateInvoice",
     validateAccessToken,
     checkPermissions,
+    requireBookingInShop.from((req) => req.body?.bookingId),
     asyncMiddleware(agentController.agentUpdateInvoice)
 );
 //!--------------------------------------------------------Agent Cancel Booking-----------------------------------------------------------//
@@ -853,6 +862,7 @@ router.get(
     "/printLabelData/:bookingId",
     validateAccessToken,
     checkPermissions,
+    requireBookingInShop,
     asyncMiddleware(agentController.printLabelData)
 );
 // Change which invoice line an on-hold item is about

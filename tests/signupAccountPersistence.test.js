@@ -63,6 +63,17 @@ function makeDeps({ failOn = null } = {}) {
         stage('tokens', () => state.tokens.push(values));
         return values;
       },
+      async destroy(opts) {
+        inTx(opts);
+        const { where } = opts;
+        const { Op } = require('sequelize');
+        const keepUser = where.userId[Op.ne];
+        const before = state.tokens.length;
+        stage('tokens', () => {
+          state.tokens = state.tokens.filter((t) => !(t.tokenId === where.tokenId && t.userId !== keepUser));
+        });
+        return before - state.tokens.length;
+      },
     },
   };
   return { deps, state };
@@ -96,6 +107,19 @@ async function run() {
     assert.equal(state.tokens.length, 1);
     assert.equal(state.tokens[0].tokenId, 'push-token-1');
     assert.equal(state.tokens[0].deviceId, '6f1c2d3e-4a5b-4c6d-8e7f-901234567890', 'token recorded against the install');
+  }
+
+  // The same phone token held by an older account moves to the new account only.
+  {
+    const { deps, state } = makeDeps();
+    state.tokens.push({ tokenId: 'push-token-1', userId: 77 }, { tokenId: 'other-token', userId: 78 });
+    const { user } = await createUnverifiedAccount(deps, newInput());
+    assert.deepEqual(
+      state.tokens.filter((t) => t.tokenId === 'push-token-1').map((t) => t.userId),
+      [user.id],
+      'previous account on this phone no longer gets pushes'
+    );
+    assert.ok(state.tokens.some((t) => t.tokenId === 'other-token' && t.userId === 78), 'other phones untouched');
   }
 
   // Shop agents use the same flow with their own user type.

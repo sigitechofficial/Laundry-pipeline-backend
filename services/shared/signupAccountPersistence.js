@@ -41,6 +41,13 @@ async function createUnverifiedAccount(deps, input) {
     );
     const otpRow = await otpVerification.create({ ...otpValues(otp), userId: user.id }, { transaction });
     if (pushToken) {
+      // One phone = one account: take this token off any other user first, or the
+      // previous account on this phone (logout never reached the server) keeps
+      // getting its pushes on the new user's phone.
+      if (typeof deviceToken.destroy === 'function') {
+        const { Op } = require('sequelize');
+        await deviceToken.destroy({ where: { tokenId: pushToken, userId: { [Op.ne]: user.id } }, transaction });
+      }
       await deviceToken.create(
         { tokenId: pushToken, deviceId, firebaseProjectId, status: true, userId: user.id },
         { transaction }

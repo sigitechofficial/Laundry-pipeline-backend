@@ -234,7 +234,7 @@ async function bookingEventSentCheckTheShops(
         include: [
             {
                 model: users,
-                attributes: ["id", "firstName", "email", "lastName", "status"],
+                attributes: ["id", "firstName", "email", "lastName", "status", "agentApprovalStatus"],
                 required: false,
                 include: [
                     {
@@ -321,6 +321,14 @@ async function bookingEventSentCheckTheShops(
 
         // Owner account blocked: cannot work the order.
         if (shop.user && shop.user.status === false) {
+            continue;
+        }
+
+        // Shop still waiting for admin approval (or rejected): no order offers yet.
+        if (shop.user && shop.user.agentApprovalStatus && shop.user.agentApprovalStatus !== 'approved') {
+            console.log(
+                `[broadcast] booking ${bookingId} skipping shop ${shop.id} — not approved (${shop.user.agentApprovalStatus})`
+            );
             continue;
         }
 
