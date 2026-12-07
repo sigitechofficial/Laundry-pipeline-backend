@@ -579,7 +579,18 @@ class NoShowEnforcementService {
             throw new ConflictError('No open attempt found. Mark Arrived first.');
         }
 
-        const policyRecord = await this.resolveNoShowPolicy(bookingData);
+        // The Arrived screen polls this every 30 s: the policy, fail instructions and fail
+        // reasons are admin settings, kept in memory for a minute. Time / attempt / geofence /
+        // contact state below is read fresh on every call.
+        const { memoFor } = require('../../utils/shortLivedCache');
+        const STATIC_LOOKUP_MS = 60 * 1000;
+        const policyRecord = bookingData.policySnapshot
+            ? await this.resolveNoShowPolicy(bookingData)
+            : await memoFor(
+                  `noShowPolicy:${bookingData.noShowPolicyId ?? ''}:${bookingData.zoneId ?? ''}`,
+                  STATIC_LOOKUP_MS,
+                  () => this.resolveNoShowPolicy(bookingData)
+              );
         const config = policyRecord?.noShowConfig;
         const graceMinutes = resolveGraceMinutesOnSite(config);
         const grace = this._graceState(openAttempt.arrivedAt, graceMinutes);
@@ -646,11 +657,19 @@ class NoShowEnforcementService {
         };
         try {
             const attemptFailInstructionService = require('./attemptFailInstructionService');
-            failCompliance = await attemptFailInstructionService.getFailComplianceForAgent({
-                scope: normalizedType,
-                bookingId,
-                zoneId: bookingData.zoneId,
-            });
+            const loadFailCompliance = () =>
+                attemptFailInstructionService.getFailComplianceForAgent({
+                    scope: normalizedType,
+                    bookingId,
+                    zoneId: bookingData.zoneId,
+                });
+            failCompliance = bookingData.zoneId != null
+                ? await memoFor(
+                      `failCompliance:${normalizedType}:${bookingData.zoneId}`,
+                      STATIC_LOOKUP_MS,
+                      loadFailCompliance
+                  )
+                : await loadFailCompliance();
         } catch (failInstrErr) {
             console.warn(
                 `[noShowEnforcement] failCompliance for booking ${bookingId}:`,
@@ -661,8 +680,10 @@ class NoShowEnforcementService {
         let failReasons = [];
         try {
             const attemptFailReasonService = require('./attemptFailReasonService');
-            failReasons = await attemptFailReasonService.listEnabledForAttemptType(
-                normalizedType
+            failReasons = await memoFor(
+                `failReasons:${normalizedType}`,
+                STATIC_LOOKUP_MS,
+                () => attemptFailReasonService.listEnabledForAttemptType(normalizedType)
             );
         } catch (failReasonErr) {
             console.warn(
