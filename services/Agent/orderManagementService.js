@@ -26,7 +26,7 @@ const {
     hydrateRepairItemsForBooking,
 } = require('../../utils/repairBookingInclude');
 const moment = require('moment');
-const { Op } = require('sequelize');
+const { Op, fn, col } = require('sequelize');
 const {
     UnauthorizedError,
     NotFoundError,
@@ -389,6 +389,68 @@ class AgentOrderManagementService {
         }
     }
 
+    /**
+     * The same test as _buildOrderHistoryStatusWhere(status), on one booking's
+     * status id and pickupRescheduleRequired (SQL: NULL matches nothing).
+     */
+    _orderHistoryStatusMatches(status, bookingStatusId, pickupRescheduleRequired) {
+        if (bookingStatusId == null) return false;
+        const id = Number(bookingStatusId);
+        switch (status) {
+            case 'active':
+                return !ACTIVE_EXCLUDED_STATUS_IDS.includes(id);
+            case 'completed':
+                return COMPLETED_STATUS_IDS.includes(id);
+            case 'cancelled':
+                return CANCELLED_STATUS_IDS.includes(id);
+            case 'on_hold':
+                return ON_HOLD_STATUS_IDS.includes(id);
+            case 'delivery_failed':
+                return id === DELIVERY_FAILED_STATUS_ID;
+            case 'pickup_failed':
+                return (
+                    id === AWAITING_COLLECTION_STATUS_ID &&
+                    pickupRescheduleRequired != null &&
+                    Number(pickupRescheduleRequired) === 1
+                );
+            case 'all':
+            default:
+                return id !== 1;
+        }
+    }
+
+    /**
+     * Bookings per history filter for one shop scope, from ONE grouped query (it was a
+     * count query per filter).
+     */
+    async _countOrderHistoryByStatus(shopBaseWhere, statuses) {
+        const groups = await booking.findAll({
+            where: shopBaseWhere,
+            attributes: [
+                'bookingStatusId',
+                'pickupRescheduleRequired',
+                [fn('COUNT', col('id')), 'bookingCount'],
+            ],
+            group: ['bookingStatusId', 'pickupRescheduleRequired'],
+            raw: true,
+        });
+        const counts = {};
+        for (const status of statuses) {
+            counts[status] = groups.reduce(
+                (n, g) =>
+                    this._orderHistoryStatusMatches(
+                        status,
+                        g.bookingStatusId,
+                        g.pickupRescheduleRequired
+                    )
+                        ? n + Number(g.bookingCount)
+                        : n,
+                0
+            );
+        }
+        return counts;
+    }
+
     async _enrichOrderHistoryItem(orderPlain) {
         const paymentSummary =
             await invoiceManagementService.getPaymentSummaryForBooking(orderPlain.id);
@@ -574,60 +636,26 @@ class AgentOrderManagementService {
             'updatedAt',
         ];
 
-        const [total, orders, allCount, activeCount, completedCount, cancelledCount, onHoldCount, deliveryFailedCount, pickupFailedCount] =
-            await Promise.all([
-                booking.count({ where: listWhere }),
-                booking.findAll({
-                    where: listWhere,
-                    order: [['id', 'DESC']],
-                    limit,
-                    offset,
-                    attributes: historyAttributes,
-                    include: this._getOrderHistoryIncludes(),
-                }),
-                booking.count({
-                    where: {
-                        ...shopBaseWhere,
-                        ...this._buildOrderHistoryStatusWhere('all'),
-                    },
-                }),
-                booking.count({
-                    where: {
-                        ...shopBaseWhere,
-                        ...this._buildOrderHistoryStatusWhere('active'),
-                    },
-                }),
-                booking.count({
-                    where: {
-                        ...shopBaseWhere,
-                        ...this._buildOrderHistoryStatusWhere('completed'),
-                    },
-                }),
-                booking.count({
-                    where: {
-                        ...shopBaseWhere,
-                        ...this._buildOrderHistoryStatusWhere('cancelled'),
-                    },
-                }),
-                booking.count({
-                    where: {
-                        ...shopBaseWhere,
-                        ...this._buildOrderHistoryStatusWhere('on_hold'),
-                    },
-                }),
-                booking.count({
-                    where: {
-                        ...shopBaseWhere,
-                        ...this._buildOrderHistoryStatusWhere('delivery_failed'),
-                    },
-                }),
-                booking.count({
-                    where: {
-                        ...shopBaseWhere,
-                        ...this._buildOrderHistoryStatusWhere('pickup_failed'),
-                    },
-                }),
-            ]);
+        const [statusCounts, orders] = await Promise.all([
+            this._countOrderHistoryByStatus(shopBaseWhere, ORDER_HISTORY_STATUSES),
+            booking.findAll({
+                where: listWhere,
+                order: [['id', 'DESC']],
+                limit,
+                offset,
+                attributes: historyAttributes,
+                include: this._getOrderHistoryIncludes(),
+            }),
+        ]);
+        // listWhere is shopBaseWhere + this status's filter.
+        const total = statusCounts[status];
+        const allCount = statusCounts.all;
+        const activeCount = statusCounts.active;
+        const completedCount = statusCounts.completed;
+        const cancelledCount = statusCounts.cancelled;
+        const onHoldCount = statusCounts.on_hold;
+        const deliveryFailedCount = statusCounts.delivery_failed;
+        const pickupFailedCount = statusCounts.pickup_failed;
 
         const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
 
