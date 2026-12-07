@@ -6,9 +6,12 @@
  * Tip: each auto-created order used to copy the tip of the order before it, with
  * no way to stop it short of cancelling the whole series. The plan now keeps a
  * series tip (recurringPlans.tipAmount) that the customer or an admin can change
- * or remove; new orders use it, and the series' upcoming order that has not been
- * paid or invoiced yet is updated straight away. NULL keeps the old behaviour
- * (copy the previous order's booking-time tip).
+ * or remove; new orders use it, and every order of the series whose bill is
+ * still open (the one being looked at and the first order included) is updated
+ * straight away. Delivered / closed, invoiced or paid orders keep their bill; a
+ * card order already held / charged can get a higher tip (collected at invoice)
+ * but not a lower one. NULL keeps the old behaviour (copy the previous order's
+ * booking-time tip).
  *
  * Series: every order of a plan, oldest first, with the order that started it
  * (placed date and time, first pickup) for the admin "Started from" view.
@@ -53,24 +56,88 @@ async function effectiveSeriesTip(plan, deps = {}) {
     return latest ? bookingTipAmountFromTips(latest.tips || []) : 0;
 }
 
+/** Delivered: the order is back with the customer, its bill is settled at invoice. */
+const DELIVERED = 16;
+/** Orders whose bill a series-tip change never touches. */
+const TIP_CLOSED_STATUSES = [DELIVERED, ...CLOSED_STATUSES];
+
 /**
- * Put [amount] on one order that has not been paid or invoiced yet: its
- * booking-time tip rows, the prepaid tip and totals. Post-delivery extra tips
- * are left alone. Returns null when the order is updated, else why not.
+ * Why a series-tip change cannot go on this order's bill, or null when it can:
+ * 'closed' (delivered, completed, cancelled, refunded), 'invoiced', 'paid'.
+ */
+function tipBlockReason({ bookingStatusId, invoiceStatus, paymentStatus } = {}) {
+    if (TIP_CLOSED_STATUSES.includes(Number(bookingStatusId))) return 'closed';
+    if (String(invoiceStatus || '').toLowerCase() === 'finalized') return 'invoiced';
+    if (paymentStatus && String(paymentStatus).toLowerCase() !== 'pending') return 'paid';
+    return null;
+}
+
+function isCashOrder(row) {
+    return String(row?.paymentType || '').toLowerCase() === 'cash';
+}
+
+/**
+ * The card was already held (auth hold at booking) or charged (pickup) for this
+ * order, so the tip in that hold / charge is what was really prepaid.
+ */
+function cardAlreadyCharged(row) {
+    if (!row || isCashOrder(row)) return false;
+    return Boolean(row.paymentIntentId || row.pickupPaymentIntentId || row.paymentConfirmed);
+}
+
+/**
+ * Money on one open order after its booking-time tip goes from oldTip to amount.
+ * - Not yet held / charged (card) or cash: the prepaid basket (billing total,
+ *   order subTotal) moves with the tip; a card order's prepaid tip is the new
+ *   tip because the pickup charge will take it.
+ * - Card already held / charged: total, subTotal and prepaid tip stay what was
+ *   really held / charged, so the invoice collects the raise
+ *   (amount due = tip − prepaid tip, utils/invoicePaymentSummary.js).
+ */
+function billingAfterTipChange({ total, subTotal, prepaidTipAmount, oldTip, amount, cash, charged }) {
+    const delta = money(amount - oldTip);
+    if (charged) {
+        return {
+            total: money(total),
+            subTotal: money(subTotal),
+            prepaidTipAmount:
+                prepaidTipAmount === null || prepaidTipAmount === undefined || prepaidTipAmount === ''
+                    ? money(oldTip)
+                    : money(prepaidTipAmount),
+        };
+    }
+    return {
+        total: money(Number(total || 0) + delta),
+        subTotal: money(Number(subTotal || 0) + delta),
+        prepaidTipAmount: cash ? 0 : money(amount),
+    };
+}
+
+/**
+ * Put [amount] on one order whose bill is still open: its booking-time tip
+ * rows, the prepaid tip and totals. Post-delivery extra tips are left alone.
+ * Returns null when the order carries [amount] afterwards, else why not:
+ * 'closed' | 'invoiced' | 'paid' | 'lowering_after_charge'.
  */
 async function applyTipToOpenBooking(bookingRow, amount, transaction) {
     const { tip, billingDetails } = db;
-    if (CLOSED_STATUSES.includes(Number(bookingRow.bookingStatusId))) return 'closed';
-    if (bookingRow.invoiceStatus === 'finalized') return 'invoiced';
     const billing = await billingDetails.findOne({ where: { bookingId: bookingRow.id }, transaction });
-    if (billing && billing.paymentStatus && String(billing.paymentStatus).toLowerCase() !== 'pending') {
-        return 'paid';
-    }
+    const blocked = tipBlockReason({
+        bookingStatusId: bookingRow.bookingStatusId,
+        invoiceStatus: bookingRow.invoiceStatus,
+        paymentStatus: billing?.paymentStatus,
+    });
+    if (blocked) return blocked;
 
     const rows = await tip.findAll({ where: { bookingId: bookingRow.id }, transaction });
     const { bookingTips } = splitTips(rows);
     const oldTip = money(bookingTips.reduce((s, r) => s + Number(r.amount || 0), 0));
     if (oldTip === amount) return null;
+
+    const charged = cardAlreadyCharged(bookingRow);
+    // The card already paid / holds this order's tip: it can go up (the
+    // invoice collects the difference) but not down on this order.
+    if (charged && amount < oldTip) return 'lowering_after_charge';
 
     if (amount > 0) {
         if (bookingTips.length) {
@@ -83,19 +150,114 @@ async function applyTipToOpenBooking(bookingRow, amount, transaction) {
         for (const row of bookingTips) await row.destroy({ transaction });
     }
 
-    const delta = money(amount - oldTip);
+    const next = billingAfterTipChange({
+        total: billing?.total,
+        subTotal: bookingRow.subTotal,
+        prepaidTipAmount: billing?.prepaidTipAmount,
+        oldTip,
+        amount,
+        cash: isCashOrder(bookingRow),
+        charged,
+    });
     if (billing) {
-        const isCash = String(bookingRow.paymentType || '').toLowerCase() === 'cash';
-        await billing.update(
-            {
-                total: money(Number(billing.total || 0) + delta),
-                prepaidTipAmount: isCash ? 0 : amount,
-            },
-            { transaction }
+        await billing.update({ total: next.total, prepaidTipAmount: next.prepaidTipAmount }, { transaction });
+    }
+    if (next.subTotal !== money(bookingRow.subTotal)) {
+        await bookingRow.update({ subTotal: next.subTotal }, { transaction });
+    }
+    return null;
+}
+
+const REASON_TEXT = {
+    closed: 'is already delivered or closed',
+    invoiced: 'is already invoiced',
+    paid: 'is already paid',
+};
+
+/**
+ * One sentence for the customer / admin: what happened to the order they are
+ * looking at (when known) and to the rest of the series.
+ */
+function buildTipMessage({ tipAmount, results = [], currentBookingId = null, currentStatusId = null }) {
+    const amount = money(tipAmount);
+    const amountText = amount.toFixed(2);
+    const current = currentBookingId != null
+        ? results.find((r) => Number(r.id) === Number(currentBookingId))
+        : null;
+    const others = results.filter((r) => !current || Number(r.id) !== Number(current.id));
+    const otherUpdated = others.filter((r) => r.status === 'updated');
+    const otherSkipped = others.filter((r) => r.status === 'skipped');
+    const parts = [];
+
+    if (current && current.status === 'updated') {
+        parts.push(
+            amount > 0
+                ? `Tip is now ${amountText} on this order and every next order.`
+                : 'Tip removed from this order and every next order.'
+        );
+    } else if (current && current.reason === 'lowering_after_charge') {
+        parts.push(
+            `This order was already charged with its tip, so it keeps it. ${
+                amount > 0 ? `The new tip of ${amountText}` : 'No tip'
+            } applies from the next order.`
+        );
+    } else if (current) {
+        const st = Number(currentStatusId ?? current.bookingStatusId);
+        const delivered = st === DELIVERED || st === COMPLETED;
+        const terminal = st === CANCELLED || st === REFUNDED;
+        parts.push(
+            `${amount > 0 ? `Tip of ${amountText}` : 'No tip'} applies from the next order. This order ${
+                REASON_TEXT[current.reason] || 'cannot change'
+            }, so its bill does not change.`
+        );
+        if (amount > 0 && !terminal) {
+            parts.push(
+                delivered
+                    ? 'To tip this order, use "Add extra tip".'
+                    : 'To tip this order, use "Add extra tip" after delivery.'
+            );
+        }
+    } else {
+        parts.push(
+            amount > 0
+                ? `Tip for this recurring service is now ${amountText}.`
+                : 'Tip removed from this recurring service.'
         );
     }
-    await bookingRow.update({ subTotal: money(Number(bookingRow.subTotal || 0) + delta) }, { transaction });
-    return null;
+
+    if (otherUpdated.length) {
+        parts.push(`Also updated: ${otherUpdated.map((r) => `#${r.orderTrackId || r.id}`).join(', ')}.`);
+    }
+    for (const r of otherSkipped) {
+        const why = r.reason === 'lowering_after_charge'
+            ? 'was already charged, so it keeps its tip'
+            : `${REASON_TEXT[r.reason] || 'cannot change'}, so it is not changed`;
+        parts.push(`Order #${r.orderTrackId || r.id} ${why}.`);
+    }
+    return parts.join(' ');
+}
+
+/** What a tip change does to this order: 'this_and_next' or 'next' (with why). */
+async function tipScopeForBooking(bookingId) {
+    const { booking, billingDetails } = db;
+    const row = await booking.findByPk(bookingId, {
+        attributes: ['id', 'bookingStatusId', 'invoiceStatus', 'paymentType', 'paymentIntentId',
+            'pickupPaymentIntentId', 'paymentConfirmed'],
+    });
+    if (!row) return { appliesTo: 'next', canChangeTipForThisOrder: false, reason: 'not_found' };
+    const billing = await billingDetails.findOne({ where: { bookingId: row.id }, attributes: ['paymentStatus'] });
+    const reason = tipBlockReason({
+        bookingStatusId: row.bookingStatusId,
+        invoiceStatus: row.invoiceStatus,
+        paymentStatus: billing?.paymentStatus,
+    });
+    return {
+        appliesTo: reason ? 'next' : 'this_and_next',
+        canChangeTipForThisOrder: !reason,
+        // Once the card holds / paid this order's tip it can only go up here.
+        canLowerTipForThisOrder: !reason && !cardAlreadyCharged(row),
+        reason,
+    };
 }
 
 async function resolvePlan({ planId, bookingId, customerId, actor }) {
@@ -124,7 +286,16 @@ async function resolvePlan({ planId, bookingId, customerId, actor }) {
 
 /**
  * Change or remove (amount 0) the tip of a recurring series.
- * @returns {{ plan, tipAmount, updatedBookingIds: number[], unchangedBookings: {id, reason}[] }}
+ *
+ * The series tip is saved on the plan (new orders get it). Every order of the
+ * series whose bill is still open gets it too, the order that started the
+ * series included: not delivered / closed, not invoiced, not paid. An order
+ * whose card was already held / charged keeps its tip when the new one is
+ * lower. [bookingId] is the order the customer / admin is looking at; its
+ * result is always reported, even when it is closed.
+ *
+ * @returns {{ plan, tipAmount, results: {id, orderTrackId, bookingStatusId, status, reason}[],
+ *   updatedBookingIds: number[], unchangedBookings: {id, orderTrackId, reason}[], message: string }}
  */
 async function setRecurringPlanTip({ planId = null, bookingId = null, customerId = null, amount, actor = 'customer' }) {
     const tipAmount = parseTipAmount(amount);
@@ -134,29 +305,51 @@ async function setRecurringPlanTip({ planId = null, bookingId = null, customerId
     }
 
     const { booking } = db;
-    const updatedBookingIds = [];
-    const unchangedBookings = [];
+    const results = [];
+    const currentId = bookingId != null && Number.isFinite(Number(bookingId)) ? Number(bookingId) : null;
     const tx = await db.sequelize.transaction();
     try {
         await plan.update(
             { tipAmount, tipUpdatedAt: new Date(), tipUpdatedBy: actor === 'admin' ? 'admin' : 'customer' },
             { transaction: tx }
         );
-        // The series' auto-created orders still to come (normally just the next one).
-        const upcoming = await booking.findAll({
+        // Every order of the series still open (the first order included).
+        const seriesWhere = [{ recurringPlanId: plan.id }];
+        if (plan.sourceBookingId) seriesWhere.push({ id: plan.sourceBookingId });
+        const open = await booking.findAll({
             where: {
-                recurringPlanId: plan.id,
-                isRecurringAutoCreated: true,
-                bookingStatusId: { [Op.notIn]: CLOSED_STATUSES },
+                [Op.or]: seriesWhere,
+                bookingStatusId: { [Op.notIn]: TIP_CLOSED_STATUSES },
             },
             order: [['id', 'ASC']],
             transaction: tx,
             lock: tx.LOCK.UPDATE,
         });
-        for (const row of upcoming) {
+        for (const row of open) {
             const reason = await applyTipToOpenBooking(row, tipAmount, tx);
-            if (reason) unchangedBookings.push({ id: row.id, orderTrackId: row.orderTrackId, reason });
-            else updatedBookingIds.push(row.id);
+            results.push({
+                id: row.id,
+                orderTrackId: row.orderTrackId || null,
+                bookingStatusId: row.bookingStatusId,
+                status: reason ? 'skipped' : 'updated',
+                reason: reason || null,
+            });
+        }
+        // The order being looked at is closed: say so (its bill is not changed).
+        if (currentId != null && !results.some((r) => Number(r.id) === currentId)) {
+            const cur = await booking.findByPk(currentId, {
+                attributes: ['id', 'orderTrackId', 'bookingStatusId'],
+                transaction: tx,
+            });
+            if (cur) {
+                results.push({
+                    id: cur.id,
+                    orderTrackId: cur.orderTrackId || null,
+                    bookingStatusId: cur.bookingStatusId,
+                    status: 'skipped',
+                    reason: 'closed',
+                });
+            }
         }
         await tx.commit();
     } catch (err) {
@@ -168,8 +361,12 @@ async function setRecurringPlanTip({ planId = null, bookingId = null, customerId
     return {
         plan: serializeRecurringPlan(await plan.reload()),
         tipAmount,
-        updatedBookingIds,
-        unchangedBookings,
+        results,
+        updatedBookingIds: results.filter((r) => r.status === 'updated').map((r) => r.id),
+        unchangedBookings: results
+            .filter((r) => r.status === 'skipped')
+            .map((r) => ({ id: r.id, orderTrackId: r.orderTrackId, reason: r.reason })),
+        message: buildTipMessage({ tipAmount, results, currentBookingId: currentId }),
     };
 }
 
@@ -253,6 +450,8 @@ async function getRecurringSeries({ bookingId = null, planId = null, customerId 
     return {
         plan: serializeRecurringPlan(plan),
         tipAmount: await effectiveSeriesTip(plan),
+        // What a tip change does to the order being looked at.
+        thisOrder: bookingId ? await tipScopeForBooking(bookingId) : null,
         tipSetBy: plan.tipUpdatedBy || null,
         tipUpdatedAt: plan.tipUpdatedAt || null,
         startedFrom: orders.find((o) => o.isStart) || null,
@@ -268,8 +467,14 @@ async function getRecurringSeries({ bookingId = null, planId = null, customerId 
 
 module.exports = {
     MAX_TIP,
+    TIP_CLOSED_STATUSES,
     parseTipAmount,
     effectiveSeriesTip,
+    tipBlockReason,
+    cardAlreadyCharged,
+    billingAfterTipChange,
+    buildTipMessage,
+    tipScopeForBooking,
     applyTipToOpenBooking,
     setRecurringPlanTip,
     getRecurringSeries,
