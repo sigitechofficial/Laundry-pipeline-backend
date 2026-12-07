@@ -36,10 +36,10 @@ assert.ok(catalog.groupAllowedForStage('delivery', 'in_progress'));
 assert.ok(catalog.groupAllowedForStage('payment', 'cancelled'));
 assert.ok(!catalog.groupAllowedForStage('delivery', 'cancelled'));
 
-// Seed: unique codes, 19 customer + 6 shop types, valid priorities, photos required for damage/stain
+// Seed: unique codes, 20 customer (incl. Other) + 6 shop types, valid priorities, photos required for damage/stain
 const codes = catalog.SEED_CATEGORIES.map((c) => c.code);
 assert.strictEqual(new Set(codes).size, codes.length);
-assert.strictEqual(catalog.SEED_CATEGORIES.filter((c) => (c.audience || 'customer') === 'customer').length, 19);
+assert.strictEqual(catalog.SEED_CATEGORIES.filter((c) => (c.audience || 'customer') === 'customer').length, 20);
 assert.strictEqual(catalog.SEED_CATEGORIES.filter((c) => c.audience === 'shop').length, 6);
 for (const c of catalog.SEED_CATEGORIES) {
   assert.ok(catalog.PRIORITIES.includes(c.priority), c.code);
@@ -50,6 +50,44 @@ assert.strictEqual(byCode.item_damaged.minPhotos, 1);
 assert.strictEqual(byCode.poor_quality.minPhotos, 1);
 assert.strictEqual(byCode.charged_twice.priority, 'urgent');
 assert.strictEqual(byCode.not_received.priority, 'urgent');
+
+// "Other": customer catch-all with or without an order, any stage; shop_other likewise
+assert.deepStrictEqual(
+  { group: byCode.other.groupCode, needsOrder: byCode.other.needsOrder, needsItems: byCode.other.needsItems, minPhotos: byCode.other.minPhotos },
+  { group: 'other', needsOrder: false, needsItems: false, minPhotos: 0 }
+);
+for (const stage of ['delivered', 'in_progress', 'cancelled']) assert.ok(catalog.groupAllowedForStage('other', stage), stage);
+assert.ok(catalog.isAnyOrderCategory(byCode.other) && catalog.isAnyOrderCategory(byCode.shop_other));
+assert.ok(!catalog.isAnyOrderCategory(byCode.feedback));
+assert.strictEqual(catalog.subjectFor(byCode.other), 'Other');
+assert.strictEqual(catalog.subjectFor(byCode.item_missing), 'Item missing');
+assert.strictEqual(catalog.GROUP_LABELS.other, 'Other');
+{
+  const rows = catalog.SEED_CATEGORIES.map((c, i) => ({ id: i + 1, ...c, audience: c.audience || 'customer' }));
+  const customerRows = rows.filter((c) => c.audience === 'customer');
+  const shopRows = rows.filter((c) => c.audience === 'shop');
+  const listFor = (list, stage) => service.filterCategoriesForStage(list.map((c) => service.categoryJson(c, stage)), stage);
+  // No order: everything, Other included
+  assert.ok(listFor(customerRows, null).some((c) => c.code === 'other'));
+  assert.strictEqual(listFor(customerRows, null).length, 20);
+  for (const stage of ['delivered', 'in_progress', 'cancelled']) {
+    const list = listFor(customerRows, stage);
+    const other = list.find((c) => c.code === 'other');
+    assert.ok(other, `Other offered for a ${stage} order`);
+    assert.strictEqual(other.orderOptional, true);
+    assert.strictEqual(other.needsOrder, false);
+    assert.strictEqual(other.shortLabel, 'Other');
+    // Still no account-only types (sign in, delete account) with an order
+    assert.ok(!list.some((c) => c.code === 'sign_in'), stage);
+  }
+  assert.deepStrictEqual([...new Set(listFor(customerRows, 'cancelled').map((c) => c.group))].sort(), ['other', 'payment']);
+  assert.ok(listFor(customerRows, 'in_progress').every((c) => c.group !== 'items'));
+  // Shop: shop_other may carry an order; other shop types unchanged
+  const shopOther = listFor(shopRows, null).find((c) => c.code === 'shop_other');
+  assert.strictEqual(shopOther.orderOptional, true);
+  assert.strictEqual(listFor(shopRows, null).find((c) => c.code === 'shop_payout').orderOptional, false);
+  assert.strictEqual(listFor(shopRows, null).find((c) => c.code === 'shop_customer_not_home').orderOptional, false);
+}
 
 // Report windows: late reports are flagged, never refused
 const cfg = { windowHours: { missing: 72, damage: 168, billing: 60 * 24 } };
@@ -102,6 +140,11 @@ assert.strictEqual(mail.subject, 'New reply on your ticket JDC-T-10001');
 assert.ok(!mail.html.includes('<script>') && mail.html.includes('&lt;script&gt;') && mail.html.includes('&lt;b&gt;Ann'));
 assert.match(generateSupportTicketTemplate({ kind: 'created', ticketNumber: 'JDC-T-1', promise: '8 working hours' }).html, /8 working hours/);
 assert.match(generateSupportTicketTemplate({ kind: 'resolved', ticketNumber: 'JDC-T-1', reopenDays: 7 }).html, /within 7 days/);
+{
+  const c = generateSupportTicketTemplate({ kind: 'compensation', ticketNumber: 'JDC-T-7', message: "We've added £8 credit to your account." });
+  assert.strictEqual(c.subject, 'An update on your ticket JDC-T-7');
+  assert.match(c.html, /added £8 credit/);
+}
 
 assert.strictEqual(service.maskEmail('customer2@qa.example.test'), 'cu•••••••@qa.example.test');
 

@@ -35,12 +35,17 @@ const COPY = Object.freeze({
     subject: (n) => `Your ticket ${n} is resolved`,
     lead: (d) => `We've marked ticket <strong>${esc(d.ticketNumber)}</strong> as resolved.`,
   },
+  compensation: {
+    subject: (n) => `An update on your ticket ${n}`,
+    lead: (d) => `We're sorry about the trouble with your order. On ticket <strong>${esc(d.ticketNumber)}</strong>:`,
+  },
 });
 
 /**
- * Support ticket emails to the customer: ticket opened, a new reply, ticket resolved.
+ * Support ticket emails to the customer: ticket opened, a new reply, ticket resolved,
+ * compensation given (credit, refund, coupon).
  * @param {Object} data
- * @param {'created'|'reply'|'resolved'} data.kind
+ * @param {'created'|'reply'|'resolved'|'compensation'} data.kind
  * @param {string} data.userName
  * @param {string} data.ticketNumber
  * @param {string} [data.subject] ticket subject (problem type)

@@ -1211,6 +1211,11 @@ router.patch('/supportTickets/:ticketId/assign', asyncMiddleware(supportTicketCo
 router.patch('/supportTickets/:ticketId/priority', asyncMiddleware(supportTicketController.adminPriority));
 router.patch('/supportTickets/:ticketId/category', asyncMiddleware(supportTicketController.adminCategory));
 router.patch('/supportTickets/:ticketId/manualReview', asyncMiddleware(supportTicketController.adminManualReview));
+// Compensation from the ticket (refund, credit, coupon, shop credit): Support Tickets permission, no amount limit.
+router.get('/supportTickets/:ticketId/compensations', asyncMiddleware(supportTicketController.adminCompensations));
+router.get('/supportTickets/:ticketId/compensations/options', asyncMiddleware(supportTicketController.adminCompensationOptions));
+router.post('/supportTickets/:ticketId/compensations/preview', asyncMiddleware(supportTicketController.adminCompensationPreview));
+router.post('/supportTickets/:ticketId/compensations', asyncMiddleware(supportTicketController.adminCompensationGive));
 router.get('/storageFeePolicies', asyncMiddleware(outstandingFeeController.storagePolicies));
 router.put('/storageFeePolicies', asyncMiddleware(outstandingFeeController.saveStoragePolicy));
 router.delete('/storageFeePolicies/:id', asyncMiddleware(outstandingFeeController.deleteStoragePolicy));

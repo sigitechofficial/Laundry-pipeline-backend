@@ -248,7 +248,10 @@ async function commitRedemption(redemptionId, bookingId, finalDiscountAmount, tr
         replacements: [redemption.couponCodeId], transaction: t,
       });
     }
-    return redemption.reload({ transaction: t });
+    const committed = await redemption.reload({ transaction: t });
+    // Support-ticket coupon the shop pays part of: take its share of this discount.
+    if (committed.couponCodeId) await require('../support/supportCouponShare').onRedemptionCommitted(committed, t);
+    return committed;
   }, transaction);
 }
 
@@ -300,7 +303,10 @@ async function reverseRedemption(redemptionId, reason, transaction) {
         { where: { bookingId: redemption.bookingId, promotionId: redemption.promotionId, reversedAt: null }, transaction: t }
       );
     }
-    return redemption.reload({ transaction: t });
+    const reversed = await redemption.reload({ transaction: t });
+    // Support-ticket coupon the shop paid part of: give that share back.
+    if (reversed.couponCodeId) await require('../support/supportCouponShare').onRedemptionReversed(reversed, t);
+    return reversed;
   }, transaction);
 }
 
