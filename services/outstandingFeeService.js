@@ -597,14 +597,14 @@ async function applyToPaymentSummary(ps, bookingId, { attach = false } = {}) {
     }
 
     if (collected.length) {
-      const items = await withNames(collected);
+      const items = markThisOrder(await withNames(collected), b.id);
       const total = round(items.reduce((s, i) => s + i.amount, 0));
-      ps.outstandingFees = { total, currency: ps.currency, collected: true, items };
+      ps.outstandingFees = { total, currency: ps.currency, collected: true, items, ...splitThisOrder(items) };
       if (ps.paidLater) ps.paidLater = { ...ps.paidLater, totalPaid: round((ps.paidLater.totalPaid || 0) + total) };
     } else if (onBill.length && !closed && !(fullyPaid && (balanceCollected || finished))) {
-      const items = await withNames(onBill);
+      const items = markThisOrder(await withNames(onBill), b.id);
       const total = round(items.reduce((s, i) => s + i.amount, 0));
-      ps.outstandingFees = { total, currency: ps.currency, collected: false, items };
+      ps.outstandingFees = { total, currency: ps.currency, collected: false, items, ...splitThisOrder(items) };
       ps.amountDueNow = round((ps.amountDueNow || 0) + total);
       if (ps.paymentState === 'fully_paid') ps.paymentState = 'balance_due';
     }
@@ -612,6 +612,36 @@ async function applyToPaymentSummary(ps, bookingId, { attach = false } = {}) {
     console.warn(`[outstandingFees] booking ${bookingId}: summary not adjusted`, err?.message || err);
   }
   return ps;
+}
+
+/** Label of this order's own no-show fees on its bill (the customer was not there). */
+const NOT_AVAILABLE_LABEL = 'Customer not available fee';
+
+/** Flag the bill's fees that came from this same order (e.g. a missed delivery of it). */
+function markThisOrder(items, bookingId) {
+  for (const it of items) {
+    it.fromThisOrder = Number(it.sourceBookingId) === Number(bookingId);
+    if (it.fromThisOrder && it.feeType === FEE_TYPES.NO_SHOW) it.billLabel = NOT_AVAILABLE_LABEL;
+  }
+  return items;
+}
+
+/**
+ * New optional keys of `outstandingFees` (old apps ignore them; `total` stays the sum):
+ *   notAvailable: { total, count, unitAmount|null } — this order's own no-show fees;
+ *   earlierTotal — everything else (fees from the customer's earlier orders).
+ */
+function splitThisOrder(items) {
+  const own = items.filter((i) => i.fromThisOrder && i.feeType === FEE_TYPES.NO_SHOW);
+  const ownTotal = round(own.reduce((s, i) => s + i.amount, 0));
+  const all = round(items.reduce((s, i) => s + i.amount, 0));
+  const amounts = [...new Set(own.map((i) => round(i.amount)))];
+  return {
+    notAvailable: own.length
+      ? { label: NOT_AVAILABLE_LABEL, total: ownTotal, count: own.length, unitAmount: amounts.length === 1 ? amounts[0] : null }
+      : null,
+    earlierTotal: round(all - ownTotal),
+  };
 }
 
 /** Total of the open fees on this booking's bill (what a collection must include). */

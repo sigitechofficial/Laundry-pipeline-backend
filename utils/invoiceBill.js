@@ -63,9 +63,20 @@ function buildInvoiceBill(ps = {}, facts = {}) {
   }
   // Unpaid fees from the customer's earlier orders (cancellation / no-show / reschedule),
   // collected with this bill. Not part of this order's total.
-  const earlierFees = round(ps.outstandingFees?.total);
+  // This order's own missed-attempt fees ("Customer not available fee") get their own line,
+  // with the calculation when there are several, e.g. "(2 × £10.00)".
+  const na = ps.outstandingFees?.notAvailable;
+  const notAvailable = na ? Math.min(round(na.total), round(ps.outstandingFees?.total)) : 0;
+  const earlierFees = round(round(ps.outstandingFees?.total) - notAvailable);
   if (earlierFees > 0) {
     add('previousUnpaidFees', 'Unpaid fees from earlier orders', earlierFees, '+');
+  }
+  if (notAvailable > 0) {
+    const count = Number(na.count) || 1;
+    const calc = count > 1
+      ? (na.unitAmount != null ? ` (${count} × ${money(sym, na.unitAmount)})` : ` (${count} missed attempts)`)
+      : '';
+    add('customerNotAvailableFee', `${na.label || 'Customer not available fee'}${calc}`, notAvailable, '+');
   }
   // This order's storage fee after a missed delivery (on this bill, or paid with it).
   const sf = ps.storageFee;

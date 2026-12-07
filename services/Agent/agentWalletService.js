@@ -19,7 +19,7 @@ const { normalizePaymentType } = require("../../utils/invoicePaymentSummary");
 const { RATE_SNAPSHOT_ATTRIBUTES } = require("../../utils/bookingRateSnapshot");
 const { classifyAgentEarningChannel, isMixedPayChannel } = require("../../utils/earningChannel");
 const { netAgentEarning } = require("../../utils/agentEarningNet");
-const { REFUNDED } = require("../../constants/bookingStatusIds");
+const { REFUNDED, CANCELLED } = require("../../constants/bookingStatusIds");
 const { zoneCurrencyCode, shopCurrencyCode } = require("../../utils/zoneCurrency");
 const { requireCurrencyCode } = require("../../utils/requireCurrency");
 
@@ -610,6 +610,11 @@ async function creditAgentForPaidBooking(bookingId, options = {}) {
 
     if (Number(bookingRow.bookingStatusId) === REFUNDED) {
         return { credited: false, reason: "refunded" };
+    }
+    // A cancelled order earns the shop no commission (e.g. cancelled after missed pickups:
+    // the prepaid amount is refunded; the shop's share of any fee is credited separately).
+    if (Number(bookingRow.bookingStatusId) === CANCELLED) {
+        return { credited: false, reason: "cancelled" };
     }
     if (await bookingHasCustomerRefund(bookingId)) {
         if (await hasCommissionCredit(bookingId)) {
