@@ -13,14 +13,13 @@
  *   - anything else → status + history row.
  */
 
-const {
-    booking,
-    billingDetails,
-    bookingHistory,
-} = require('../../models');
 const { ValidationError } = require('../../middlewares/universalErrorHandler');
 const { resolveBalancePaymentMethod } = require('../../utils/invoicePaymentSummary');
-const { bookingWallClockNow } = require('../../utils/countryTimeZone');
+
+// Loaded on first use, so the pure transition rules (assertAdminStatusTransition)
+// can be required by unit tests without a database config.
+const models = () => require('../../models');
+const bookingWallClockNow = (...args) => require('../../utils/countryTimeZone').bookingWallClockNow(...args);
 
 const STATUS = Object.freeze({
     IN_TRANSIT_TO_FACILITY: 7,
@@ -83,7 +82,7 @@ function assertAdminStatusTransition({ from, to, pickedUp }) {
 async function hasBeenPickedUp(bookingRow) {
     if (bookingRow.pickupCompletedAt) return true;
     if (PICKED_UP_STATUSES.has(sid(bookingRow.bookingStatusId))) return true;
-    const row = await bookingHistory.findOne({
+    const row = await models().bookingHistory.findOne({
         where: { bookingId: bookingRow.id, bookingStatusId: [...PICKED_UP_STATUSES] },
         attributes: ['id'],
     });
@@ -139,12 +138,12 @@ async function recordCashCollectedByAdmin(bookingId, summary) {
     const fullOrderTotal = summary?.orderSummary?.totalOrderAmount ?? collected;
     const earlierFeesInCash = await outstandingFeeService.feesOnBill(bookingId);
 
-    await billingDetails.update(
+    await models().billingDetails.update(
         { total: fullOrderTotal, paymentStatus: 'Paid' },
         { where: { bookingId } }
     );
     await bookingPromotionService.settleForBooking(bookingId);
-    await booking.update(
+    await models().booking.update(
         { orderAmount: fullOrderTotal, paymentConfirmed: true, balanceCollectedVia: 'cash' },
         { where: { id: bookingId } }
     );
@@ -172,7 +171,7 @@ async function runAdminDeliveredSideEffects(bookingId, { customerId, orderTrackI
 
 async function writeHistory(bookingId, statusId, adminUserId) {
     const { date, time } = await bookingWallClockNow(bookingId);
-    await bookingHistory.create({
+    await models().bookingHistory.create({
         bookingId,
         bookingStatusId: statusId,
         date,
@@ -214,13 +213,13 @@ async function applyAdminStatusChange(bookingId, plan, { adminUserId = null, cas
 
     if (plan.delivered) {
         // Re-check: the same edit may have changed the invoice lines or tip.
-        const fresh = await booking.findByPk(bookingId);
+        const fresh = await models().booking.findByPk(bookingId);
         const { cashToRecord, summary } = await assertPaidForDelivered(fresh, { cashCollected });
         const walletOptions = {};
         if (cashToRecord > 0) {
             walletOptions.cashCollectedAmount = await recordCashCollectedByAdmin(bookingId, summary);
         }
-        await booking.update({ bookingStatusId: plan.to }, { where: { id: bookingId } });
+        await models().booking.update({ bookingStatusId: plan.to }, { where: { id: bookingId } });
         await writeHistory(bookingId, plan.to, adminUserId);
         const effects = await runAdminDeliveredSideEffects(bookingId, {
             customerId: fresh.customerId,
@@ -230,7 +229,7 @@ async function applyAdminStatusChange(bookingId, plan, { adminUserId = null, cas
         return { bookingStatusId: plan.to, delivered: true, cashRecorded: cashToRecord > 0, wallet: effects.wallet };
     }
 
-    await booking.update({ bookingStatusId: plan.to }, { where: { id: bookingId } });
+    await models().booking.update({ bookingStatusId: plan.to }, { where: { id: bookingId } });
     await writeHistory(bookingId, plan.to, adminUserId);
     return { bookingStatusId: plan.to };
 }
