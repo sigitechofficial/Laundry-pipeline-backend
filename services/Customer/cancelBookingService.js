@@ -12,7 +12,11 @@ const {
     addressDb,
 } = require('../../models');
 const { resolveCancelReasonId } = require('../../utils/cancelReason');
-const { notifyShopOfCustomerCancellation } = require('../../utils/bookingCancelNotify');
+const {
+    notifyShopOfCustomerCancellation,
+    notifyShopOfAdminCancellation,
+    adminCancelCustomerMessage,
+} = require('../../utils/bookingCancelNotify');
 const { sendEvent } = require('../../socket_io');
 const { sendNotification } = require('../../utils/notification');
 const { Op } = require('sequelize');
@@ -612,7 +616,8 @@ class CancelBookingService {
             attributes: [
                 'id', 'customerId', 'bookingStatusId', 'zoneId', 'operationalTimeZone',
                 'paymentConfirmed', 'paymentIntentId', 'orderTrackId', 'paymentType',
-                'laundryShopId', 'adminAssignedShopId', 'driverId',
+                'laundryShopId', 'adminAssignedShopId', 'driverId', 'deliveryDriverId',
+                'pickupCompletedAt',
             ],
         });
         if (!bookingData) throw new NotFoundError('Order not found');
@@ -735,6 +740,14 @@ class CancelBookingService {
             actorUserId: adminUserId || null,
         });
 
+        // 5. Tell the customer, the shop and the driver(s) that support cancelled it. Not
+        //    awaited: a slow push must not hold up the admin's response; never throws.
+        this.notifyAdminCancellation(bookingData, {
+            refundAmount: refund?.amount || 0,
+            refundCurrency: refund?.currency || preview.currency || null,
+            holdReleased: authHoldReleased,
+        }).catch((err) => console.error(`[adminCancel] booking ${bookingId}: notify failed`, err?.message || err));
+
         return {
             bookingId: Number(bookingId),
             status: 'cancelled',
@@ -742,6 +755,45 @@ class CancelBookingService {
             authHoldReleased,
             refund,
         };
+    }
+
+    /**
+     * Admin cancellation messages: the customer is told support cancelled it (never that they
+     * did) and what happens to the money; the shop owner and the assigned driver(s) get the
+     * socket event the shop app drops orders on, plus a push. Never throws.
+     * @param {object} bookingData row loaded before the cancel (status before it)
+     */
+    async notifyAdminCancellation(bookingData, { refundAmount = 0, refundCurrency = null, holdReleased = false } = {}) {
+        const collected = Boolean(bookingData.pickupCompletedAt) || Number(bookingData.bookingStatusId) >= 7;
+        const shopTold = notifyShopOfAdminCancellation(bookingData, {
+            findShopOwnerUserId: async (addressId) =>
+                (await addressDb.findOne({ where: { id: addressId }, attributes: ['userId'] }))?.userId ?? null,
+            sendEvent,
+            sendNotification,
+        }, { collected });
+
+        let customerTold = Promise.resolve();
+        if (bookingData.customerId) {
+            let currencySymbol = '';
+            try {
+                const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
+                await warmCurrencySymbols();
+                currencySymbol = currencySymbolOf(refundCurrency || (await bookingCurrencyCode(bookingData.id))) || '';
+            } catch (_) { /* plain number */ }
+            const { title, body } = adminCancelCustomerMessage(bookingData, {
+                refundAmount,
+                holdReleased,
+                currencySymbol,
+            });
+            customerTold = sendNotification(bookingData.customerId, title, body, {
+                bookingId: String(bookingData.id),
+                orderId: String(bookingData.id),
+                orderTrackId: String(bookingData.orderTrackId || ''),
+                type: 'ORDER_CANCELLED',
+                cancelledBy: 'admin',
+            }).catch((err) => console.error(`[adminCancel] customer push failed:`, err?.message || err));
+        }
+        await Promise.all([shopTold, customerTold]);
     }
 
     /**
