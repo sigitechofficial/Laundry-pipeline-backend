@@ -233,6 +233,40 @@ async function adminCreate(req, res) {
   return ResponseHelper.success(res, 'Ticket created', data, 201);
 }
 
+// ─── admin: compensation on a ticket ────────────────────────────────────────
+
+const compensation = () => require('../services/support/supportCompensationService');
+
+async function adminCompensations(req, res) {
+  const t = await service.adminTicketRow(req.adminAuthz || {}, req.params.ticketId);
+  const data = await compensation().forTicket(t);
+  return ResponseHelper.success(res, 'Compensation', data);
+}
+
+async function adminCompensationOptions(req, res) {
+  const data = await compensation().options(req.adminAuthz || {}, req.params.ticketId);
+  return ResponseHelper.success(res, 'Compensation options', data);
+}
+
+async function adminCompensationPreview(req, res) {
+  const data = await compensation().preview(req.adminAuthz || {}, req.params.ticketId, req.body || {});
+  return ResponseHelper.success(res, 'Compensation preview', data);
+}
+
+/** POST — Idempotency-Key header (or body.requestId) makes a double click / retry safe. */
+async function adminCompensationGive(req, res) {
+  const key = req.get('Idempotency-Key') || req.body?.requestId || null;
+  const admin = await adminActor(req);
+  const result = await compensation().give(req.adminAuthz || {}, admin, req.params.ticketId, req.body || {}, key);
+  const ticket = await service.adminGet(req.adminAuthz || {}, admin, req.params.ticketId);
+  return ResponseHelper.success(
+    res,
+    result.replay ? 'Already given (repeat request)' : 'Compensation given',
+    { ...result, ticket },
+    result.replay ? 200 : 201
+  );
+}
+
 async function adminCustomerOrders(req, res) {
   const orders = await service.reportableOrders(Number(req.params.customerId), { all: true, limit: 50 });
   return ResponseHelper.success(res, 'Orders', { orders });
@@ -336,6 +370,10 @@ module.exports = {
   adminCreate,
   adminCustomerOrders,
   adminCustomerSearch,
+  adminCompensations,
+  adminCompensationOptions,
+  adminCompensationPreview,
+  adminCompensationGive,
   guestStart,
   guestVerify,
   guestContext,

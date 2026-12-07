@@ -86,13 +86,32 @@ function orderStageOf(bookingStatusId) {
  * Items can only be reported once delivered; a cancelled order only has payment/fee problems.
  */
 const GROUPS_BY_STAGE = Object.freeze({
-  delivered: ['items', 'delivery', 'payment', 'account'],
-  in_progress: ['delivery', 'payment', 'account'],
-  cancelled: ['payment'],
+  delivered: ['items', 'delivery', 'payment', 'account', 'other'],
+  in_progress: ['delivery', 'payment', 'account', 'other'],
+  cancelled: ['payment', 'other'],
 });
 
 function groupAllowedForStage(groupCode, stage) {
   return (GROUPS_BY_STAGE[stage] || []).includes(groupCode);
+}
+
+/**
+ * Catch-all types ("Other"): offered with an order in any stage and without one, and the
+ * order is optional. Free text plus optional photos. Never merged into another open ticket
+ * on the same order (two different "other" problems are two tickets).
+ */
+const ANY_ORDER_CODES = Object.freeze(['other', 'shop_other']);
+
+function isAnyOrderCategory(c) {
+  return ANY_ORDER_CODES.includes(String(c?.code || ''));
+}
+
+/** Short name staff see for a type (the customer sees the full label). */
+const ADMIN_SHORT_LABELS = Object.freeze({ other: 'Other' });
+
+/** Ticket subject for a type: "Other" rather than the customer-facing "Other — something not listed". */
+function subjectFor(c) {
+  return ADMIN_SHORT_LABELS[c?.code] || c?.label || '';
 }
 
 const GROUP_LABELS = Object.freeze({
@@ -100,6 +119,7 @@ const GROUP_LABELS = Object.freeze({
   delivery: 'Collection and delivery',
   payment: 'Payment and bill',
   account: 'Account, plans and app',
+  other: 'Other',
   shop: 'Shop issues',
 });
 
@@ -132,6 +152,8 @@ const SEED_CATEGORIES = Object.freeze([
   { code: 'delete_account', groupCode: 'account', label: 'Delete my account or data (GDPR)', priority: 'normal', team: 'support', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null },
   { code: 'app_bug', groupCode: 'account', label: 'App or website bug', priority: 'low', team: 'tech', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, hint: 'A screenshot helps.' },
   { code: 'feedback', groupCode: 'account', label: 'Feedback or suggestion', priority: 'low', team: 'support', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null },
+  // Other (catch-all; with or without an order, any order stage)
+  { code: 'other', groupCode: 'other', label: 'Other — something not listed', priority: 'normal', team: 'support', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, hint: 'Tell us what happened. You can add photos.' },
   // Shop app
   { code: 'shop_customer_not_home', groupCode: 'shop', label: 'Customer not home', priority: 'normal', team: 'operations', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop' },
   { code: 'shop_bag_mismatch', groupCode: 'shop', label: 'Items missing or extra in the bag', priority: 'high', team: 'support_shop', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop' },
@@ -173,6 +195,10 @@ module.exports = {
   CANCELLED_STATUS_ID,
   GROUPS_BY_STAGE,
   GROUP_LABELS,
+  ANY_ORDER_CODES,
+  ADMIN_SHORT_LABELS,
+  isAnyOrderCategory,
+  subjectFor,
   SEED_CATEGORIES,
   orderStageOf,
   groupAllowedForStage,

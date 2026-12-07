@@ -17,6 +17,8 @@ const runtimeSettings = require('../Admin/runtimeSettingsService');
 const { ValidationError, NotFoundError, ForbiddenError, ConflictError } = require('../../middlewares/universalErrorHandler');
 const catalog = require('./supportCatalog');
 const files = require('./supportFiles');
+const orderTiming = require('./supportOrderTiming');
+const { resolveBookingOperationalTimeZone } = require('../../utils/countryTimeZone');
 
 const {
   supportTicket,
@@ -232,13 +234,25 @@ function categoryJson(c, stage = null) {
     group: c.groupCode,
     groupLabel: catalog.GROUP_LABELS[c.groupCode] || c.groupCode,
     label: c.label,
+    shortLabel: catalog.ADMIN_SHORT_LABELS[c.code] || null,
     hint: c.hint,
     priority: c.priority,
     needsOrder: Boolean(c.needsOrder),
+    // The order may be chosen but is not required ("Other").
+    orderOptional: !c.needsOrder && catalog.isAnyOrderCategory(c),
     needsItems: Boolean(c.needsItems),
     minPhotos: Number(c.minPhotos) || 0,
-    available: stage ? !c.needsOrder || catalog.groupAllowedForStage(c.groupCode, stage) : true,
+    available: stage ? catalog.isAnyOrderCategory(c) || !c.needsOrder || catalog.groupAllowedForStage(c.groupCode, stage) : true,
   };
+}
+
+/**
+ * Which types to offer. With an order: the types its stage allows, plus the catch-all
+ * "Other" types (any stage). Without one: everything. Pure, so it is unit tested.
+ */
+function filterCategoriesForStage(list, bookingStage) {
+  if (!bookingStage) return list;
+  return list.filter((c) => (c.needsOrder && c.available) || c.orderOptional);
 }
 
 /** Problem types for a reporter. With an order, types its stage does not allow are left out. */
@@ -246,9 +260,7 @@ async function listCategories({ audience = 'customer', bookingStage = null, incl
   const where = { audience };
   if (!includeInactive) where.active = true;
   const rows = await supportTicketCategory.findAll({ where, order: [['sortOrder', 'ASC'], ['id', 'ASC']] });
-  let list = rows.map((c) => categoryJson(c, bookingStage));
-  if (bookingStage) list = list.filter((c) => c.needsOrder && c.available);
-  return list;
+  return filterCategoriesForStage(rows.map((c) => categoryJson(c, bookingStage)), bookingStage);
 }
 
 async function categoryByCode(code, audience) {
@@ -457,8 +469,8 @@ async function createCustomerTicket({
   const lines = b && category.needsItems ? await orderLines(b.id) : [];
   const pickedItems = pickItems(category, items, lines);
 
-  // Duplicate: the same open problem on the same order → add to it.
-  if (b) {
+  // Duplicate: the same open problem on the same order → add to it ("Other" never merges).
+  if (b && !catalog.isAnyOrderCategory(category)) {
     const open = await supportTicket.findOne({
       where: { customerId, bookingId: b.id, categoryCode: category.code, status: { [Op.in]: OPEN_STATUSES } },
       order: [['id', 'DESC']],
@@ -499,7 +511,7 @@ async function createCustomerTicket({
         zoneId: b?.zoneId || null,
         categoryId: category.id,
         categoryCode: category.code,
-        subject: category.label,
+        subject: catalog.subjectFor(category),
         description: text,
         items: pickedItems,
         priority: category.priority,
@@ -580,7 +592,7 @@ async function createShopTicket({ shopUserId, actorUser, categoryCode, bookingId
         zoneId: b?.zoneId || null,
         categoryId: category.id,
         categoryCode: category.code,
-        subject: category.label,
+        subject: catalog.subjectFor(category),
         description: text,
         priority: category.priority,
         status: STATUS.NEW,
@@ -641,7 +653,7 @@ async function createAdminTicket({ admin, source = 'phone', customerId = null, b
         zoneId: b?.zoneId || null,
         categoryId: category.id,
         categoryCode: category.code,
-        subject: category.label,
+        subject: catalog.subjectFor(category),
         description: text,
         priority: prio,
         status: STATUS.ASSIGNED,
@@ -663,7 +675,7 @@ async function createAdminTicket({ admin, source = 'phone', customerId = null, b
   });
   if (notifyCustomer) {
     emailCustomer(ticket, customer, 'created', { promise: promiseFor(cfg, ticket.priority) });
-    pushTo(customer.id, `Ticket ${ticket.ticketNumber} opened`, `We've logged your ${category.label.toLowerCase()} request.`, { ticketId: String(ticket.id), audience: 'customer' });
+    pushTo(customer.id, `Ticket ${ticket.ticketNumber} opened`, `We've logged your ${catalog.isAnyOrderCategory(category) ? 'support' : category.label.toLowerCase()} request.`, { ticketId: String(ticket.id), audience: 'customer' });
   }
   return ticket;
 }
@@ -1019,6 +1031,22 @@ async function orderPanel(t) {
   const driverIds = [b.driverId, b.deliveryDriverId].filter(Boolean);
   const drivers = driverIds.length ? await users.findAll({ where: { id: { [Op.in]: driverIds } }, attributes: ['id', 'firstName', 'lastName'] }) : [];
   const dName = (id) => fullName(drivers.find((d) => d.id === id)) || null;
+  // Booked days as stored (wall-clock dates in the order's time zone), not shifted by any zone.
+  const [days] = await q(
+    "SELECT DATE_FORMAT(collectionDate, '%Y-%m-%d') AS collectionDay, DATE_FORMAT(deliveryDate, '%Y-%m-%d') AS deliveryDay FROM bookings WHERE id = :id",
+    { id: b.id }
+  );
+  let timeZone = null;
+  try {
+    timeZone = await resolveBookingOperationalTimeZone(b);
+  } catch (_) {
+    timeZone = null; // no zone configured: shown without a comparison ("Done" / "Not scheduled")
+  }
+  const cancelled = catalog.orderStageOf(b.bookingStatusId) === catalog.ORDER_STAGE.CANCELLED;
+  const now = new Date();
+  const partTiming = (p) => orderTiming.legTiming({ date: p.date, from: p.from, to: p.to, completedAt: p.completedAt, timeZone, cancelled, now });
+  const collection = { date: days?.collectionDay || null, from: b.collectionTimeFrom, to: b.collectionTimeTo, completedAt: b.pickupCompletedAt, driver: dName(b.driverId) };
+  const delivery = { date: days?.deliveryDay || null, from: b.deliveryTimeFrom, to: b.deliveryTimeTo, completedAt: b.deliveryCompletedAt, driver: dName(b.deliveryDriverId) };
   const otherTickets = await supportTicket.findAll({
     where: { bookingId: b.id, id: { [Op.ne]: t.id } },
     attributes: ['id', 'ticketNumber', 'subject', 'status', 'createdAt'],
@@ -1030,8 +1058,9 @@ async function orderPanel(t) {
     status: statusRow?.title || null,
     stage: catalog.orderStageOf(b.bookingStatusId),
     createdAt: b.createdAt,
-    collection: { date: b.collectionDate, from: b.collectionTimeFrom, to: b.collectionTimeTo, completedAt: b.pickupCompletedAt, driver: dName(b.driverId) },
-    delivery: { date: b.deliveryDate, from: b.deliveryTimeFrom, to: b.deliveryTimeTo, completedAt: b.deliveryCompletedAt, driver: dName(b.deliveryDriverId) },
+    collection: { ...collection, timing: partTiming(collection) },
+    delivery: { ...delivery, timing: partTiming(delivery) },
+    timeZone,
     paymentType: b.paymentType,
     invoiceStatus: b.invoiceStatus,
     subTotal: b.subTotal != null ? Number(b.subTotal) : null,
@@ -1151,6 +1180,7 @@ async function adminGet(authz, admin, ticketId) {
   ]);
   const cfg = await settings();
   const [order, customer, shop] = await Promise.all([orderPanel(t), customerPanel(t), shopPanel(t)]);
+  const compensation = await require('./supportCompensationService').forTicket(t);
   const recentViewers = await supportTicketEvent.findAll({
     where: { ticketId: t.id, action: 'viewed', actorId: { [Op.ne]: admin.id }, createdAt: { [Op.gte]: new Date(Date.now() - 5 * 60000) } },
     attributes: ['actorId', 'actorName'],
@@ -1189,6 +1219,7 @@ async function adminGet(authz, admin, ticketId) {
     events: events.map((e) => ({ id: e.id, action: e.action, actorType: e.actorType, actorName: e.actorName, from: e.fromValue, to: e.toValue, note: e.note, at: e.createdAt })),
     alsoViewing: recentViewers.map((v) => v.actorName).filter(Boolean),
     panel: { order, customer, shop },
+    compensation,
   };
 }
 
@@ -1361,8 +1392,8 @@ async function adminSetCategory(authz, admin, ticketId, { categoryCode }) {
   if (!c) throw new ValidationError('Unknown problem type');
   if (c.id === t.categoryId) return adminGet(authz, admin, t.id);
   const from = t.subject;
-  await t.update({ categoryId: c.id, categoryCode: c.code, subject: c.label });
-  await logEvent(t.id, 'category', { type: 'admin', id: admin.id, name: admin.name }, { from, to: c.label });
+  await t.update({ categoryId: c.id, categoryCode: c.code, subject: catalog.subjectFor(c) });
+  await logEvent(t.id, 'category', { type: 'admin', id: admin.id, name: admin.name }, { from, to: catalog.subjectFor(c) });
   return adminGet(authz, admin, t.id);
 }
 
@@ -1397,6 +1428,8 @@ module.exports = {
   orderLines,
   reportableOrders,
   listCategories,
+  filterCategoriesForStage,
+  categoryJson,
   ownBooking,
   createCustomerTicket,
   createShopTicket,
@@ -1421,4 +1454,11 @@ module.exports = {
   maskEmail,
   fullName,
   QUEUES,
+  // used by supportCompensationService
+  adminTicketRow,
+  logEvent,
+  pushTo,
+  emailCustomer,
+  shopNameFor,
+  shopNameForOwner,
 };
