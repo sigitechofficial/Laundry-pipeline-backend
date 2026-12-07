@@ -142,7 +142,10 @@ async function createBooking(req, res) {
         paymentType,
         repairItems,
         collectionImageUrls,
-    }, userId);
+    }, userId, {
+        // Optional: a retry with the same key returns the order already placed.
+        idempotencyKey: req.get('Idempotency-Key') || req.get('X-Idempotency-Key') || null,
+    });
 
     // The new order, so the app can offer "Add to calendar" right away.
     return ResponseHelper.success(res, result.message, {

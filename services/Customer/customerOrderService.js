@@ -148,6 +148,14 @@ const {
 
 // Address adder function
 const { bookingAddressFields } = require('../../utils/shopAddressInput');
+const {
+    withCustomerBookingLock,
+    getIdempotentBookingId,
+    rememberIdempotentBookingId,
+} = require('../../utils/customerBookingLock');
+const { CANCELLED: CANCELLED_STATUS_ID } = require('../../constants/bookingStatusIds');
+/** A second identical order (same pickup date, slot, address, services) this soon is a double tap. */
+const DUPLICATE_ORDER_WINDOW_MS = 2 * 60 * 1000;
 
 async function addressAdder(addNew, address, type, userId, addressId, cityId, countryId) {
     console.log("Address Data------>", address.lat);
@@ -1544,8 +1552,144 @@ class CustomerOrderService {
      * NOTE: Both setupIntentId and paymentMethodId are saved.
      * For card bookings an authorization hold (manual-capture PaymentIntent) is
      * created at booking for upfront + service fee + tip. Capture happens at Status 4.
+     *
+     * Runs one at a time per customer (Redis lock) and returns the booking already
+     * made, in the same shape as a new one, for a double tap / retry / parallel
+     * request: same setupIntentId, same Idempotency-Key, or the same order
+     * (pickup date + slot + address + services) placed in the last 2 minutes.
      */
-    async createBooking(data, userId) {
+    async createBooking(data, userId, options = {}) {
+        const idempotencyKey = options.idempotencyKey ? String(options.idempotencyKey).trim() : null;
+        return withCustomerBookingLock(userId, async () => {
+            const existing = await this._findDuplicateBooking(data, userId, idempotencyKey);
+            if (existing) {
+                console.warn(
+                    `[createBooking] user ${userId}: duplicate request, returning booking ${existing.id} (${existing._duplicateReason})`
+                );
+                await rememberIdempotentBookingId(userId, idempotencyKey, existing.id);
+                return {
+                    message: existing.agentBroadcastHeld
+                        ? "Booking Created. Agents will be notified when shops open."
+                        : "Booking Created",
+                    agentBroadcastHeld: !!existing.agentBroadcastHeld,
+                    bookingId: existing.id,
+                    orderTrackId: existing.orderTrackId || generateOrderTrackId(existing.id),
+                    outstandingFeesOnBill: null,
+                    isDuplicate: true,
+                };
+            }
+            const result = await this._createBookingUnguarded(data, userId);
+            await rememberIdempotentBookingId(userId, idempotencyKey, result?.bookingId);
+            return result;
+        });
+    }
+
+    /**
+     * The booking this request repeats, or null. Only bookings that were fully
+     * placed count (card: hold placed; cash: history written) and never cancelled
+     * ones, so a retry after a failed attempt still goes through.
+     */
+    async _findDuplicateBooking(data, userId, idempotencyKey) {
+        const placed = async (row) => {
+            if (!row || Number(row.bookingStatusId) === CANCELLED_STATUS_ID) return false;
+            if (row.paymentType === 'card') return !!row.paymentIntentId;
+            const history = await bookingHistory.findOne({
+                where: { bookingId: row.id },
+                attributes: ['id'],
+            });
+            return !!history;
+        };
+        const attrs = [
+            'id', 'orderTrackId', 'bookingStatusId', 'agentBroadcastHeld', 'paymentType',
+            'paymentIntentId', 'pickupAddresId', 'createdAt',
+        ];
+
+        const idemId = await getIdempotentBookingId(userId, idempotencyKey);
+        if (idemId) {
+            const row = await booking.findOne({ where: { id: idemId, customerId: userId }, attributes: attrs });
+            if (row && Number(row.bookingStatusId) !== CANCELLED_STATUS_ID) {
+                row._duplicateReason = 'idempotency key';
+                return row;
+            }
+        }
+
+        if (data.setupIntentId) {
+            const rows = await booking.findAll({
+                where: { setupIntentId: data.setupIntentId, customerId: userId },
+                attributes: attrs,
+                order: [['id', 'ASC']],
+            });
+            for (const row of rows) {
+                if (await placed(row)) {
+                    row._duplicateReason = 'same setupIntentId';
+                    return row;
+                }
+            }
+        }
+
+        // Same order moments ago (any payment type).
+        let collectionDate;
+        let timeFrom;
+        let timeTo;
+        try {
+            collectionDate = this._getDatePart(data.collectionDate, 'collectionDate');
+            timeFrom = this._getTimePart(data.collectionTimeFrom, 'collectionTimeFrom');
+            timeTo = this._getTimePart(data.collectionTimeTo, 'collectionTimeTo');
+        } catch (_) {
+            return null; // invalid request: the normal path reports it
+        }
+        const candidates = await booking.findAll({
+            where: {
+                customerId: userId,
+                // DATE() of the stored value: a plain 'YYYY-MM-DD' compared with the
+                // DATETIME column would be shifted by the process time zone.
+                [Op.and]: [sequelize.where(fn('DATE', col('booking.collectionDate')), collectionDate)],
+                collectionTimeFrom: timeFrom,
+                collectionTimeTo: timeTo,
+                bookingStatusId: { [Op.ne]: CANCELLED_STATUS_ID },
+                createdAt: { [Op.gte]: new Date(Date.now() - DUPLICATE_ORDER_WINDOW_MS) },
+            },
+            attributes: attrs,
+            order: [['id', 'ASC']],
+        });
+        if (!candidates.length) return null;
+
+        const wantServices = [...new Set((data.services || [])
+            .map((s) => Number(s?.serviceId)).filter((n) => Number.isFinite(n) && n > 0))].sort((a, b) => a - b);
+        const sameAddress = async (row) => {
+            if (!data.addNewAddress && data.pickUpAddressId) {
+                return Number(row.pickupAddresId) === Number(data.pickUpAddressId);
+            }
+            const addr = data.pickUpAddress;
+            if (!addr || !row.pickupAddresId) return false;
+            const saved = await addressDb.findByPk(row.pickupAddresId, {
+                attributes: ['id', 'lat', 'lng', 'streetAddress'],
+            });
+            if (!saved) return false;
+            const close = (a, b) => Number.isFinite(Number(a)) && Number.isFinite(Number(b))
+                && Math.abs(Number(a) - Number(b)) < 0.00001;
+            if (!close(saved.lat, addr.lat) || !close(saved.lng, addr.lng)) return false;
+            const norm = (v) => String(v || '').trim().toLowerCase();
+            return !addr.streetAddress || !saved.streetAddress
+                || norm(addr.streetAddress) === norm(saved.streetAddress);
+        };
+
+        for (const row of candidates) {
+            if (!(await sameAddress(row))) continue;
+            const lines = await customerSelectedService.findAll({
+                where: { bookingId: row.id },
+                attributes: ['serviceId'],
+            });
+            const haveServices = [...new Set(lines.map((l) => Number(l.serviceId)))].sort((a, b) => a - b);
+            if (haveServices.join(',') !== wantServices.join(',')) continue;
+            if (!(await placed(row))) continue;
+            row._duplicateReason = 'same order within 2 minutes';
+            return row;
+        }
+        return null;
+    }
+
+    async _createBookingUnguarded(data, userId) {
         const {
             collectionDate,
             collectionTimeFrom,
@@ -1615,37 +1759,8 @@ class CustomerOrderService {
             await require('../outstandingFeeService').assertCashAllowed(userId);
         }
 
-        // IDEMPOTENCY CHECK: Prevent duplicate bookings with same setupIntentId
-        if (setupIntentId) {
-            const existingBooking = await booking.findOne({
-                where: {
-                    setupIntentId: setupIntentId,
-                    customerId: userId
-                },
-                attributes: ['id', 'bookingStatusId', 'paymentConfirmed', 'createdAt']
-            });
-
-            if (existingBooking) {
-                console.log("⚠️ DUPLICATE DETECTED: Booking already exists with this setupIntentId");
-                console.log(`📋 Existing Booking ID: ${existingBooking.id}`);
-                console.log(`📅 Created at: ${existingBooking.createdAt}`);
-                
-                // Return existing booking instead of creating duplicate
-                return {
-                    message: "Booking already created (duplicate prevented)",
-                    data: {
-                        bookingId: existingBooking.id,
-                        isDuplicate: true,
-                        existingBooking: {
-                            id: existingBooking.id,
-                            bookingStatusId: existingBooking.bookingStatusId,
-                            paymentConfirmed: existingBooking.paymentConfirmed,
-                            createdAt: existingBooking.createdAt
-                        }
-                    }
-                };
-            }
-        }
+        // Duplicates (same setupIntentId, same order moments ago, Idempotency-Key) are
+        // caught in createBooking under the per-customer lock before this runs.
 
         let userAddressId;
         let userPickUpAddressId;
