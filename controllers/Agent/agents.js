@@ -188,6 +188,7 @@ const {
     buildCollectPaymentFlags,
 } = require("../../utils/invoicePaymentSummary");
 const ResponseHelper = require('../../utils/responseHelper');
+const { runAtMostOncePer, redisCachedJson } = require('../../utils/shortLivedCache');
 const {
     getCollectionImagesSafe,
     attachCollectionImages,
@@ -494,6 +495,8 @@ exports.getAgentAddress = async (req, res) => {
  * @param {boolean} [opts.withDetails=false] include display joins (list) vs lean (count)
  * @returns {Promise<Array>} filtered plain booking rows visible to this agent
  */
+const NEW_VISIBILITY_PREP_EVERY_SECONDS = 20;
+
 async function fetchVisibleNewBookings(agentId, opts = {}) {
     const { withDetails = false } = opts;
 
@@ -509,7 +512,14 @@ async function fetchVisibleNewBookings(agentId, opts = {}) {
     const {
         prepareNewBookingVisibilityForZone,
     } = require("../../services/bookingHeldReleaseService");
-    await prepareNewBookingVisibilityForZone(agentZone);
+    // Releasing held orders and forwarding expired preferred-shop orders writes, and every
+    // Home / badge / New-tab read of every shop in the zone used to run it. Once per zone
+    // per window is enough (the first reader runs it; the 5-minute job covers all zones).
+    await runAtMostOncePer(
+        `new-visibility-prep:zone:${agentZone}`,
+        NEW_VISIBILITY_PREP_EVERY_SECONDS,
+        () => prepareNewBookingVisibilityForZone(agentZone)
+    );
 
     const shopLat = parseFloat(shopAddr.lat);
     const shopLng = parseFloat(shopAddr.lng);
@@ -673,38 +683,47 @@ async function fetchVisibleNewBookings(agentId, opts = {}) {
     }
 
     // Per-customer shop exclusions: admin blocked this customer from this shop.
-    // Load once for all bookings so the loop below can skip them cheaply.
+    // One query for every candidate's customer (it was one per customer).
     const customerShopExclusionService = require("../../services/Admin/customerShopExclusionService");
-    const customerExcludedCache = new Map();
-    async function isExcludedFromThisShop(customerId) {
+    const excludedCustomerIds = await customerShopExclusionService.customerIdsExcludedFromShop(
+        bookingData
+            .map((row) => Number(row.customerId))
+            .filter((cid) => Number.isFinite(cid) && cid > 0),
+        agentShopId
+    );
+    const isExcludedFromThisShop = (customerId) => {
         const cid = Number(customerId);
         if (!Number.isFinite(cid) || cid <= 0) return false;
-        if (customerExcludedCache.has(cid)) return customerExcludedCache.get(cid);
-        const result = await customerShopExclusionService.isCustomerExcludedFromShop(cid, agentShopId);
-        customerExcludedCache.set(cid, result);
-        return result;
-    }
+        return excludedCustomerIds.has(cid);
+    };
 
     // Slot capacity: hide orders whose pickup / delivery slot has no room left
-    // for this shop (accepting would be refused). One check per distinct slot pair.
+    // for this shop (accepting would be refused). One check per distinct slot pair,
+    // made by the first order with that pair; the checks run side by side.
     const { resolveAcceptCapForShop } = require("../../utils/shopAcceptCapacity");
     const { evaluateShopSlotCapacity } = require("../../utils/shopSlotCapacity");
     const shopCap = await resolveAcceptCapForShop(agentId);
     const slotRoomCache = new Map();
+    const slotKey = (plain) => [
+        plain.collectionDate, plain.collectionTimeFrom, plain.collectionTimeTo,
+        plain.deliveryDate, plain.deliveryTimeFrom, plain.deliveryTimeTo,
+    ].map((v) => (v instanceof Date ? v.toISOString() : String(v))).join("|");
+    function startSlotRoomCheck(plain) {
+        if (plain.adminAssignedShopId != null) return; // admin decided
+        const key = slotKey(plain);
+        if (!slotRoomCache.has(key)) {
+            slotRoomCache.set(
+                key,
+                evaluateShopSlotCapacity(agentId, agentShopId, plain, {
+                    excludeBookingId: plain.id,
+                    cap: shopCap,
+                }).then((result) => result.allowed)
+            );
+        }
+    }
     async function hasSlotRoom(plain) {
         if (plain.adminAssignedShopId != null) return true; // admin decided
-        const key = [
-            plain.collectionDate, plain.collectionTimeFrom, plain.collectionTimeTo,
-            plain.deliveryDate, plain.deliveryTimeFrom, plain.deliveryTimeTo,
-        ].map((v) => (v instanceof Date ? v.toISOString() : String(v))).join("|");
-        if (!slotRoomCache.has(key)) {
-            const result = await evaluateShopSlotCapacity(agentId, agentShopId, plain, {
-                excludeBookingId: plain.id,
-                cap: shopCap,
-            });
-            slotRoomCache.set(key, result.allowed);
-        }
-        return slotRoomCache.get(key);
+        return slotRoomCache.get(slotKey(plain));
     }
 
     // The shop's hours row per pickup weekday, read once for all candidates (it was read
@@ -720,6 +739,7 @@ async function fetchVisibleNewBookings(agentId, opts = {}) {
         customerExcluded: 0,
         slotFull: 0,
     };
+    const candidates = [];
     for (const row of bookingData) {
         const plain = row.get({ plain: true });
         if (!plain.orderExpireTime) {
@@ -730,7 +750,7 @@ async function fetchVisibleNewBookings(agentId, opts = {}) {
         // Admin excluded this customer from this shop — hide the order so the
         // agent never sees it (the accept endpoint also blocks, but hiding is
         // cleaner and prevents confusion).
-        if (plain.customerId && await isExcludedFromThisShop(plain.customerId)) {
+        if (plain.customerId && isExcludedFromThisShop(plain.customerId)) {
             excluded.customerExcluded += 1;
             continue;
         }
@@ -770,6 +790,15 @@ async function fetchVisibleNewBookings(agentId, opts = {}) {
             continue;
         }
 
+        startSlotRoomCheck(plain);
+        candidates.push({ plain, bookingTz });
+    }
+
+    // Started above in list order, so each slot pair is checked for the same order as before.
+    const slotChecks = [...slotRoomCache.values()];
+    await Promise.all(slotChecks);
+
+    for (const { plain, bookingTz } of candidates) {
         if (!(await hasSlotRoom(plain))) {
             excluded.slotFull += 1;
             continue;
@@ -839,6 +868,8 @@ async function attachShopOrderDistances(rows, shopLat, shopLng) {
  * Get Agent Address - Complex Version with Business Info
  */
 
+const HOME_STRIPE_STATUS_CACHE_SECONDS = 5 * 60;
+
 exports.getBookingHome = async (req, res) => {
     const agentId = shopAgentIdFromReq(req);
 
@@ -873,7 +904,12 @@ exports.getBookingHome = async (req, res) => {
 
     if (!isConnectAccountConnected && connectAccountId) {
         try {
-            const accountStatus = await stripe.checkConnectAccountStatus(connectAccountId);
+            // Home is polled: ask Stripe about an unfinished account at most every 5 minutes.
+            const accountStatus = await redisCachedJson(
+                `stripe-connect-status:${connectAccountId}`,
+                HOME_STRIPE_STATUS_CACHE_SECONDS,
+                () => stripe.checkConnectAccountStatus(connectAccountId)
+            );
             if (accountStatus.chargesEnabled && accountStatus.payoutsEnabled && accountStatus.detailsSubmitted) {
                 await bussinessInformation.update(
                     { isConnectAccountConnected: true },
@@ -1585,10 +1621,10 @@ exports.agentBookingFilters = async (req, res) => {
                         { model: preferenceValues, required: false, attributes: ["id", "value"] },
                     ],
                 },
-                // Same garments the customer booked — pickup proof must show
-                // these as the Alteration "preferences", not only the note.
-                buildRepairItemsInclude(dbModels, { separate: true }),
-            ].filter(Boolean),
+                // Repair garments are not included here: decorateBoardBookings reads them
+                // for the whole board in one query (hydrateRepairItemsForBookings) and
+                // replaces each line's repairItems with that result.
+            ],
         },
     ];  // <-- end makeIncludes
 
@@ -4238,6 +4274,32 @@ exports.invoiceCreation = async (req, res) => {
     const bookingId = req.params.bookingId;
     console.log("bookingId", bookingId);
 
+    // Reads that need only the booking id start now and run beside the main query. Each
+    // is awaited where it was read before, so an error still surfaces at the same step.
+    const early = (promise) => {
+        promise.catch(() => {});
+        return promise;
+    };
+    const paymentWindowMinutesRead = early(
+        runtimeSettingsService.getInteger("invoicePaymentWindowMinutes")
+    );
+    const shopAddressRead = req.isPlatformAdminRequest
+        ? null
+        : early(
+              addressDb.findOne({
+                  where: {
+                      userId: shopAgentIdFromReq(req),
+                      addressType: 'LaundaryShopAddress',
+                  },
+                  attributes: ['id'],
+              })
+          );
+    // The booking's repair rows, read once for the lines, the declared services and the
+    // flat list (each helper reads them itself if this read fails, as before).
+    const repairRowsRead = loadBookingRepairRows(bookingId).catch(() => undefined);
+    const servicesSubtotalRead = early(sumActiveBookingServicesSubtotal(bookingId));
+    const collectionImagesRead = getCollectionImagesSafe(bookingId, 'invoiceCreation'); // never throws
+
     const invoiceDetails = await booking.findAll({
         where: { id: bookingId },
         include: [
@@ -4458,23 +4520,17 @@ exports.invoiceCreation = async (req, res) => {
     // the same on every device. Null before pickup.
     const invoicePaymentWindowEnds = paymentWindowEndsAt(
         invoiceDetails[0]?.pickupCompletedAt,
-        await runtimeSettingsService.getInteger("invoicePaymentWindowMinutes")
+        await paymentWindowMinutesRead
     );
     const remainingTime = remainingMinutes(invoicePaymentWindowEnds);
 
     // Flatten invoiceDetails and deduplicate servicePreferences
     const bookingData = invoiceDetails[0]?.toJSON();
     if (bookingData) {
-        bookingData.collectionImages = await getCollectionImagesSafe(bookingData.id, 'invoiceCreation');
+        bookingData.collectionImages = await collectionImagesRead;
     }
     if (!req.isPlatformAdminRequest) {
-        const shopAddress = await addressDb.findOne({
-            where: {
-                userId: shopAgentIdFromReq(req),
-                addressType: 'LaundaryShopAddress',
-            },
-            attributes: ['id'],
-        });
+        const shopAddress = await shopAddressRead;
         if (
             !shopAddress ||
             Number(bookingData.laundryShopId) !== Number(shopAddress.id)
@@ -4522,20 +4578,21 @@ exports.invoiceCreation = async (req, res) => {
         return item;
     });
 
-    // The booking's repair rows, read once for the lines, the declared services and the
-    // flat list (each helper reads them itself if this read fails, as before).
-    const repairRows = await loadBookingRepairRows(bookingId).catch(() => undefined);
-    bookingData.customerSelectedServices = await hydrateRepairItemsForBooking(
-        dbModels,
-        bookingId,
-        bookingData.customerSelectedServices,
-        { rows: repairRows }
-    );
-
+    const repairRows = await repairRowsRead;
     // Frozen customer booking intent — independent of agent invoice lines.
-    bookingData.customerDeclaredServices =
-        await getCustomerDeclaredServices(bookingId, { repairRows });
-    bookingData.repairItems = await getBookingRepairItems(bookingId, { repairRows });
+    const [hydratedLines, customerDeclaredServices, bookingRepairItems] = await Promise.all([
+        hydrateRepairItemsForBooking(
+            dbModels,
+            bookingId,
+            bookingData.customerSelectedServices,
+            { rows: repairRows }
+        ),
+        getCustomerDeclaredServices(bookingId, { repairRows }),
+        getBookingRepairItems(bookingId, { repairRows }),
+    ]);
+    bookingData.customerSelectedServices = hydratedLines;
+    bookingData.customerDeclaredServices = customerDeclaredServices;
+    bookingData.repairItems = bookingRepairItems;
 
     // null = nothing on hold; false = the customer still has items to answer;
     // true = every on-hold item is answered (customerResponse alone can't tell,
@@ -4548,7 +4605,7 @@ exports.invoiceCreation = async (req, res) => {
         );
     }
 
-    const servicesSubtotal = await sumActiveBookingServicesSubtotal(bookingId);
+    const servicesSubtotal = await servicesSubtotalRead;
     bookingData.servicesSubtotal = servicesSubtotal;
 
     // Physical items (wash qty + unique repair garments). Do not Σ priced
