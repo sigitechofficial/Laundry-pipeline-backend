@@ -569,16 +569,19 @@ flowchart TD
 
 ---
 
-## 11. Admin cash settlement rails (why due can be £0)
+## 11. Admin cash settlement: one net position
 
-Admin **Cash Settlement** is two rails, not one number:
+The shop and the platform have **one net position**. Only one side is ever non-zero:
 
-| Rail | Live balance | Lifetime trail |
+| Shown as | Field | Lifetime trail |
 |------|----------------|----------------|
-| Cash from agent | `cashDueToPlatform` | `totalCashRemitted` — stays after Record |
-| Payable to agent (card) | `platformOwesAgent` | `totalAgentPayouts` — wallet credit, not a bank transfer |
+| Cash from agent (shop owes) | `cashDueToPlatform` | `totalCashRemitted` — stays after Record |
+| Payable to agent (platform owes) | `platformOwesAgent` | `totalAgentPayouts` — wallet credit, not a bank transfer |
 
-**Ledger cash due** = cash collected − cash refunded − commission credited (cash + card, net of clawbacks) − cash remitted ± admin adjustments.
+**Net** = commission credited (cash + card, net of clawbacks) − cash collected + cash refunded + cash remitted ± admin adjustments + extra tips + customer fees owed to the shop − payouts (released or pending).
+Net < 0 → `cashDueToPlatform = −net`. Net > 0 → `platformOwesAgent = net`.
+
+Card-order commission lowers cash due; it is **not** paid out a second time. (Until Dec 2026 payable was computed as "card commission − payouts" on its own while the same card commission also lowered cash due, so a shop with both cash and card orders was paid the card commission twice. Any amount already paid that way now shows as cash due.) Example: cash order £100 collected with £40 commission + card order with £30 commission → shop owes £30; platform owes £0.
 
 Recording cash (`POST /admin/agents/:id/cash-settlement`) writes `cash_remitted`. Live due can become £0; remitted history and Recent activity stay. Payout (`POST /admin/agents/:id/payout`) writes `agent_payout` and reduces payable. Stripe leaves the platform only on `agent_withdrawal`.
 

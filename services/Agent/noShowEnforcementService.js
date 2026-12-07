@@ -8,7 +8,7 @@ const {
     proofOfDeliveries,
     users,
 } = require('../../models');
-const { chargeOffSession } = require('../../controllers/stripe');
+const { chargeOffSession, getIntent, cancelPaymentIntent } = require('../../controllers/stripe');
 const { buildStripeChargePresentation } = require('../../utils/stripePaymentMetadata');
 const { slotDateTime } = require('../../utils/bookingPunctuality');
 const {
@@ -95,6 +95,52 @@ class NoShowEnforcementService {
         return attemptType === 'pickup' ? PICKUP_ARRIVED_STATUS : DELIVERY_ARRIVED_STATUS;
     }
 
+    /**
+     * Delivery leg of an order whose cash is not collected yet (cash order, or a card order
+     * whose balance is paid in cash): it may not be left unattended — the driver takes it back
+     * to the shop ("Delivery failed — customer unavailable") and the no-show fee is added to
+     * what is collected on the next delivery. Same collect rule the delivery screens use
+     * (buildCollectPaymentFlags). Never throws: when the bill cannot be read, nothing is blocked.
+     * @returns {Promise<{ blocked: boolean, amountDueNow: number, currency: string|null, message: string|null }>}
+     */
+    async _unpaidCashAtDelivery(bookingId) {
+        const none = { blocked: false, amountDueNow: 0, currency: null, message: null };
+        try {
+            const row = await booking.findByPk(bookingId, {
+                attributes: ['id', 'paymentType', 'paymentConfirmed', 'balancePaymentMethod', 'balanceCollectedVia'],
+                raw: true,
+            });
+            if (!row) return none;
+            const invoiceManagementService = require('./invoiceManagementService');
+            const { buildCollectPaymentFlags } = require('../../utils/invoicePaymentSummary');
+            const ps = await invoiceManagementService.getPaymentSummaryForBooking(bookingId);
+            const flags = buildCollectPaymentFlags({
+                paymentType: row.paymentType,
+                paymentConfirmed: Boolean(row.paymentConfirmed),
+                amountDueNow: ps?.amountDueNow,
+                balancePaymentMethod: row.balancePaymentMethod,
+                balanceCollectedVia: row.balanceCollectedVia,
+                billingPaymentStatus: ps?.billingPaymentStatus || 'Pending',
+                bookingStatusId: DELIVERY_ARRIVED_STATUS,
+            });
+            if (!flags.collectPaymentAfterDelivery) return none;
+            const amount = this._roundMoney(flags.amountDueNow);
+            const sym = ps?.currencySymbol || '';
+            return {
+                blocked: true,
+                amountDueNow: amount,
+                currency: ps?.currency || null,
+                message:
+                    `${sym}${amount.toFixed(2)} cash is still to be collected for this order, so it cannot be left unattended. ` +
+                    'Take it back to the shop: use "Delivery failed — customer unavailable". ' +
+                    'The customer is told, and the fee is added to what they pay on the next delivery.',
+            };
+        } catch (err) {
+            console.warn(`[noShow] cash check for booking ${bookingId} failed:`, err?.message || err);
+            return none;
+        }
+    }
+
     async _loadBooking(bookingId) {
         const row = await loadBookingForAttempts(bookingId, ['orderTrackId', 'policySnapshot']);
         if (!row) throw new NotFoundError(`Booking ${bookingId} not found`);
@@ -107,6 +153,7 @@ class NoShowEnforcementService {
         feeAmount = 0,
         feeCurrency, // ISO code of the fee (calculateNoShowFee always sets it)
         maxAttemptsReached = false,
+        extraText = '',
     }) {
         try {
             const customer = await users.findOne({
@@ -125,7 +172,8 @@ class NoShowEnforcementService {
             if (attemptType === 'pickup') {
                 if (maxAttemptsReached) {
                     subject = 'Pickup attempts exhausted - order cancelled';
-                    text = `Hi ${customerName},\n\nYour pickup attempts were exhausted and order #${orderRef} has been cancelled.${feeText}\n\nIf needed, please place a new order in the app.\n\n- Just Dry Cleaners`;
+                    const moneyText = extraText ? `\n${extraText}` : '';
+                    text = `Hi ${customerName},\n\nYour pickup attempts were exhausted and order #${orderRef} has been cancelled.${feeText}${moneyText}\n\nIf needed, please place a new order in the app.\n\n- Just Dry Cleaners`;
                 } else {
                     subject = 'Pickup attempt failed - please reschedule';
                     text = `Hi ${customerName},\n\nWe were unable to complete pickup for order #${orderRef}. Please reschedule your collection slot in the app.${feeText}\n\n- Just Dry Cleaners`;
@@ -240,6 +288,295 @@ class NoShowEnforcementService {
                 stripeCharged: false,
             };
         }
+    }
+
+    /**
+     * Take an attempt's no-show fee: charge the saved card, else record it as owed (added to
+     * the customer's next bill). A missed delivery's owed fee goes straight on this order's
+     * bill, so it is collected with the cash on the next delivery attempt.
+     */
+    async _collectAttemptFee({ bookingData, feeResult, attemptId, attemptType, actorUserId }) {
+        const stripeCharge = await this._attemptNoShowFeeCharge({
+            bookingData,
+            feeResult,
+            attemptId,
+            attemptType,
+        });
+        const ofs = require('../outstandingFeeService');
+        const detail = attemptType === 'pickup' ? 'missed collection' : 'missed delivery';
+
+        // Not charged now (cash order, no card, declined card): the customer owes it to this
+        // order's shop and it is added to their next bill (services/outstandingFeeService.js).
+        if (Number(feeResult.feeAmount) > 0 && !feeResult.feeWaived && !stripeCharge.stripeCharged) {
+            await ofs.recordUnpaidFee({
+                feeType: 'no_show',
+                sourceRefId: attemptId,
+                bookingId: bookingData.id,
+                amount: feeResult.feeAmount,
+                currency: feeResult.currency,
+                detail,
+                actorType: 'agent',
+                actorId: actorUserId || null,
+            });
+            if (attemptType === 'delivery') {
+                // The order comes back to the shop unpaid: its next delivery collects the fee
+                // with the rest of the bill ("Customer not available fee" line, amountDueNow).
+                try {
+                    await ofs.applyFeesToBooking(
+                        { id: bookingData.id, customerId: bookingData.customerId, orderTrackId: bookingData.orderTrackId, bookingStatusId: DELIVERY_FAILED_STATUS },
+                        { currency: feeResult.currency, actorType: 'agent' }
+                    );
+                } catch (applyErr) {
+                    console.warn(`[noShow] fee not put on bill of booking ${bookingData.id}:`, applyErr?.message || applyErr);
+                }
+            }
+        }
+        // Charged to the card now: the platform holds it; the order's shop gets its share.
+        if (Number(feeResult.feeAmount) > 0 && !feeResult.feeWaived && stripeCharge.stripeCharged) {
+            await ofs.recordChargedFee({
+                feeType: 'no_show',
+                sourceRefId: attemptId,
+                bookingId: bookingData.id,
+                amount: feeResult.feeAmount,
+                currency: feeResult.currency,
+                detail,
+                paymentIntentId: stripeCharge.stripeChargeResult?.id || null,
+                actorType: 'agent',
+                actorId: actorUserId || null,
+            });
+        }
+        return stripeCharge;
+    }
+
+    /**
+     * A booking cancelled after its last missed pickup (status 19): the customer gets back
+     * everything prepaid except the fee of that attempt.
+     *  - card captured at "On the way": the fee is kept from the captured payment (any part
+     *    above it is charged / owed like any no-show fee) and the rest is refunded (same refund
+     *    helper as a customer cancellation, Stripe + wallet ledger);
+     *  - card hold not captured: the hold is released, the fee is charged / owed as usual;
+     *  - cash: nothing to refund, the fee is charged to a saved card or owed (next bill).
+     * Promotions and credit held by the booking are released (as a customer cancellation).
+     * Idempotent: the fee rows are keyed by the attempt, a refund is never made twice (wallet
+     * ledger + Stripe idempotency key), a released hold stays released.
+     *
+     * The fee is never taken twice: when it was already kept from the payment (ledger row
+     * -attemptId) that amount is kept again on a rerun; when it was already charged or recorded
+     * as owed on its own (ledger row +attemptId: orders cancelled before this refund existed)
+     * or the caller found it charged separately (feeTakenSeparately), nothing is kept and the
+     * whole payment is refunded.
+     * @param {boolean} [opts.chargeMissingFee=true] false: never charge the card / record an
+     *   owed fee now (the admin catch-up for old orders only gives money back).
+     * @param {boolean} [opts.feeTakenSeparately=false] the fee was charged on its own already.
+     */
+    async settlePickupAttemptsExhausted({
+        bookingId,
+        attemptId = null,
+        actorUserId = null,
+        chargeMissingFee = true,
+        feeTakenSeparately = false,
+    }) {
+        const { billingDetails, tip, wallet, customerOutstandingFee } = require('../../models');
+        const b = await booking.findByPk(bookingId, {
+            attributes: [
+                'id', 'customerId', 'bookingStatusId', 'zoneId', 'orderTrackId', 'orderAmount',
+                'paymentType', 'paymentConfirmed', 'paymentIntentId', 'paymentMethodId',
+                'laundryShopId', 'adminAssignedShopId',
+            ],
+            include: [
+                { model: billingDetails, as: 'billingDetail', required: false, attributes: ['upfrontAmount', 'serviceCharge', 'total', 'paymentStatus'] },
+                { model: tip, as: 'tips', required: false, attributes: ['id', 'amount'] },
+            ],
+        });
+        if (!b) throw new NotFoundError(`Booking ${bookingId} not found`);
+        if (Number(b.bookingStatusId) !== CANCELLED_STATUS) {
+            throw new ValidationError('Only a cancelled booking is refunded after missed pickups');
+        }
+
+        const attempt = await bookingAttempt.findOne({
+            where: {
+                bookingId,
+                attemptType: 'pickup',
+                status: 'failed',
+                ...(attemptId ? { id: attemptId } : {}),
+            },
+            order: [['id', 'DESC']],
+        });
+        const fee = attempt && !attempt.feeWaived ? this._roundMoney(attempt.feeAmount) : 0;
+        const bookingCurrency = await zoneCurrencyCode(b.zoneId);
+        const feeCurrency = attempt?.feeCurrency || bookingCurrency;
+        const isCard = (b.paymentType || 'card') !== 'cash';
+        const ofs = require('../outstandingFeeService');
+        const cancelBookingService = require('../Customer/cancelBookingService');
+
+        const out = {
+            bookingId: Number(bookingId),
+            paymentType: b.paymentType || 'card',
+            currency: bookingCurrency,
+            feeAmount: fee,
+            feeCurrency,
+            prepaid: 0,
+            feeRetainedFromPrepaid: 0,
+            feeCharge: null,
+            feeTakenSeparately: false,
+            holdReleased: false,
+            refundAmount: 0,
+            alreadyRefunded: false,
+            refund: null,
+            errors: [],
+        };
+
+        // Fee of this attempt already taken / owed (a rerun): never charge it again.
+        //  -attempt.id: kept from the captured payment; +attempt.id: charged or owed on its own.
+        const feeRows = attempt
+            ? await customerOutstandingFee
+                  .findAll({
+                      where: { feeType: 'no_show', sourceRefId: [attempt.id, -attempt.id] },
+                      attributes: ['sourceRefId', 'amount'],
+                      raw: true,
+                  })
+                  .catch(() => [])
+            : [];
+        const keptRow = feeRows.find((r) => Number(r.sourceRefId) === -Number(attempt?.id));
+        const separateRow = feeRows.find((r) => Number(r.sourceRefId) === Number(attempt?.id));
+        const feeAlreadyRecorded = feeRows.length > 0;
+        out.feeTakenSeparately = Boolean(feeTakenSeparately || (separateRow && !keptRow));
+        const chargeFee = async (amount) => {
+            if (!attempt || amount <= 0 || feeAlreadyRecorded || feeTakenSeparately || !chargeMissingFee) return null;
+            return this._collectAttemptFee({
+                bookingData: b,
+                feeResult: { feeAmount: amount, currency: feeCurrency, feeWaived: false, policyApplied: 'no_show_fee' },
+                attemptId: attempt.id,
+                attemptType: 'pickup',
+                actorUserId,
+            });
+        };
+
+        if (isCard && b.paymentConfirmed) {
+            const prepaid = this._roundMoney(cancelBookingService.resolvePrepaidChargedAmount(b));
+            out.prepaid = prepaid;
+            // Kept from the captured payment only when it is in the same currency, and only
+            // when the fee was not taken on its own already.
+            let retained;
+            if (keptRow) retained = this._roundMoney(keptRow.amount);
+            else if (out.feeTakenSeparately) retained = 0;
+            else retained = feeCurrency === bookingCurrency ? Math.min(prepaid, fee) : 0;
+            out.feeRetainedFromPrepaid = this._roundMoney(retained);
+            // The kept part is recorded first, so a rerun after a crash never mistakes the
+            // charged remainder (+attempt.id) for a fee taken entirely on its own.
+            if (retained > 0 && attempt) {
+                await ofs.recordChargedFee({
+                    feeType: 'no_show',
+                    sourceRefId: -attempt.id,
+                    bookingId,
+                    amount: retained,
+                    currency: feeCurrency,
+                    detail: 'missed collection, kept from the upfront card payment',
+                    paymentIntentId: b.paymentIntentId || null,
+                    actorType: 'agent',
+                    actorId: actorUserId || null,
+                });
+            }
+
+            out.feeCharge = await chargeFee(this._roundMoney(fee - retained));
+
+            const refundDue = this._roundMoney(prepaid - retained);
+            const prior = await wallet.findOne({
+                where: { bookingId, userId: b.customerId, referenceType: 'customer_refund' },
+                attributes: ['id', 'amount'],
+            });
+            if (prior) {
+                out.alreadyRefunded = true;
+                out.refundAmount = this._roundMoney(prior.amount);
+            } else if (refundDue > 0) {
+                try {
+                    if (b.paymentIntentId) {
+                        const customer = await users.findOne({
+                            where: { id: b.customerId },
+                            attributes: ['id', 'firstName', 'lastName', 'email', 'stripeCustomerId'],
+                        });
+                        const { buildStripeRefundPresentation } = require('../../utils/stripePaymentMetadata');
+                        const presentation = buildStripeRefundPresentation({
+                            bookingId,
+                            orderTrackId: b.orderTrackId,
+                            amountRefunded: refundDue,
+                            feeRetained: retained,
+                            currency: bookingCurrency,
+                            customer: customer || { id: b.customerId },
+                        });
+                        out.refund = await cancelBookingService.processRefund(
+                            b.customerId,
+                            bookingId,
+                            refundDue,
+                            bookingCurrency,
+                            b.paymentIntentId,
+                            b.orderTrackId,
+                            presentation
+                        );
+                    } else {
+                        out.refund = await cancelBookingService.processWalletRefundOnly(
+                            b.customerId,
+                            bookingId,
+                            refundDue,
+                            bookingCurrency
+                        );
+                    }
+                    out.refundAmount = this._roundMoney(out.refund?.refundAmount || 0);
+                    out.alreadyRefunded = Boolean(out.refund?.alreadyRefunded);
+                } catch (refundErr) {
+                    out.errors.push(`refund failed: ${refundErr?.message || refundErr}`);
+                }
+            }
+        } else if (isCard && b.paymentIntentId) {
+            // Hold placed at booking, never captured: release it, then take the fee as usual.
+            try {
+                const intent = await getIntent(b.paymentIntentId);
+                if (intent?.status === 'requires_capture') {
+                    await cancelPaymentIntent(b.paymentIntentId, {
+                        cancellation_reason: 'abandoned',
+                        idempotencyKey: `noshow-exhausted-release-hold-${bookingId}`,
+                    });
+                    out.holdReleased = true;
+                } else if (intent?.status === 'canceled') {
+                    out.holdReleased = true;
+                }
+            } catch (holdErr) {
+                out.errors.push(`hold release failed: ${holdErr?.message || holdErr}`);
+            }
+            out.feeCharge = await chargeFee(fee);
+        } else {
+            // Cash (or a card order with nothing taken): nothing to refund; the fee is charged
+            // to a saved card or owed on the customer's next bill.
+            out.feeCharge = await chargeFee(fee);
+        }
+
+        // Give back the promotions and credit this booking held (never throws).
+        await require('../promotions/bookingPromotionService').releaseForBooking(
+            bookingId,
+            'Cancelled after missed pickup attempts'
+        );
+        return out;
+    }
+
+    /** Customer words for the money after a cancellation for missed pickups. */
+    async _exhaustedMoneyText(settlement, feeResult) {
+        if (!settlement) return '';
+        let sym = '';
+        try {
+            const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
+            await warmCurrencySymbols();
+            sym = currencySymbolOf(settlement.currency || feeResult.currency) || '';
+        } catch (_) { /* plain numbers */ }
+        const money = (n) => `${sym}${this._roundMoney(n).toFixed(2)}`;
+        const fee = Number(feeResult?.feeWaived ? 0 : feeResult?.feeAmount) || 0;
+        const parts = [];
+        if (fee > 0) parts.push(`A missed-collection fee of ${money(fee)} applies.`);
+        if (settlement.refundAmount > 0) {
+            parts.push(`${money(settlement.refundAmount)} has been refunded to your card${settlement.feeRetainedFromPrepaid > 0 ? ` (${money(settlement.prepaid)} paid minus the ${money(settlement.feeRetainedFromPrepaid)} fee)` : ''}.`);
+        } else if (settlement.holdReleased) {
+            parts.push('The hold on your card has been released.');
+        }
+        return parts.join(' ');
     }
 
     async resolveNoShowPolicy(bookingData) {
@@ -579,7 +916,18 @@ class NoShowEnforcementService {
             throw new ConflictError('No open attempt found. Mark Arrived first.');
         }
 
-        const policyRecord = await this.resolveNoShowPolicy(bookingData);
+        // The Arrived screen polls this every 30 s: the policy, fail instructions and fail
+        // reasons are admin settings, kept in memory for a minute. Time / attempt / geofence /
+        // contact state below is read fresh on every call.
+        const { memoFor } = require('../../utils/shortLivedCache');
+        const STATIC_LOOKUP_MS = 60 * 1000;
+        const policyRecord = bookingData.policySnapshot
+            ? await this.resolveNoShowPolicy(bookingData)
+            : await memoFor(
+                  `noShowPolicy:${bookingData.noShowPolicyId ?? ''}:${bookingData.zoneId ?? ''}`,
+                  STATIC_LOOKUP_MS,
+                  () => this.resolveNoShowPolicy(bookingData)
+              );
         const config = policyRecord?.noShowConfig;
         const graceMinutes = resolveGraceMinutesOnSite(config);
         const grace = this._graceState(openAttempt.arrivedAt, graceMinutes);
@@ -614,6 +962,13 @@ class NoShowEnforcementService {
 
         const withinGeofence = geofence.withinGeofence === true;
 
+        // Cash still to collect: no unattended delivery (the driver takes the order back).
+        const unpaidCash =
+            normalizedType === 'delivery' ? await this._unpaidCashAtDelivery(bookingId) : null;
+        const unattendedOptions = unpaidCash?.blocked
+            ? []
+            : this._unattendedOptions(config, bookingData, normalizedType);
+
         let contacted = {
             smsSent: false,
             smsSentAt: null,
@@ -646,11 +1001,19 @@ class NoShowEnforcementService {
         };
         try {
             const attemptFailInstructionService = require('./attemptFailInstructionService');
-            failCompliance = await attemptFailInstructionService.getFailComplianceForAgent({
-                scope: normalizedType,
-                bookingId,
-                zoneId: bookingData.zoneId,
-            });
+            const loadFailCompliance = () =>
+                attemptFailInstructionService.getFailComplianceForAgent({
+                    scope: normalizedType,
+                    bookingId,
+                    zoneId: bookingData.zoneId,
+                });
+            failCompliance = bookingData.zoneId != null
+                ? await memoFor(
+                      `failCompliance:${normalizedType}:${bookingData.zoneId}`,
+                      STATIC_LOOKUP_MS,
+                      loadFailCompliance
+                  )
+                : await loadFailCompliance();
         } catch (failInstrErr) {
             console.warn(
                 `[noShowEnforcement] failCompliance for booking ${bookingId}:`,
@@ -661,8 +1024,10 @@ class NoShowEnforcementService {
         let failReasons = [];
         try {
             const attemptFailReasonService = require('./attemptFailReasonService');
-            failReasons = await attemptFailReasonService.listEnabledForAttemptType(
-                normalizedType
+            failReasons = await memoFor(
+                `failReasons:${normalizedType}`,
+                STATIC_LOOKUP_MS,
+                () => attemptFailReasonService.listEnabledForAttemptType(normalizedType)
             );
         } catch (failReasonErr) {
             console.warn(
@@ -685,7 +1050,9 @@ class NoShowEnforcementService {
             geofenceBypassed: geofence.geofenceBypassed === true,
             canMarkFailed: grace.graceElapsed && withinGeofence,
             canMarkUnattended: withinGeofence,
-            unattendedOptions: this._unattendedOptions(config, bookingData, normalizedType),
+            unattendedOptions,
+            // New optional key: why unattended delivery is not offered (cash still to collect).
+            unattendedBlockedReason: unpaidCash?.blocked ? unpaidCash.message : null,
             requirePhoto: Boolean(config?.requirePhoto),
             maxPickupAttempts: bookingData.maxPickupAttempts || 3,
             pickupAttemptCount: bookingData.pickupAttemptCount || 0,
@@ -902,43 +1269,24 @@ class NoShowEnforcementService {
             );
         }
 
-        const stripeCharge = await this._attemptNoShowFeeCharge({
-            bookingData,
-            feeResult,
-            attemptId: openAttempt.id,
-            attemptType: normalizedType,
-        });
+        // The last allowed pickup attempt cancels the order: its fee is taken together with the
+        // refund of what was prepaid (settlePickupAttemptsExhausted, after the status change).
+        const cancelsBooking =
+            normalizedType === 'pickup' &&
+            (bookingData.pickupAttemptCount || 0) + 1 >= (bookingData.maxPickupAttempts || 3);
 
-        // Not charged now (cash order, no card, declined card): the customer owes it to this
-        // order's shop and it is added to their next bill (services/outstandingFeeService.js).
-        if (Number(feeResult.feeAmount) > 0 && !feeResult.feeWaived && !stripeCharge.stripeCharged) {
-            await require('../outstandingFeeService').recordUnpaidFee({
-                feeType: 'no_show',
-                sourceRefId: openAttempt.id,
-                bookingId,
-                amount: feeResult.feeAmount,
-                currency: feeResult.currency,
-                detail: normalizedType === 'pickup' ? 'missed collection' : 'missed delivery',
-                actorType: 'agent',
-                actorId: actorUserId || null,
-            });
-        }
-        // Charged to the card now: the platform holds it; the order's shop gets its share.
-        if (Number(feeResult.feeAmount) > 0 && !feeResult.feeWaived && stripeCharge.stripeCharged) {
-            await require('../outstandingFeeService').recordChargedFee({
-                feeType: 'no_show',
-                sourceRefId: openAttempt.id,
-                bookingId,
-                amount: feeResult.feeAmount,
-                currency: feeResult.currency,
-                detail: normalizedType === 'pickup' ? 'missed collection' : 'missed delivery',
-                paymentIntentId: stripeCharge.stripeChargeResult?.id || null,
-                actorType: 'agent',
-                actorId: actorUserId || null,
+        let stripeCharge = { stripeChargeResult: null, stripeChargeError: null, stripeCharged: false };
+        if (!cancelsBooking) {
+            stripeCharge = await this._collectAttemptFee({
+                bookingData,
+                feeResult,
+                attemptId: openAttempt.id,
+                attemptType: normalizedType,
+                actorUserId,
             });
         }
 
-        const feeWithStripe = {
+        let feeWithStripe = {
             ...feeResult,
             stripeCharged: stripeCharge.stripeCharged,
             stripeChargeError: stripeCharge.stripeChargeError,
@@ -979,11 +1327,60 @@ class NoShowEnforcementService {
                     await this._appendHistory(bookingId, CANCELLED_STATUS, historyDate, historyTime);
                 }
 
+                // Give back what was prepaid minus this attempt's fee, release the card hold,
+                // promotions and credit (never throws: the cancellation has happened).
+                let settlement = null;
+                try {
+                    settlement = await this.settlePickupAttemptsExhausted({
+                        bookingId,
+                        attemptId: openAttempt.id,
+                        actorUserId,
+                    });
+                } catch (settleErr) {
+                    console.error(
+                        `[noShow] refund after max pickup attempts failed for booking ${bookingId}:`,
+                        settleErr?.message || settleErr
+                    );
+                    settlement = { errors: [settleErr?.message || String(settleErr)] };
+                }
+                // Audit + "settled" marker (a failed one shows on the admin's Missed pickup
+                // refunds list for a retry). Never throws.
+                await require('../Admin/missedPickupRefundService').recordAutoSettlement({
+                    bookingId,
+                    attemptId: openAttempt.id,
+                    actorUserId,
+                    settlement,
+                });
+                if (settlement?.feeCharge) {
+                    feeWithStripe = {
+                        ...feeWithStripe,
+                        stripeCharged: settlement.feeCharge.stripeCharged,
+                        stripeChargeError: settlement.feeCharge.stripeChargeError,
+                        stripePaymentIntentId: settlement.feeCharge.stripeChargeResult?.id || null,
+                    };
+                }
+                if (settlement?.errors?.length) {
+                    notifyAdminAttemptEvent({
+                        alertType: 'pickup_cancelled_refund_failed',
+                        bookingData,
+                        title: 'Refund after missed pickups needs attention',
+                        body: `Order #${bookingData.orderTrackId || bookingData.id}: ${settlement.errors.join('; ')}`.slice(0, 500),
+                        extra: { attemptType: 'pickup' },
+                    });
+                }
+
+                const moneyText = await this._exhaustedMoneyText(settlement, feeResult);
                 sendNotification(
                     bookingData.customerId,
                     'Pickup attempts exhausted',
-                    'Your order was cancelled after multiple missed pickup attempts.',
-                    { bookingId, attemptType: 'pickup', feeAmount: feeResult.feeAmount }
+                    `Your order was cancelled after ${maxAttempts} missed pickup attempts.${moneyText ? ` ${moneyText}` : ''}`,
+                    {
+                        bookingId,
+                        attemptType: 'pickup',
+                        feeAmount: feeResult.feeAmount,
+                        refundAmount: settlement?.refundAmount || 0,
+                        holdReleased: Boolean(settlement?.holdReleased),
+                    }
                 );
                 await this._sendCustomerAttemptFailureEmail({
                     bookingData,
@@ -991,6 +1388,7 @@ class NoShowEnforcementService {
                     feeAmount: feeResult.feeAmount,
                     feeCurrency: feeResult.currency,
                     maxAttemptsReached: true,
+                    extraText: moneyText,
                 });
 
                 const orderRef = bookingData.orderTrackId || bookingData.id;
@@ -1012,6 +1410,15 @@ class NoShowEnforcementService {
                     failReason: failReasonPayload,
                     bookingStatusId: CANCELLED_STATUS,
                     contacted: contactedAtFail,
+                    refund: settlement
+                        ? {
+                              refundAmount: settlement.refundAmount || 0,
+                              feeRetainedFromPrepaid: settlement.feeRetainedFromPrepaid || 0,
+                              holdReleased: Boolean(settlement.holdReleased),
+                              currency: settlement.currency || null,
+                              errors: settlement.errors || [],
+                          }
+                        : null,
                     message: 'Maximum pickup attempts reached. Booking cancelled.',
                 };
             }
@@ -1094,11 +1501,30 @@ class NoShowEnforcementService {
             await this._appendHistory(bookingId, DELIVERY_FAILED_STATUS, historyDate, historyTime);
         }
 
+        // The order goes back to the shop; tell the customer what the missed delivery costs.
+        let deliveryFeeText = '';
+        if (Number(feeResult.feeAmount) > 0 && !feeResult.feeWaived) {
+            let sym = '';
+            try {
+                const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
+                await warmCurrencySymbols();
+                sym = currencySymbolOf(feeResult.currency) || '';
+            } catch (_) { /* plain number */ }
+            const feeLabel = `${sym}${this._roundMoney(feeResult.feeAmount).toFixed(2)}`;
+            deliveryFeeText = stripeCharge.stripeCharged
+                ? ` A customer not available fee of ${feeLabel} was charged to your card.`
+                : ` A customer not available fee of ${feeLabel} has been added to what you pay at delivery.`;
+        }
         sendNotification(
             bookingData.customerId,
             'Delivery attempt failed',
-            'Your driver could not complete delivery. Please reschedule your delivery slot.',
-            { bookingId, attemptType: 'delivery', feeAmount: feeResult.feeAmount }
+            `Your driver could not complete delivery, so your order has gone back to the shop. Please reschedule your delivery slot.${deliveryFeeText}`,
+            {
+                bookingId,
+                attemptType: 'delivery',
+                feeAmount: feeResult.feeAmount,
+                feeCharged: Boolean(stripeCharge.stripeCharged),
+            }
         );
         await this._sendCustomerAttemptFailureEmail({
             bookingData,
@@ -1164,6 +1590,17 @@ class NoShowEnforcementService {
         const openAttempt = await this.getOpenAttempt(bookingId, normalizedType);
         if (!openAttempt) {
             throw new ConflictError('No open attempt found. Mark Arrived first.');
+        }
+
+        if (normalizedType === 'delivery') {
+            const unpaidCash = await this._unpaidCashAtDelivery(bookingId);
+            if (unpaidCash.blocked) {
+                throw new ValidationError(unpaidCash.message, {
+                    code: 'UNATTENDED_CASH_DUE',
+                    bookingId: Number(bookingId),
+                    amountDueNow: unpaidCash.amountDueNow,
+                });
+            }
         }
 
         const policyRecord = await this.resolveNoShowPolicy(bookingData);
@@ -1252,11 +1689,23 @@ class NoShowEnforcementService {
             { bookingId, attemptType: normalizedType, method: normalizedMethod }
         );
 
+        // Delivered: the same steps as a handed-over delivery (cashback, discount credit,
+        // shop wallet credit, review request) — they used to be skipped here.
+        let postDelivery = null;
+        if (normalizedType === 'delivery') {
+            postDelivery = await require('./postDeliveryService').runPostDeliverySteps(bookingId, {
+                customerId: bookingData.customerId,
+                orderTrackId: bookingData.orderTrackId,
+                logTag: 'markAttemptUnattended',
+            });
+        }
+
         return {
             outcome: 'unattended_success',
             attemptId: openAttempt.id,
             bookingStatusId: nextStatus,
             method: normalizedMethod,
+            ...(postDelivery ? { shopWalletCredited: Boolean(postDelivery.wallet?.credited) } : {}),
         };
     }
 

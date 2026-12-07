@@ -31,6 +31,11 @@ function run() {
         resolveAdminFeatureKey({ path: '/action-required-orders' }),
         ADMIN_FEATURE_KEYS.ORDER_MANAGEMENT
     );
+    // Missed pickup refunds: same permission as refunds (order management).
+    assert.strictEqual(
+        resolveAdminFeatureKey({ originalUrl: '/admin/missedPickupRefunds/12/settle' }),
+        ADMIN_FEATURE_KEYS.ORDER_MANAGEMENT
+    );
     assert.strictEqual(
         resolveAdminFeatureKey({ originalUrl: '/admin/reports/daily-earnings/zone' }),
         ADMIN_FEATURE_KEYS.REPORTS

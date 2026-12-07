@@ -25,6 +25,23 @@ assert.strictEqual(bill.leftToPay, 43);
 bill = buildInvoiceBill({ ...ps, outstandingFees: undefined, amountDueNow: 35 });
 assert.ok(!bill.lines.some((l) => l.key === 'previousUnpaidFees'));
 
+// This order's own missed-delivery fees: a "Customer not available fee" line with the calculation.
+bill = buildInvoiceBill({
+  ...ps,
+  amountDueNow: 63,
+  outstandingFees: { total: 28, collected: false, items: [], notAvailable: { label: 'Customer not available fee', total: 20, count: 2, unitAmount: 10 }, earlierTotal: 8 },
+});
+assert.deepStrictEqual(bill.lines.map((l) => l.key), ['laundry', 'serviceFee', 'total', 'previousUnpaidFees', 'customerNotAvailableFee', 'leftToPay']);
+assert.deepStrictEqual(bill.lines.find((l) => l.key === 'customerNotAvailableFee'), { key: 'customerNotAvailableFee', label: 'Customer not available fee (2 × £10.00)', amount: 20, sign: '+', strong: false });
+assert.strictEqual(bill.lines.find((l) => l.key === 'previousUnpaidFees').amount, 8);
+bill = buildInvoiceBill({
+  ...ps,
+  amountDueNow: 45,
+  outstandingFees: { total: 10, collected: false, items: [], notAvailable: { label: 'Customer not available fee', total: 10, count: 1, unitAmount: 10 }, earlierTotal: 0 },
+});
+assert.ok(!bill.lines.some((l) => l.key === 'previousUnpaidFees'));
+assert.strictEqual(bill.lines.find((l) => l.key === 'customerNotAvailableFee').label, 'Customer not available fee');
+
 // Plain-words money flow for admin.
 const base = { amount: 5, currency: 'GBP', sourceShopName: 'Shop A', sourceOrderTrackId: '100', sourceBookingId: 100 };
 assert.match(describeMoneyFlow({ ...base, status: 'open' }), /next order.*Shop A/);

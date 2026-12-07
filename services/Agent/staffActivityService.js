@@ -52,21 +52,9 @@ class StaffActivityService {
             query.includeActive === '1' ||
             query.includeActive === 'true';
 
-        const shopBookings = await booking.findAll({
-            where: { laundryShopId: shopAddressId },
-            attributes: ['id', 'createdAt', 'orderTrackId'],
-            raw: true,
-        });
-        const bookingIds = shopBookings.map((b) => b.id);
-        const bookingCreatedAtById = new Map(
-            shopBookings.map((b) => [Number(b.id), b.createdAt])
-        );
-        if (!bookingIds.length) {
-            return { drivers: [], from, to };
-        }
-
+        // The shop's events are found by joining their booking (it was an IN list of every
+        // booking the shop ever had, read first and growing forever).
         const eventWhere = {
-            bookingId: { [Op.in]: bookingIds },
             createdAt: { [Op.between]: [from, to] },
         };
         if (employeeId) {
@@ -85,6 +73,12 @@ class StaffActivityService {
             order: [['createdAt', 'DESC']],
             limit: 500,
             include: [
+                {
+                    model: booking,
+                    required: true,
+                    where: { laundryShopId: shopAddressId },
+                    attributes: ['id', 'createdAt'],
+                },
                 {
                     model: users,
                     as: 'toUser',
@@ -177,6 +171,17 @@ class StaffActivityService {
                     limit: 200,
                 });
             }
+        }
+
+        // createdAt of each booking named below (all of them belong to this shop).
+        const bookingCreatedAtById = new Map();
+        for (const event of events) {
+            if (event.booking) {
+                bookingCreatedAtById.set(Number(event.booking.id), event.booking.createdAt);
+            }
+        }
+        for (const row of [...completed, ...activeRows]) {
+            bookingCreatedAtById.set(Number(row.id), row.createdAt);
         }
 
         const driverMap = new Map();

@@ -140,6 +140,37 @@ async function isCustomerExcludedFromShop(customerId, shopAddressId) {
   }
 }
 
+/**
+ * isCustomerExcludedFromShop for many customers at once (one query): the ids of the
+ * given customers that are excluded from this shop. Fails open like the single check.
+ * @returns {Promise<Set<number>>}
+ */
+async function customerIdsExcludedFromShop(customerIds, shopAddressId) {
+  const sid = Number(shopAddressId);
+  const ids = [
+    ...new Set(
+      (Array.isArray(customerIds) ? customerIds : [])
+        .map(Number)
+        .filter((n) => Number.isFinite(n))
+    ),
+  ];
+  if (!Number.isFinite(sid) || ids.length === 0) return new Set();
+  try {
+    const rows = await customerShopExclusion.findAll({
+      where: { customerId: ids, shopAddressId: sid },
+      attributes: ['customerId'],
+      raw: true,
+    });
+    return new Set(rows.map((r) => Number(r.customerId)));
+  } catch (err) {
+    console.warn(
+      '[customerShopExclusion] customerIdsExcludedFromShop skipped:',
+      err?.message || err
+    );
+    return new Set();
+  }
+}
+
 async function listForCustomer(customerId) {
   const id = await assertCustomer(customerId);
   const rows = await customerShopExclusion.findAll({
@@ -295,6 +326,7 @@ async function includeCustomerForShop({
 module.exports = {
   getExcludedShopAddressIds,
   isCustomerExcludedFromShop,
+  customerIdsExcludedFromShop,
   listForCustomer,
   listForShop,
   excludeCustomerFromShop,

@@ -12,7 +12,11 @@ const {
     addressDb,
 } = require('../../models');
 const { resolveCancelReasonId } = require('../../utils/cancelReason');
-const { notifyShopOfCustomerCancellation } = require('../../utils/bookingCancelNotify');
+const {
+    notifyShopOfCustomerCancellation,
+    notifyShopOfAdminCancellation,
+    adminCancelCustomerMessage,
+} = require('../../utils/bookingCancelNotify');
 const { sendEvent } = require('../../socket_io');
 const { sendNotification } = require('../../utils/notification');
 const { Op } = require('sequelize');
@@ -594,6 +598,202 @@ class CancelBookingService {
             authHoldReleaseError: authHoldReleaseError,
             message: cancellationDetails.message
         };
+    }
+
+    /**
+     * Admin cancel (PATCH /admin/editOrder with Cancelled). No cancellation fee. Gives back
+     * everything the order holds: releases an uncaptured card hold, refunds what was captured
+     * (card and recorded cash) through the admin refund service, which also claws back the
+     * shop's commission and reverses its cash ledger, releases promotions / customer credit and
+     * stops a scheduled invoice charge. Safe to call twice: an order already cancelled is left
+     * alone and nothing already refunded is refunded again.
+     *
+     * Money steps run before the status changes; if one fails the order stays as it was
+     * (ValidationError, so the admin sees why and can try again).
+     */
+    async cancelBookingByAdmin(bookingId, { adminUserId = null, reasonText = null } = {}) {
+        const bookingData = await booking.findByPk(bookingId, {
+            attributes: [
+                'id', 'customerId', 'bookingStatusId', 'zoneId', 'operationalTimeZone',
+                'paymentConfirmed', 'paymentIntentId', 'orderTrackId', 'paymentType',
+                'laundryShopId', 'adminAssignedShopId', 'driverId', 'deliveryDriverId',
+                'pickupCompletedAt',
+            ],
+        });
+        if (!bookingData) throw new NotFoundError('Order not found');
+        if (Number(bookingData.bookingStatusId) === 19) {
+            return { bookingId: Number(bookingId), status: 'cancelled', alreadyCancelled: true };
+        }
+
+        // 1. Uncaptured authorization hold placed at booking → release it.
+        let authHoldReleased = false;
+        if (
+            bookingData.paymentIntentId &&
+            !bookingData.paymentConfirmed &&
+            (bookingData.paymentType || 'card') !== 'cash'
+        ) {
+            let intent;
+            try {
+                intent = await getIntent(bookingData.paymentIntentId);
+                if (intent?.status === 'requires_capture') {
+                    await cancelPaymentIntent(bookingData.paymentIntentId, {
+                        cancellation_reason: 'requested_by_customer',
+                        idempotencyKey: `cancel-release-hold-${bookingId}`,
+                    });
+                    authHoldReleased = true;
+                } else if (intent?.status === 'canceled') {
+                    authHoldReleased = true;
+                }
+            } catch (holdErr) {
+                throw new ValidationError(
+                    `Could not release the card hold, so the order was not cancelled: ${holdErr.message}`
+                );
+            }
+        }
+
+        // 2. Captured card payments / collected cash → full refund (with shop clawback).
+        const adminRefundService = require('../Admin/adminRefundService');
+        let refund = null;
+        const preview = await adminRefundService.buildRefundPreview(bookingId);
+        const unreadable = (preview.charges || []).find((b) => b.status === 'error');
+        if (unreadable) {
+            throw new ValidationError(
+                `Could not check the card payment ${unreadable.paymentIntentId} with Stripe, so the order was not cancelled. Try again.`
+            );
+        }
+        if (preview.eligible && Number(preview.refundableNow) > 0.009) {
+            const result = await adminRefundService.issueRefund(
+                bookingId,
+                {
+                    mode: 'full',
+                    reason: 'Order cancelled by admin',
+                    note: reasonText || null,
+                    idempotencyKey: `admin-cancel-${bookingId}-${Date.now()}`,
+                },
+                adminUserId
+            );
+            refund = {
+                id: result.refund?.id || null,
+                amount: Number(result.refund?.amount || 0),
+                currency: result.refund?.currency || preview.currency,
+                status: result.refund?.status || null,
+            };
+            if (result.refund?.status === 'partial_failed') {
+                throw new ValidationError(
+                    `Part of the refund failed, so the order was not cancelled yet. ` +
+                    `${Number(result.remainingRefundable || 0).toFixed(2)} is still to refund; try again.`
+                );
+            }
+        }
+
+        // 3. Commission still credited to the shop with nothing left to refund
+        //    (e.g. paid fully by customer credit) → claw it back.
+        try {
+            const walletService = require('../Agent/agentWalletService');
+            const net = await walletService.getNetCommissionForBooking(bookingId);
+            if (net > 0.009) {
+                const agentUserId = await walletService.resolveShopOwnerUserId(bookingData.laundryShopId);
+                if (agentUserId) {
+                    await walletService.clawbackCommissionForRefund({
+                        bookingId,
+                        agentUserId,
+                        amount: net,
+                        currency: preview.currency || (await bookingCurrencyCode(bookingId)),
+                        orderLabel: bookingData.orderTrackId || String(bookingId),
+                        refundId: `admin-cancel-${bookingId}`,
+                    });
+                }
+            }
+        } catch (clawErr) {
+            console.error(`[adminCancel] booking ${bookingId}: commission clawback failed`, clawErr.message);
+        }
+
+        // 4. Cancellation record (no fee), status, history.
+        await cancelBooking.create({
+            bookingId,
+            reasonId: null,
+            reasonText: String(reasonText || 'Cancelled by admin').slice(0, 255),
+            userId: adminUserId || null,
+            feeAmount: 0,
+            feeCurrency: preview.currency || null,
+            ...this.describeCancellationFee({ fee: 0 }),
+        });
+        await booking.update({ bookingStatusId: 19 }, { where: { id: bookingId } });
+        await require('../promotions/bookingPromotionService').releaseForBooking(bookingId, 'Cancelled by admin');
+        try {
+            await require('../Agent/invoiceAutoChargeService').cancelAutoChargeForBooking(bookingId, 'cancelled by admin');
+        } catch (err) {
+            console.warn(`[adminCancel] booking ${bookingId}: auto-charge cancel failed`, err?.message || err);
+        }
+        try {
+            const { syncLiveTrackingForBookingStatus } = require('../../utils/liveTrackingRtdb');
+            syncLiveTrackingForBookingStatus(bookingId, 19, { reason: 'cancelled' }).catch(() => {});
+        } catch (_) { /* ignore */ }
+
+        const at = moment.tz(await resolveBookingOperationalTimeZone(bookingData));
+        await bookingHistory.create({
+            bookingId,
+            bookingStatusId: 19,
+            date: at.format('YYYY-MM-DD'),
+            time: at.format('HH:mm:ss'),
+            actorType: 'admin',
+            actorUserId: adminUserId || null,
+        });
+
+        // 5. Tell the customer, the shop and the driver(s) that support cancelled it. Not
+        //    awaited: a slow push must not hold up the admin's response; never throws.
+        this.notifyAdminCancellation(bookingData, {
+            refundAmount: refund?.amount || 0,
+            refundCurrency: refund?.currency || preview.currency || null,
+            holdReleased: authHoldReleased,
+        }).catch((err) => console.error(`[adminCancel] booking ${bookingId}: notify failed`, err?.message || err));
+
+        return {
+            bookingId: Number(bookingId),
+            status: 'cancelled',
+            cancellationCharge: 0,
+            authHoldReleased,
+            refund,
+        };
+    }
+
+    /**
+     * Admin cancellation messages: the customer is told support cancelled it (never that they
+     * did) and what happens to the money; the shop owner and the assigned driver(s) get the
+     * socket event the shop app drops orders on, plus a push. Never throws.
+     * @param {object} bookingData row loaded before the cancel (status before it)
+     */
+    async notifyAdminCancellation(bookingData, { refundAmount = 0, refundCurrency = null, holdReleased = false } = {}) {
+        const collected = Boolean(bookingData.pickupCompletedAt) || Number(bookingData.bookingStatusId) >= 7;
+        const shopTold = notifyShopOfAdminCancellation(bookingData, {
+            findShopOwnerUserId: async (addressId) =>
+                (await addressDb.findOne({ where: { id: addressId }, attributes: ['userId'] }))?.userId ?? null,
+            sendEvent,
+            sendNotification,
+        }, { collected });
+
+        let customerTold = Promise.resolve();
+        if (bookingData.customerId) {
+            let currencySymbol = '';
+            try {
+                const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
+                await warmCurrencySymbols();
+                currencySymbol = currencySymbolOf(refundCurrency || (await bookingCurrencyCode(bookingData.id))) || '';
+            } catch (_) { /* plain number */ }
+            const { title, body } = adminCancelCustomerMessage(bookingData, {
+                refundAmount,
+                holdReleased,
+                currencySymbol,
+            });
+            customerTold = sendNotification(bookingData.customerId, title, body, {
+                bookingId: String(bookingData.id),
+                orderId: String(bookingData.id),
+                orderTrackId: String(bookingData.orderTrackId || ''),
+                type: 'ORDER_CANCELLED',
+                cancelledBy: 'admin',
+            }).catch((err) => console.error(`[adminCancel] customer push failed:`, err?.message || err));
+        }
+        await Promise.all([shopTold, customerTold]);
     }
 
     /**

@@ -437,6 +437,14 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
   if (agentUserId) {
     try {
       const summary = await getWalletSummary(agentUserId);
+      // One net position (see agentWalletService.netShopPosition): the cash
+      // reversal is a cash_refunded credit, the clawbacks are debits.
+      const netBefore = money(summary.platformOwesAgent - summary.cashDueToPlatform);
+      const netAfter = money(
+        netBefore + projectedCashReversal - projectedCommissionClawback - projectedExtraTipClawback
+      );
+      const dueAfter = netAfter < 0 ? money(-netAfter) : 0;
+      const owesAfter = netAfter > 0 ? netAfter : 0;
       agentSettlementAfter = {
         before: {
           cashDueToPlatform: money(summary.cashDueToPlatform),
@@ -447,16 +455,8 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
           totalCashCollected: money(summary.totalCashCollected),
         },
         projectedDelta: {
-          // Cash due = cash_collected − commission. Reversing cash and clawing
-          // commission nets to zero on a full cash refund. Card has no cash due.
-          cashDueToPlatform:
-            cashPortion > 0
-              ? money(-projectedCashReversal + projectedCommissionClawback)
-              : 0,
-          platformOwesAgent: money(
-            -(channel === 'card' ? projectedCommissionClawback : 0) -
-              projectedExtraTipClawback
-          ),
+          cashDueToPlatform: money(dueAfter - money(summary.cashDueToPlatform)),
+          platformOwesAgent: money(owesAfter - money(summary.platformOwesAgent)),
           agentEarning: money(-projectedCommissionClawback),
           cashCollectedNet: money(-projectedCashReversal),
         },
