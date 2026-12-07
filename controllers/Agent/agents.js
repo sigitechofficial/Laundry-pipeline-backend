@@ -4293,6 +4293,32 @@ exports.invoiceCreation = async (req, res) => {
     const bookingId = req.params.bookingId;
     console.log("bookingId", bookingId);
 
+    // Reads that need only the booking id start now and run beside the main query. Each
+    // is awaited where it was read before, so an error still surfaces at the same step.
+    const early = (promise) => {
+        promise.catch(() => {});
+        return promise;
+    };
+    const paymentWindowMinutesRead = early(
+        runtimeSettingsService.getInteger("invoicePaymentWindowMinutes")
+    );
+    const shopAddressRead = req.isPlatformAdminRequest
+        ? null
+        : early(
+              addressDb.findOne({
+                  where: {
+                      userId: shopAgentIdFromReq(req),
+                      addressType: 'LaundaryShopAddress',
+                  },
+                  attributes: ['id'],
+              })
+          );
+    // The booking's repair rows, read once for the lines, the declared services and the
+    // flat list (each helper reads them itself if this read fails, as before).
+    const repairRowsRead = loadBookingRepairRows(bookingId).catch(() => undefined);
+    const servicesSubtotalRead = early(sumActiveBookingServicesSubtotal(bookingId));
+    const collectionImagesRead = getCollectionImagesSafe(bookingId, 'invoiceCreation'); // never throws
+
     const invoiceDetails = await booking.findAll({
         where: { id: bookingId },
         include: [
@@ -4513,23 +4539,17 @@ exports.invoiceCreation = async (req, res) => {
     // the same on every device. Null before pickup.
     const invoicePaymentWindowEnds = paymentWindowEndsAt(
         invoiceDetails[0]?.pickupCompletedAt,
-        await runtimeSettingsService.getInteger("invoicePaymentWindowMinutes")
+        await paymentWindowMinutesRead
     );
     const remainingTime = remainingMinutes(invoicePaymentWindowEnds);
 
     // Flatten invoiceDetails and deduplicate servicePreferences
     const bookingData = invoiceDetails[0]?.toJSON();
     if (bookingData) {
-        bookingData.collectionImages = await getCollectionImagesSafe(bookingData.id, 'invoiceCreation');
+        bookingData.collectionImages = await collectionImagesRead;
     }
     if (!req.isPlatformAdminRequest) {
-        const shopAddress = await addressDb.findOne({
-            where: {
-                userId: shopAgentIdFromReq(req),
-                addressType: 'LaundaryShopAddress',
-            },
-            attributes: ['id'],
-        });
+        const shopAddress = await shopAddressRead;
         if (
             !shopAddress ||
             Number(bookingData.laundryShopId) !== Number(shopAddress.id)
@@ -4577,20 +4597,21 @@ exports.invoiceCreation = async (req, res) => {
         return item;
     });
 
-    // The booking's repair rows, read once for the lines, the declared services and the
-    // flat list (each helper reads them itself if this read fails, as before).
-    const repairRows = await loadBookingRepairRows(bookingId).catch(() => undefined);
-    bookingData.customerSelectedServices = await hydrateRepairItemsForBooking(
-        dbModels,
-        bookingId,
-        bookingData.customerSelectedServices,
-        { rows: repairRows }
-    );
-
+    const repairRows = await repairRowsRead;
     // Frozen customer booking intent — independent of agent invoice lines.
-    bookingData.customerDeclaredServices =
-        await getCustomerDeclaredServices(bookingId, { repairRows });
-    bookingData.repairItems = await getBookingRepairItems(bookingId, { repairRows });
+    const [hydratedLines, customerDeclaredServices, bookingRepairItems] = await Promise.all([
+        hydrateRepairItemsForBooking(
+            dbModels,
+            bookingId,
+            bookingData.customerSelectedServices,
+            { rows: repairRows }
+        ),
+        getCustomerDeclaredServices(bookingId, { repairRows }),
+        getBookingRepairItems(bookingId, { repairRows }),
+    ]);
+    bookingData.customerSelectedServices = hydratedLines;
+    bookingData.customerDeclaredServices = customerDeclaredServices;
+    bookingData.repairItems = bookingRepairItems;
 
     // null = nothing on hold; false = the customer still has items to answer;
     // true = every on-hold item is answered (customerResponse alone can't tell,
@@ -4603,7 +4624,7 @@ exports.invoiceCreation = async (req, res) => {
         );
     }
 
-    const servicesSubtotal = await sumActiveBookingServicesSubtotal(bookingId);
+    const servicesSubtotal = await servicesSubtotalRead;
     bookingData.servicesSubtotal = servicesSubtotal;
 
     // Physical items (wash qty + unique repair garments). Do not Σ priced

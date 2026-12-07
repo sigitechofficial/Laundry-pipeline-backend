@@ -585,9 +585,11 @@ class AgentInvoiceManagementService {
      * the promotions part lives in order_adjustments, so it is never counted twice.
      */
     async resolveInvoiceDiscount({ bookingId, zoneId, paymentType, servicesSubtotal, storedDiscount, summaryInput }) {
-        const previousPromotion = await bookingPromotionService.storedPromotionDiscount(bookingId);
         // Customer credit is part of the stored discount too (docs/CASHBACK_CREDIT_PLAN.md).
-        const creditSpent = await customerCreditService.spentOnBooking(bookingId);
+        const [previousPromotion, creditSpent] = await Promise.all([
+            bookingPromotionService.storedPromotionDiscount(bookingId),
+            customerCreditService.spentOnBooking(bookingId),
+        ]);
         const previousCredit = creditSpent.amount;
         const nonPromotion = Math.max(0, parseFloat(((parseFloat(storedDiscount) || 0) - previousPromotion - previousCredit).toFixed(2)));
         // The bill's currency (the booking zone's) was resolved by the caller: the pricing
@@ -645,10 +647,12 @@ class AgentInvoiceManagementService {
 
         const tipAmount = bookingTipAmountFromTips(bookingRow.tips);
 
-        const existingBilling = await billingDetails.findOne({ where: { bookingId } });
         const bookingZoneId = bookingRow?.zoneId ?? bookingRow?.zone?.id ?? null;
         // The bill is in the booking zone's currency.
-        const { currencyCode, currencySymbol } = await zoneCurrency(bookingZoneId);
+        const [existingBilling, { currencyCode, currencySymbol }] = await Promise.all([
+            billingDetails.findOne({ where: { bookingId } }),
+            zoneCurrency(bookingZoneId),
+        ]);
         const resolved = await this.resolveInvoiceDiscount({
             bookingId,
             zoneId: bookingZoneId,
