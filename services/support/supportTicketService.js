@@ -152,6 +152,13 @@ async function shopNameFor(laundryShopId) {
   return biz?.shopName || null;
 }
 
+/** Shop name from the owner's user id (shop tickets that are not about an order). */
+async function shopNameForOwner(shopUserId) {
+  if (!shopUserId) return null;
+  const biz = await models.bussinessInformation.findOne({ where: { agentId: shopUserId }, attributes: ['shopName'] });
+  return biz?.shopName || null;
+}
+
 async function shopOwnerFor(laundryShopId) {
   if (!laundryShopId) return null;
   const shop = await models.addressDb.findByPk(laundryShopId, { attributes: ['id', 'userId'] });
@@ -543,7 +550,7 @@ async function createShopTicket({ shopUserId, actorUser, categoryCode, bookingId
     b = id ? await booking.findByPk(id, { attributes: BOOKING_ATTRS }) : null;
     if (!b || Number(await shopOwnerFor(b.laundryShopId)) !== Number(shopUserId)) throw new NotFoundError('Order not found');
   }
-  const shopName = b ? await shopNameFor(b.laundryShopId) : null;
+  const shopName = b ? await shopNameFor(b.laundryShopId) : await shopNameForOwner(shopUserId);
   const senderName = shopName || fullName(actorUser) || 'Shop';
   const now = new Date();
   const actor = { type: 'shop', id: actorUser?.id || shopUserId, name: senderName };
@@ -808,7 +815,7 @@ async function shopReply(shopUserId, actorUser, ticketId, { body, uploaded = [] 
   const text = clean(body, MESSAGE_MAX);
   if (!text && !(uploaded || []).length) throw new ValidationError('Write a message or add a photo.');
   checkPhotoCount(uploaded, cfg);
-  const shopName = (await shopNameFor(t.laundryShopId)) || fullName(actorUser) || 'Shop';
+  const shopName = (t.laundryShopId ? await shopNameFor(t.laundryShopId) : await shopNameForOwner(shopUserId)) || fullName(actorUser) || 'Shop';
   const actor = { type: 'shop', id: actorUser?.id || shopUserId, name: shopName };
   await models.sequelize.transaction(async (transaction) => {
     const m = await supportTicketMessage.create(
@@ -930,7 +937,10 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
   });
   const shopNames = new Map();
   for (const t of rows) {
-    if (t.laundryShopId && !shopNames.has(t.laundryShopId)) shopNames.set(t.laundryShopId, await shopNameFor(t.laundryShopId));
+    const key = t.laundryShopId ? `a${t.laundryShopId}` : t.shopUserId ? `u${t.shopUserId}` : null;
+    if (key && !shopNames.has(key)) {
+      shopNames.set(key, t.laundryShopId ? await shopNameFor(t.laundryShopId) : await shopNameForOwner(t.shopUserId));
+    }
   }
   return {
     tickets: rows.map((t) => ({
@@ -948,7 +958,7 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
       orderTrackId: t.orderTrackId,
       bookingId: t.bookingId,
       customer: t.customer ? { id: t.customer.id, name: fullName(t.customer) } : null,
-      shopName: shopNames.get(t.laundryShopId) || null,
+      shopName: shopNames.get(t.laundryShopId ? `a${t.laundryShopId}` : `u${t.shopUserId}`) || null,
       assignee: t.assignee ? { id: t.assignee.id, name: fullName(t.assignee) } : null,
       adminUnread: t.adminUnread,
       waitingOnShopSince: t.status === STATUS.WAITING_SHOP ? t.shopAskedAt : null,
@@ -1115,7 +1125,11 @@ async function shopPanel(t) {
 async function adminGet(authz, admin, ticketId) {
   const t = await adminTicketRow(authz, ticketId);
   if (t.adminUnread) await t.update({ adminUnread: 0 });
-  await logEvent(t.id, 'viewed', { type: 'admin', id: admin.id, name: admin.name });
+  // One "viewed" row per admin per 5 minutes (page refreshes don't flood the audit log).
+  const seenRecently = await supportTicketEvent.count({
+    where: { ticketId: t.id, action: 'viewed', actorId: admin.id, createdAt: { [Op.gte]: new Date(Date.now() - 5 * 60000) } },
+  });
+  if (!seenRecently) await logEvent(t.id, 'viewed', { type: 'admin', id: admin.id, name: admin.name });
   const [thread, events, assignee, category] = await Promise.all([
     threadFor(t.id, [CHANNEL.CUSTOMER, CHANNEL.SHOP, CHANNEL.INTERNAL]),
     supportTicketEvent.findAll({ where: { ticketId: t.id, action: { [Op.ne]: 'viewed' } }, order: [['id', 'ASC']] }),

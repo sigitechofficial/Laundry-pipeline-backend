@@ -340,7 +340,8 @@ const DEFINITIONS = {
     defaultValue: 0,
     min: 0,
     max: 100,
-  },  supportTicketsEnabled: {
+  },
+  supportTicketsEnabled: {
     type: "boolean",
     label: "Support: customers and shops can open tickets",
     description:
@@ -601,6 +602,8 @@ async function getAll() {
       source: row ? "database" : "env",
       updatedAt: row?.updatedAt || null,
       updatedBy: row?.updatedBy || null,
+      ...(def.min != null ? { min: def.min } : {}),
+      ...(def.max != null ? { max: def.max } : {}),
     };
   }
   return { settings };

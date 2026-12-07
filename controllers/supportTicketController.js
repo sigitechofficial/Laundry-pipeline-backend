@@ -218,7 +218,17 @@ async function adminManualReview(req, res) {
 }
 
 async function adminCreate(req, res) {
-  const t = await service.createAdminTicket({ admin: await adminActor(req), ...req.body });
+  const b = req.body || {};
+  const t = await service.createAdminTicket({
+    admin: await adminActor(req),
+    source: b.source,
+    customerId: b.customerId,
+    bookingId: b.bookingId,
+    categoryCode: b.categoryCode,
+    description: b.description,
+    priority: b.priority,
+    notifyCustomer: b.notifyCustomer !== false && b.notifyCustomer !== 'false',
+  });
   const data = await service.adminGet(req.adminAuthz || {}, await adminActor(req), t.id);
   return ResponseHelper.success(res, 'Ticket created', data, 201);
 }
@@ -245,12 +255,12 @@ async function adminCustomerSearch(req, res) {
         literal(`CONCAT(firstName, ' ', lastName) LIKE ${models.sequelize.escape(like)}`),
       ],
     },
-    attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum'],
+    attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum', 'countryCode'],
     limit: 20,
     order: [['id', 'DESC']],
   });
   return ResponseHelper.success(res, 'Customers', {
-    customers: rows.map((u) => ({ id: u.id, name: service.fullName(u), email: u.email, phone: u.phoneNum })),
+    customers: rows.map((u) => ({ id: u.id, name: service.fullName(u), email: u.email, phone: u.phoneNum ? `${u.countryCode || ''}${u.phoneNum}` : null })),
   });
 }
 
