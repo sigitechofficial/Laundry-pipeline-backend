@@ -616,6 +616,17 @@ router.post(
     validateAccessToken,
     asyncMiddleware(adminRefundController.issueRefund)
 )
+// Orders cancelled after missed pickups that kept the customer's money (before the automatic
+// refund existed): list, then refund one at a time. Order management permission (like refunds),
+// zone scope from router.use above.
+router.get(
+    '/missedPickupRefunds',
+    asyncMiddleware(require('../controllers/Admin/missedPickupRefundController').list)
+)
+router.post(
+    '/missedPickupRefunds/:bookingId/settle',
+    asyncMiddleware(require('../controllers/Admin/missedPickupRefundController').settle)
+)
 //Invoice creation detail (reuse agent logic) for admin panel
 router.get(
     '/invoiceCreation/:bookingId',

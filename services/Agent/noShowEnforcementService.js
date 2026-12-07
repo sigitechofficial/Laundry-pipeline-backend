@@ -359,8 +359,23 @@ class NoShowEnforcementService {
      * Promotions and credit held by the booking are released (as a customer cancellation).
      * Idempotent: the fee rows are keyed by the attempt, a refund is never made twice (wallet
      * ledger + Stripe idempotency key), a released hold stays released.
+     *
+     * The fee is never taken twice: when it was already kept from the payment (ledger row
+     * -attemptId) that amount is kept again on a rerun; when it was already charged or recorded
+     * as owed on its own (ledger row +attemptId: orders cancelled before this refund existed)
+     * or the caller found it charged separately (feeTakenSeparately), nothing is kept and the
+     * whole payment is refunded.
+     * @param {boolean} [opts.chargeMissingFee=true] false: never charge the card / record an
+     *   owed fee now (the admin catch-up for old orders only gives money back).
+     * @param {boolean} [opts.feeTakenSeparately=false] the fee was charged on its own already.
      */
-    async settlePickupAttemptsExhausted({ bookingId, attemptId = null, actorUserId = null }) {
+    async settlePickupAttemptsExhausted({
+        bookingId,
+        attemptId = null,
+        actorUserId = null,
+        chargeMissingFee = true,
+        feeTakenSeparately = false,
+    }) {
         const { billingDetails, tip, wallet, customerOutstandingFee } = require('../../models');
         const b = await booking.findByPk(bookingId, {
             attributes: [
@@ -403,6 +418,7 @@ class NoShowEnforcementService {
             prepaid: 0,
             feeRetainedFromPrepaid: 0,
             feeCharge: null,
+            feeTakenSeparately: false,
             holdReleased: false,
             refundAmount: 0,
             alreadyRefunded: false,
@@ -411,13 +427,22 @@ class NoShowEnforcementService {
         };
 
         // Fee of this attempt already taken / owed (a rerun): never charge it again.
-        const feeAlreadyRecorded = attempt
-            ? (await customerOutstandingFee
-                  .count({ where: { feeType: 'no_show', sourceRefId: [attempt.id, -attempt.id] } })
-                  .catch(() => 0)) > 0
-            : false;
+        //  -attempt.id: kept from the captured payment; +attempt.id: charged or owed on its own.
+        const feeRows = attempt
+            ? await customerOutstandingFee
+                  .findAll({
+                      where: { feeType: 'no_show', sourceRefId: [attempt.id, -attempt.id] },
+                      attributes: ['sourceRefId', 'amount'],
+                      raw: true,
+                  })
+                  .catch(() => [])
+            : [];
+        const keptRow = feeRows.find((r) => Number(r.sourceRefId) === -Number(attempt?.id));
+        const separateRow = feeRows.find((r) => Number(r.sourceRefId) === Number(attempt?.id));
+        const feeAlreadyRecorded = feeRows.length > 0;
+        out.feeTakenSeparately = Boolean(feeTakenSeparately || (separateRow && !keptRow));
         const chargeFee = async (amount) => {
-            if (!attempt || amount <= 0 || feeAlreadyRecorded) return null;
+            if (!attempt || amount <= 0 || feeAlreadyRecorded || feeTakenSeparately || !chargeMissingFee) return null;
             return this._collectAttemptFee({
                 bookingData: b,
                 feeResult: { feeAmount: amount, currency: feeCurrency, feeWaived: false, policyApplied: 'no_show_fee' },
@@ -430,10 +455,15 @@ class NoShowEnforcementService {
         if (isCard && b.paymentConfirmed) {
             const prepaid = this._roundMoney(cancelBookingService.resolvePrepaidChargedAmount(b));
             out.prepaid = prepaid;
-            // Kept from the captured payment only when it is in the same currency.
-            const retained = feeCurrency === bookingCurrency ? Math.min(prepaid, fee) : 0;
+            // Kept from the captured payment only when it is in the same currency, and only
+            // when the fee was not taken on its own already.
+            let retained;
+            if (keptRow) retained = this._roundMoney(keptRow.amount);
+            else if (out.feeTakenSeparately) retained = 0;
+            else retained = feeCurrency === bookingCurrency ? Math.min(prepaid, fee) : 0;
             out.feeRetainedFromPrepaid = this._roundMoney(retained);
-            out.feeCharge = await chargeFee(this._roundMoney(fee - retained));
+            // The kept part is recorded first, so a rerun after a crash never mistakes the
+            // charged remainder (+attempt.id) for a fee taken entirely on its own.
             if (retained > 0 && attempt) {
                 await ofs.recordChargedFee({
                     feeType: 'no_show',
@@ -447,6 +477,8 @@ class NoShowEnforcementService {
                     actorId: actorUserId || null,
                 });
             }
+
+            out.feeCharge = await chargeFee(this._roundMoney(fee - retained));
 
             const refundDue = this._roundMoney(prepaid - retained);
             const prior = await wallet.findOne({
@@ -1311,6 +1343,14 @@ class NoShowEnforcementService {
                     );
                     settlement = { errors: [settleErr?.message || String(settleErr)] };
                 }
+                // Audit + "settled" marker (a failed one shows on the admin's Missed pickup
+                // refunds list for a retry). Never throws.
+                await require('../Admin/missedPickupRefundService').recordAutoSettlement({
+                    bookingId,
+                    attemptId: openAttempt.id,
+                    actorUserId,
+                    settlement,
+                });
                 if (settlement?.feeCharge) {
                     feeWithStripe = {
                         ...feeWithStripe,

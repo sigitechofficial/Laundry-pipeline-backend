@@ -76,6 +76,7 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/action-required-orders', K.ORDER_MANAGEMENT],
     ['/payment-failures', K.ORDER_MANAGEMENT],
     ['/bookings', K.ORDER_MANAGEMENT],
+    ['/missedPickupRefunds', K.ORDER_MANAGEMENT],
     ['/onHoldOptions', K.ORDER_MANAGEMENT],
     ['/customerOnHoldOptions', K.ORDER_MANAGEMENT],
     ['/getOnHoldCustomerOptions', K.ORDER_MANAGEMENT],
