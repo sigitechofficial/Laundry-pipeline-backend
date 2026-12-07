@@ -1585,10 +1585,10 @@ exports.agentBookingFilters = async (req, res) => {
                         { model: preferenceValues, required: false, attributes: ["id", "value"] },
                     ],
                 },
-                // Same garments the customer booked — pickup proof must show
-                // these as the Alteration "preferences", not only the note.
-                buildRepairItemsInclude(dbModels, { separate: true }),
-            ].filter(Boolean),
+                // Repair garments are not included here: decorateBoardBookings reads them
+                // for the whole board in one query (hydrateRepairItemsForBookings) and
+                // replaces each line's repairItems with that result.
+            ],
         },
     ];  // <-- end makeIncludes
 
