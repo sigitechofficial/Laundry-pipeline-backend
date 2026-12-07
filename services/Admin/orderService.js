@@ -1621,7 +1621,7 @@ class OrderService {
      * @param {number} orderData.tipAmount - Tip amount
      * @returns {Object} Updated order data
      */
-    async editOrder(orderId, orderData) {
+    async editOrder(orderId, orderData, options = {}) {
         const {
             collectionDate,
             collectionTimeFrom,
@@ -1647,6 +1647,8 @@ class OrderService {
             driverId,
             deliveryDriverId,
             laundryShopId,
+            cashCollected,
+            cancelReason,
         } = orderData;
 
         // Check if order exists
@@ -1698,6 +1700,13 @@ class OrderService {
             throw new NotFoundError('Order not found');
         }
 
+        // A status change is checked before anything is saved and applied last, with the
+        // same money steps as the normal flows (services/Admin/adminOrderStatusChange.js).
+        const statusChange = require('./adminOrderStatusChange');
+        const statusPlan = await statusChange.prepareAdminStatusChange(existingOrder, bookingStatusId, {
+            cashCollected: cashCollected === true,
+        });
+
         // Prepare update data object (only include fields that are provided)
         const orderUpdateData = {};
         if (collectionDate !== undefined) orderUpdateData.collectionDate = collectionDate;
@@ -1715,7 +1724,7 @@ class OrderService {
                 frequency === "Every week" ? "Weekly" : frequency;
         }
         if (totalItems !== undefined) orderUpdateData.totalItems = totalItems;
-        if (bookingStatusId !== undefined) orderUpdateData.bookingStatusId = bookingStatusId;
+        // bookingStatusId: applied below by applyAdminStatusChange (history + money steps).
         if (driverId !== undefined) orderUpdateData.driverId = driverId;
         if (deliveryDriverId !== undefined) orderUpdateData.deliveryDriverId = deliveryDriverId;
         if (laundryShopId !== undefined) orderUpdateData.laundryShopId = laundryShopId;
@@ -2016,6 +2025,12 @@ class OrderService {
             await booking.update(orderUpdateData, { where: { id: orderId } });
         }
 
+        const statusChangeResult = await statusChange.applyAdminStatusChange(orderId, statusPlan, {
+            adminUserId: options.adminUserId || null,
+            cashCollected: cashCollected === true,
+            reasonText: cancelReason || null,
+        });
+
         // Keep recurringPlans in sync only when the frequency really changed
         // (the edit form always sends it; re-sending the same value must not
         // turn a plan the customer paused or switched off back on).
@@ -2107,6 +2122,9 @@ class OrderService {
             ]
         });
 
+        if (updatedOrder && statusChangeResult) {
+            updatedOrder.setDataValue('statusChange', statusChangeResult);
+        }
         return updatedOrder;
     }
 

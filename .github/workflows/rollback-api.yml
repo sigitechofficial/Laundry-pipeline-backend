@@ -124,10 +124,14 @@ jobs:
             fi
             test -f "$DEPLOY_SOURCE/laundary.js"
 
+            # Same excludes as the rollback in scripts/remote-deploy-api.sh: Public/ holds
+            # user-uploaded photos that are not in any release, so --delete must not touch it.
             rsync -az --delete \
               --exclude=".env" --exclude=".env.*" --exclude=".htaccess" \
-              --exclude="uploads" --exclude="node_modules" \
+              --exclude=".well-known" --exclude="uploads" --exclude="Public" \
+              --exclude="node_modules" \
               --exclude="config/config.json" --exclude="firebase.json" \
+              --exclude="*.pem" --exclude="*.key" \
               "$DEPLOY_SOURCE/" "$LIVE_PATH/"
 
             # Firebase credentials live outside the tree ($DEPLOY_ROOT/secrets/firebase) and

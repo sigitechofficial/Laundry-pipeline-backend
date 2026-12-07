@@ -79,7 +79,7 @@ tar -czf /tmp/prod-before-restore-$(date -u +%Y%m%d%H%M%SZ).tar.gz \
   --exclude=node_modules --exclude=uploads -C "$PROD" .
 
 rsync -a --delete \
-  --exclude=node_modules --exclude=uploads --exclude=.env \
+  --exclude=node_modules --exclude=uploads --exclude=Public --exclude=.env \
   <(mkdir -p /tmp/restore-prod && tar -xzf "$BK/code/prod-backend.tar.gz" -C /tmp/restore-prod && echo /tmp/restore-prod)/ \
   "$PROD/"
 
@@ -87,7 +87,7 @@ rsync -a --delete \
 rm -rf /tmp/restore-prod && mkdir -p /tmp/restore-prod
 tar -xzf "$BK/code/prod-backend.tar.gz" -C /tmp/restore-prod
 rsync -a --delete \
-  --exclude=node_modules --exclude=uploads --exclude=.env --exclude=config/config.json \
+  --exclude=node_modules --exclude=uploads --exclude=Public --exclude=.env --exclude=config/config.json \
   /tmp/restore-prod/ "$PROD/"
 
 source ~/.nvm/nvm.sh

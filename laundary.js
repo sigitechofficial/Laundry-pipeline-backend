@@ -93,6 +93,7 @@ const corsOptions = {
     'x-ops-token',
     'X-DB-Sync-Token',
     'x-db-sync-token',
+    'Idempotency-Key',
     'X-FCM-Debug-Secret',
     'X-Health-Probe-Token',
     'X-Deploy-Token',
