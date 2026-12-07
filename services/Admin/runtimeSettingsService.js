@@ -340,6 +340,133 @@ const DEFINITIONS = {
     defaultValue: 0,
     min: 0,
     max: 100,
+  },  supportTicketsEnabled: {
+    type: "boolean",
+    label: "Support: customers and shops can open tickets",
+    description:
+      "When off, the customer app, website and shop app cannot open new support tickets (existing tickets can still be answered). Admins can always create tickets.",
+    group: "support",
+    envKey: "SUPPORT_TICKETS_ENABLED",
+    defaultValue: true,
+  },
+  supportWebsiteGuestEnabled: {
+    type: "boolean",
+    label: "Support: website without signing in",
+    description:
+      "Customers who are not signed in can report a problem on the website with their order number and postcode or email, then a one-time code sent to the order's email.",
+    group: "support",
+    envKey: "SUPPORT_WEBSITE_GUEST_ENABLED",
+    defaultValue: true,
+  },
+  supportWindowMissingHours: {
+    type: "integer",
+    label: "Support: report window, missing item (hours after delivery)",
+    description:
+      "Missing items reported later than this still create a ticket, but it is marked Manual review for a supervisor. Statutory rights are never refused.",
+    group: "support",
+    envKey: "SUPPORT_WINDOW_MISSING_HOURS",
+    defaultValue: 72,
+    min: 1,
+    max: 1440,
+  },
+  supportWindowDamageHours: {
+    type: "integer",
+    label: "Support: report window, damage, stain or quality (hours after delivery)",
+    description:
+      "Damage, stain and quality problems reported later than this are marked Manual review. 168 hours = 7 days.",
+    group: "support",
+    envKey: "SUPPORT_WINDOW_DAMAGE_HOURS",
+    defaultValue: 168,
+    min: 1,
+    max: 2160,
+  },
+  supportWindowBillingDays: {
+    type: "integer",
+    label: "Support: report window, billing (days after the order)",
+    description:
+      "Payment and bill problems reported later than this are marked Manual review.",
+    group: "support",
+    envKey: "SUPPORT_WINDOW_BILLING_DAYS",
+    defaultValue: 60,
+    min: 1,
+    max: 365,
+  },
+  supportReopenDays: {
+    type: "integer",
+    label: "Support: reopen window (days)",
+    description:
+      "A customer reply within this many days after a ticket is resolved reopens it. After that the customer is asked to open a new ticket.",
+    group: "support",
+    envKey: "SUPPORT_REOPEN_DAYS",
+    defaultValue: 7,
+    min: 1,
+    max: 60,
+  },
+  supportShopReplyHours: {
+    type: "integer",
+    label: "Support: shop reply time (hours)",
+    description:
+      "How long a shop has to answer when an admin asks about a ticket. Shown to the shop in the app.",
+    group: "support",
+    envKey: "SUPPORT_SHOP_REPLY_HOURS",
+    defaultValue: 24,
+    min: 1,
+    max: 168,
+  },
+  supportMaxPhotos: {
+    type: "integer",
+    label: "Support: photos per message",
+    description:
+      "Most photos a customer or shop can add to one ticket message (10 MB each).",
+    group: "support",
+    envKey: "SUPPORT_MAX_PHOTOS",
+    defaultValue: 5,
+    min: 1,
+    max: 10,
+  },
+  supportPromiseUrgentHours: {
+    type: "integer",
+    label: "Support: reply promise, urgent (support hours)",
+    description:
+      "Shown to the customer when an urgent ticket is opened, e.g. 'We'll reply within 2 working hours'. Multiples of 24 show as working days.",
+    group: "support",
+    envKey: "SUPPORT_PROMISE_URGENT_HOURS",
+    defaultValue: 2,
+    min: 1,
+    max: 240,
+  },
+  supportPromiseHighHours: {
+    type: "integer",
+    label: "Support: reply promise, high (support hours)",
+    description:
+      "Reply time promised to the customer for high-priority tickets.",
+    group: "support",
+    envKey: "SUPPORT_PROMISE_HIGH_HOURS",
+    defaultValue: 8,
+    min: 1,
+    max: 240,
+  },
+  supportPromiseNormalHours: {
+    type: "integer",
+    label: "Support: reply promise, normal (support hours)",
+    description:
+      "Reply time promised for normal tickets. 24 = 1 working day.",
+    group: "support",
+    envKey: "SUPPORT_PROMISE_NORMAL_HOURS",
+    defaultValue: 24,
+    min: 1,
+    max: 240,
+  },
+  supportPromiseLowHours: {
+    type: "integer",
+    label: "Support: reply promise, low (support hours)",
+    description:
+      "Reply time promised for low-priority tickets such as bugs and feedback. 72 = 3 working days.",
+    group: "support",
+    envKey: "SUPPORT_PROMISE_LOW_HOURS",
+    defaultValue: 72,
+    min: 1,
+    max: 480,
   },
 };
 

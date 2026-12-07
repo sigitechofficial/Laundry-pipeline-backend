@@ -46,3 +46,6 @@ Public/serviceImages/*
 
 # Deploy-time Firebase credential staging (CI only, never committed)
 /firebase-credential-upload/
+
+# Support ticket photos (private; served only by signed links)
+private_uploads/

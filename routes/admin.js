@@ -1184,6 +1184,22 @@ router.post('/outstandingFees/backfill', asyncMiddleware(outstandingFeeControlle
 router.get('/outstandingFees/customer/:customerId', asyncMiddleware(outstandingFeeController.customer));
 router.get('/outstandingFees/:id/events', asyncMiddleware(outstandingFeeController.events));
 router.post('/outstandingFees/:id/waive', asyncMiddleware(outstandingFeeController.waive));
+
+//!---------------------------------Support tickets---------------------------------//
+const supportTicketController = require('../controllers/supportTicketController');
+const supportPhotos = require('../services/support/supportFiles').multerUpload(multer, 10);
+router.get('/supportTickets', asyncMiddleware(supportTicketController.adminList));
+router.get('/supportTickets/meta', asyncMiddleware(supportTicketController.adminMeta));
+router.get('/supportTickets/customers', asyncMiddleware(supportTicketController.adminCustomerSearch));
+router.get('/supportTickets/customers/:customerId/orders', asyncMiddleware(supportTicketController.adminCustomerOrders));
+router.post('/supportTickets', asyncMiddleware(supportTicketController.adminCreate));
+router.get('/supportTickets/:ticketId', asyncMiddleware(supportTicketController.adminGet));
+router.post('/supportTickets/:ticketId/messages', supportPhotos.array('photos', 10), asyncMiddleware(supportTicketController.adminMessage));
+router.patch('/supportTickets/:ticketId/status', asyncMiddleware(supportTicketController.adminStatus));
+router.patch('/supportTickets/:ticketId/assign', asyncMiddleware(supportTicketController.adminAssign));
+router.patch('/supportTickets/:ticketId/priority', asyncMiddleware(supportTicketController.adminPriority));
+router.patch('/supportTickets/:ticketId/category', asyncMiddleware(supportTicketController.adminCategory));
+router.patch('/supportTickets/:ticketId/manualReview', asyncMiddleware(supportTicketController.adminManualReview));
 router.get('/storageFeePolicies', asyncMiddleware(outstandingFeeController.storagePolicies));
 router.put('/storageFeePolicies', asyncMiddleware(outstandingFeeController.saveStoragePolicy));
 router.delete('/storageFeePolicies/:id', asyncMiddleware(outstandingFeeController.deleteStoragePolicy));

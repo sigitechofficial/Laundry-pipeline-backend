@@ -110,6 +110,13 @@ const ADMIN_ALERT_TYPES = {
         defaultEnabled: true,
         priority: 'normal',
     },
+    support_ticket: {
+        label: 'Support Ticket',
+        description: 'A customer or shop opened a support ticket or replied to one.',
+        category: 'support',
+        defaultEnabled: true,
+        priority: 'normal',
+    },
 };
 
 const ADMIN_ALERT_TYPE_KEYS = Object.keys(ADMIN_ALERT_TYPES);
@@ -130,6 +137,7 @@ const LEGACY_TYPE_MAP = {
     order_cancelled: 'order_cancelled',
     refund_requested: 'refund_requested',
     agent_approval_pending: 'agent_approval_pending',
+    support_ticket: 'support_ticket',
 };
 
 const PICKUP_STATUS_IDS = new Set([3, 4, 5, 6, 7]);
@@ -233,6 +241,10 @@ const DEMO_ALERT_SAMPLES = {
     agent_approval_pending: {
         title: '[DEMO] Agent Approval Pending',
         body: 'A new agent registration is waiting for admin approval.',
+    },
+    support_ticket: {
+        title: '[DEMO] Support Ticket',
+        body: 'Ticket JDC-T-10001 · Item missing · Order #DEMO-1001.',
     },
 };
 

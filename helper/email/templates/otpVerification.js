@@ -59,8 +59,9 @@ function generateOtpTemplate(data) {
   console.log(`📸 Total inline images prepared: ${inlineImages.length}/6`);
 
   const isRegistration = type === 'RegisterOTP';
-  const title = isRegistration ? 'OTP for Registration' : 'OTP for Password Reset';
-  const purpose = isRegistration ? 'verify your registration' : 'reset your password';
+  const isSupport = type === 'SupportOTP';
+  const title = isSupport ? 'Your support code' : isRegistration ? 'OTP for Registration' : 'OTP for Password Reset';
+  const purpose = isSupport ? 'report a problem with your order' : isRegistration ? 'verify your registration' : 'reset your password';
 
   const html = `
 <!DOCTYPE html>

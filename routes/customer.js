@@ -344,4 +344,14 @@ router.get(
     asyncMiddleware(customerOtherController.getAddressesByPostcode)
 );
 
+//!---------------------------------Support tickets---------------------------------//
+const supportTicketController = require('../controllers/supportTicketController')
+const supportPhotos = require('../services/support/supportFiles').multerUpload(multer, 10)
+router.get('/support/setup', validateAccessToken, asyncMiddleware(supportTicketController.customerSetup))
+router.get('/support/orders', validateAccessToken, asyncMiddleware(supportTicketController.customerOrders))
+router.get('/support/tickets', validateAccessToken, asyncMiddleware(supportTicketController.customerList))
+router.post('/support/tickets', validateAccessToken, supportPhotos.array('photos', 10), asyncMiddleware(supportTicketController.customerCreate))
+router.get('/support/tickets/:ticketId', validateAccessToken, asyncMiddleware(supportTicketController.customerGet))
+router.post('/support/tickets/:ticketId/messages', validateAccessToken, supportPhotos.array('photos', 10), asyncMiddleware(supportTicketController.customerReply))
+
 module.exports=router

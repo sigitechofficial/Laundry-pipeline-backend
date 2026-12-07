@@ -34,6 +34,7 @@ const ADMIN_FEATURE_KEYS = Object.freeze({
     DELETE_ACCOUNT_REASONS: 'deleteAccountReasons',
     REVIEW_REASON_CODES: 'reviewReasonCodes',
     SHOP_REVIEWS: 'shopReviews',
+    SUPPORT_TICKETS: 'supportTickets',
 });
 
 /** Authenticated session / self-service paths — no feature row required. */
@@ -300,6 +301,7 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/deleteReviewReasonCode', K.REVIEW_REASON_CODES],
 
     ['/shopReviews', K.SHOP_REVIEWS],
+    ['/supportTickets', K.SUPPORT_TICKETS],
 ].sort((a, b) => b[0].length - a[0].length);
 
 function normalizeAdminPath(rawPath) {
