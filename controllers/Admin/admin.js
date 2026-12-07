@@ -475,7 +475,7 @@ async function completeOrders(req, res) {
 async function editOrder(req, res) {
     const { orderId } = req.params;
     const orderData = req.body;
-    const result = await orderService.editOrder(orderId, orderData);
+    const result = await orderService.editOrder(orderId, orderData, { adminUserId: req.user?.id || null });
     return ResponseHelper.success(res, "Order updated successfully", result);
 }
 
