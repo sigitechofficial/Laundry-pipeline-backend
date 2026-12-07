@@ -45,13 +45,13 @@ async function main() {
   check('setup: shop owes £60 cash', s.cashDueToPlatform === 60, `due=${s.cashDueToPlatform}`);
 
   // ── Refunds: one ledger row per refund (was a duplicate-key 500 on the 2nd refund) ──
-  const c1 = await walletService.clawbackCommissionForRefund({ bookingId: B, agentUserId: OWNER, amount: 10, refundId: 'T1', orderLabel: 'T' });
-  const c2 = await settle(walletService.clawbackCommissionForRefund({ bookingId: B, agentUserId: OWNER, amount: 10, refundId: 'T2', orderLabel: 'T' }));
+  const c1 = await walletService.clawbackCommissionForRefund({ bookingId: B, agentUserId: OWNER, amount: 10, refundId: 'T1', orderLabel: 'T', currency: 'GBP' });
+  const c2 = await settle(walletService.clawbackCommissionForRefund({ bookingId: B, agentUserId: OWNER, amount: 10, refundId: 'T2', orderLabel: 'T', currency: 'GBP' }));
   check('second partial refund on the same order records its own clawback', c1.recorded && c2.ok && c2.v.recorded, c2.ok ? '' : c2.e.message);
-  const c1again = await walletService.clawbackCommissionForRefund({ bookingId: B, agentUserId: OWNER, amount: 10, refundId: 'T1', orderLabel: 'T' });
+  const c1again = await walletService.clawbackCommissionForRefund({ bookingId: B, agentUserId: OWNER, amount: 10, refundId: 'T1', orderLabel: 'T', currency: 'GBP' });
   check('the same refund twice is still recorded once', c1again.reason === 'already_recorded');
-  const r2 = await settle(walletService.reverseCashCollectedForRefund({ bookingId: B, agentUserId: OWNER, amount: 5, refundId: 'T2', orderLabel: 'T' }));
-  const r3 = await settle(walletService.reverseCashCollectedForRefund({ bookingId: B, agentUserId: OWNER, amount: 5, refundId: 'T3', orderLabel: 'T' }));
+  const r2 = await settle(walletService.reverseCashCollectedForRefund({ bookingId: B, agentUserId: OWNER, amount: 5, refundId: 'T2', orderLabel: 'T', currency: 'GBP' }));
+  const r3 = await settle(walletService.reverseCashCollectedForRefund({ bookingId: B, agentUserId: OWNER, amount: 5, refundId: 'T3', orderLabel: 'T', currency: 'GBP' }));
   check('two cash refunds on one order both recorded', r2.ok && r3.ok && r2.v.recorded && r3.v.recorded);
   const dupCommission = await settle(wallet.create({ userId: OWNER, bookingId: B, referenceType: 'booking_commission', amount: 40, type: 'credit', status: 'completed', currency: 'GBP', description: 'dup' }));
   check('commission is still one per order (unique key kept)', !dupCommission.ok);

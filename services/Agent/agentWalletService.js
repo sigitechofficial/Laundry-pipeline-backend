@@ -12,7 +12,7 @@ const {
     bookingTipAmountFromTips,
     extraTipAmountFromTips,
 } = require("../../utils/bookingTips");
-const { Op } = require("sequelize");
+const { Op, fn, col } = require("sequelize");
 const { NotFoundError } = require("../../middlewares/universalErrorHandler");
 const invoiceManagementService = require("./invoiceManagementService");
 const { normalizePaymentType } = require("../../utils/invoicePaymentSummary");
@@ -321,6 +321,66 @@ async function latestWalletCreatedAt(userId, referenceType) {
         attributes: ["createdAt"],
     });
     return row?.createdAt || null;
+}
+
+/**
+ * All of one user's wallet totals in a single grouped query.
+ * Returns sumOf(type, { referenceType?, status = "completed" }) with the same
+ * meaning as sumWalletAmount, plus sumOf.count(...) for row counts.
+ */
+async function loadWalletTotals(userId) {
+    const rows = await wallet.findAll({
+        where: { userId },
+        attributes: [
+            "type",
+            "status",
+            "referenceType",
+            [fn("SUM", col("amount")), "total"],
+            [fn("COUNT", col("id")), "rows"],
+        ],
+        group: ["type", "status", "referenceType"],
+        raw: true,
+    });
+    const pick = (field) => (type, options = {}) => {
+        const status = options.status || "completed";
+        let total = 0;
+        for (const row of rows) {
+            if (row.type !== type || row.status !== status) continue;
+            if (options.referenceType && row.referenceType !== options.referenceType) continue;
+            total += parseFloat(row[field] || 0);
+        }
+        return field === "rows" ? total : parseFloat(total.toFixed(2));
+    };
+    const sumOf = pick("total");
+    sumOf.count = pick("rows");
+    return sumOf;
+}
+
+/**
+ * Net position between a shop and the platform (positive = platform owes the
+ * shop, negative = shop owes the platform cash). `balance` is the settlement
+ * ledger: commission of every order (cash and card) − cash collected + cash
+ * remitted ± refunds/adjustments. Card-held extras the shop is owed are added;
+ * money already paid out to the shop (released or pending) is taken off.
+ */
+function netShopPosition({
+    balance = 0,
+    netExtraTips = 0,
+    outstandingFeeCredits = 0,
+    policyFeeCredits = 0,
+    agentPayoutCredits = 0,
+    pendingAgentPayouts = 0,
+}) {
+    return parseFloat(
+        (
+            Number(balance) +
+            Number(netExtraTips) +
+            Number(outstandingFeeCredits) +
+            Number(policyFeeCredits) -
+            Number(agentPayoutCredits) -
+            Number(pendingAgentPayouts)
+        ).toFixed(2)
+    );
 }
 
 async function sumWalletAmount(userId, type, options = {}) {
@@ -783,68 +843,46 @@ async function getWalletSummary(agentUserId) {
         throw new NotFoundError("Agent shop address not found");
     }
 
-    const totalCreditedAll = await sumWalletAmount(agentUserId, "credit");
-    const totalDebitedAll = await sumWalletAmount(agentUserId, "debit");
+    // One grouped query instead of ~20 separate SUM round trips.
+    const sumOf = await loadWalletTotals(agentUserId);
+
+    const totalCreditedAll = sumOf("credit");
+    const totalDebitedAll = sumOf("debit");
 
     // Legacy admin payout debits — deprecated, ignored everywhere.
-    const totalPayouts = await sumWalletAmount(agentUserId, "debit", {
-        referenceType: PAYOUT_REFERENCE,
-    });
+    const totalPayouts = sumOf("debit", { referenceType: PAYOUT_REFERENCE });
     // Admin payouts released into the agent's withdrawable wallet (money in).
-    const agentPayoutCredits = await sumWalletAmount(agentUserId, "credit", {
-        referenceType: AGENT_PAYOUT_REFERENCE,
-    });
-    const pendingAgentPayouts = await sumWalletAmount(agentUserId, "credit", {
+    const agentPayoutCredits = sumOf("credit", { referenceType: AGENT_PAYOUT_REFERENCE });
+    const pendingAgentPayouts = sumOf("credit", {
         referenceType: AGENT_PAYOUT_REFERENCE,
         status: "pending",
     });
     // Money the agent has actually withdrawn to their own account. This is the
     // ONLY thing that counts as agent-facing "Debited".
-    const totalWithdrawn = await sumWalletAmount(agentUserId, "debit", {
-        referenceType: WITHDRAWAL_REFERENCE,
-    });
-    const pendingWithdrawals = await sumWalletAmount(agentUserId, "debit", {
+    const totalWithdrawn = sumOf("debit", { referenceType: WITHDRAWAL_REFERENCE });
+    const pendingWithdrawals = sumOf("debit", {
         referenceType: WITHDRAWAL_REFERENCE,
         status: "pending",
     });
 
-    const totalCashCollected = await sumWalletAmount(agentUserId, "debit", {
-        referenceType: CASH_COLLECTED_REFERENCE,
-    });
-    const totalCashRemitted = await sumWalletAmount(agentUserId, "credit", {
-        referenceType: CASH_REMITTED_REFERENCE,
-    });
-    const pendingCashRemitted = await sumWalletAmount(agentUserId, "credit", {
+    const totalCashCollected = sumOf("debit", { referenceType: CASH_COLLECTED_REFERENCE });
+    const totalCashRemitted = sumOf("credit", { referenceType: CASH_REMITTED_REFERENCE });
+    const pendingCashRemitted = sumOf("credit", {
         referenceType: CASH_REMITTED_REFERENCE,
         status: "pending",
     });
-    const totalAdminSettlements = await sumWalletAmount(agentUserId, "credit", {
-        referenceType: ADMIN_SETTLEMENT_REFERENCE,
-    });
+    const totalAdminSettlements = sumOf("credit", { referenceType: ADMIN_SETTLEMENT_REFERENCE });
 
-    // Internal cash-settlement balance (drives cash-due accounting). It only
-    // considers settlement-type entries: agent payouts (money released to the
-    // agent), withdrawals, and legacy payouts must NOT affect it.
-    const extraTipCredits = await sumWalletAmount(agentUserId, "credit", {
-        referenceType: EXTRA_TIP_REFERENCE,
-    });
-    const extraTipClawbacks = await sumWalletAmount(agentUserId, "debit", {
-        referenceType: EXTRA_TIP_CLAWBACK_REFERENCE,
-    });
+    const extraTipCredits = sumOf("credit", { referenceType: EXTRA_TIP_REFERENCE });
+    const extraTipClawbacks = sumOf("debit", { referenceType: EXTRA_TIP_CLAWBACK_REFERENCE });
     const netExtraTips = parseFloat(
         Math.max(0, extraTipCredits - extraTipClawbacks).toFixed(2)
     );
     // Customers' unpaid fees from this shop's orders, collected later (admin owes the shop).
-    const outstandingFeeCredits = await sumWalletAmount(agentUserId, "credit", {
-        referenceType: OUTSTANDING_FEE_CREDIT_REFERENCE,
-    });
-    const policyFeeCredits = await sumWalletAmount(agentUserId, "credit", {
-        referenceType: POLICY_FEE_CREDIT_REFERENCE,
-    });
+    const outstandingFeeCredits = sumOf("credit", { referenceType: OUTSTANDING_FEE_CREDIT_REFERENCE });
+    const policyFeeCredits = sumOf("credit", { referenceType: POLICY_FEE_CREDIT_REFERENCE });
     // Other shops' customer fees this shop collected in cash (it owes them to admin).
-    const outstandingFeesCollected = await sumWalletAmount(agentUserId, "debit", {
-        referenceType: OUTSTANDING_FEE_COLLECTED_REFERENCE,
-    });
+    const outstandingFeesCollected = sumOf("debit", { referenceType: OUTSTANDING_FEE_COLLECTED_REFERENCE });
 
     // cash_refunded credits stay in settlementCredits (reduce cash due).
     // extra_tip (+ clawback) stay off cash-due and on payable instead.
@@ -878,48 +916,38 @@ async function getWalletSummary(agentUserId) {
     // Shop money is in the shop zone's currency (ISO code).
     const currency = await zoneCurrencyCode(shop.zoneId);
 
-    const commissionCredits = await wallet.count({
-        where: {
-            userId: agentUserId,
-            referenceType: COMMISSION_REFERENCE,
-            type: "credit",
-            status: "completed",
-        },
-    });
+    const commissionCredits = sumOf.count("credit", { referenceType: COMMISSION_REFERENCE });
 
     const earnings = await sumAgentEarningsBreakdown(shop.id);
 
-    const cashDueToPlatform = balance < 0 ? parseFloat(Math.abs(balance).toFixed(2)) : 0;
-    // "Payable" to the agent = card earnings the platform holds that have NOT yet
-    // been paid out. Each admin payout reduces this so the same earnings can't be
-    // paid twice. Cash earnings are physically held by the agent, so excluded.
-    // Extra post-complete tips are card credits the platform holds.
-    // They increase payable, but must not inflate "commission earned"
-    // (that figure offsets cash due).
+    // Extra post-complete tips are card credits the platform holds. They are
+    // owed to the shop, but must not inflate "commission earned".
     const totalEarningCard = parseFloat(
         (earnings.totalEarningCard + netExtraTips).toFixed(2)
     );
     const totalEarning = parseFloat(earnings.totalEarning.toFixed(2));
 
-    const platformOwesAgent = parseFloat(
-        Math.max(
-            totalEarningCard + outstandingFeeCredits + policyFeeCredits - agentPayoutCredits - pendingAgentPayouts,
-            0
-        ).toFixed(2)
-    );
+    // ONE net position between the shop and the platform. Every order's
+    // commission (cash AND card) is already a credit in `balance`, so card
+    // commission offsets cash due. It must not also be paid out on its own:
+    // that counted card commission twice (cash due went down by it AND the
+    // payout paid it). Admin payouts (released or pending) count against the
+    // same net. Positive → platform owes the shop; negative → shop owes cash.
+    const netPosition = netShopPosition({
+        balance,
+        netExtraTips,
+        outstandingFeeCredits,
+        policyFeeCredits,
+        agentPayoutCredits,
+        pendingAgentPayouts,
+    });
+    const cashDueToPlatform = netPosition < 0 ? parseFloat(Math.abs(netPosition).toFixed(2)) : 0;
+    const platformOwesAgent = netPosition > 0 ? parseFloat(netPosition.toFixed(2)) : 0;
 
-    const totalCashRefunded = await sumWalletAmount(agentUserId, "credit", {
-        referenceType: CASH_REFUNDED_REFERENCE,
-    });
-    const totalCommissionCredits = await sumWalletAmount(agentUserId, "credit", {
-        referenceType: COMMISSION_REFERENCE,
-    });
-    const totalCommissionClawback = await sumWalletAmount(agentUserId, "debit", {
-        referenceType: COMMISSION_CLAWBACK_REFERENCE,
-    });
-    const adminAdjustmentDebits = await sumWalletAmount(agentUserId, "debit", {
-        referenceType: ADMIN_SETTLEMENT_REFERENCE,
-    });
+    const totalCashRefunded = sumOf("credit", { referenceType: CASH_REFUNDED_REFERENCE });
+    const totalCommissionCredits = sumOf("credit", { referenceType: COMMISSION_REFERENCE });
+    const totalCommissionClawback = sumOf("debit", { referenceType: COMMISSION_CLAWBACK_REFERENCE });
+    const adminAdjustmentDebits = sumOf("debit", { referenceType: ADMIN_SETTLEMENT_REFERENCE });
     const netCommissionOffset = parseFloat(
         Math.max(0, totalCommissionCredits - totalCommissionClawback).toFixed(2)
     );
@@ -1832,6 +1860,7 @@ module.exports = {
     backfillMissingCashLedger,
     hasSettlementActivity,
     getWalletSummary,
+    netShopPosition,
     getWalletTransactions,
     listAdminSettlementLedger,
     listAgentOrderBreakdown,
