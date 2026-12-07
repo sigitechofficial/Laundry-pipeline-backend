@@ -868,6 +868,8 @@ async function attachShopOrderDistances(rows, shopLat, shopLng) {
  * Get Agent Address - Complex Version with Business Info
  */
 
+const HOME_STRIPE_STATUS_CACHE_SECONDS = 5 * 60;
+
 exports.getBookingHome = async (req, res) => {
     const agentId = shopAgentIdFromReq(req);
 
@@ -902,7 +904,12 @@ exports.getBookingHome = async (req, res) => {
 
     if (!isConnectAccountConnected && connectAccountId) {
         try {
-            const accountStatus = await stripe.checkConnectAccountStatus(connectAccountId);
+            // Home is polled: ask Stripe about an unfinished account at most every 5 minutes.
+            const accountStatus = await redisCachedJson(
+                `stripe-connect-status:${connectAccountId}`,
+                HOME_STRIPE_STATUS_CACHE_SECONDS,
+                () => stripe.checkConnectAccountStatus(connectAccountId)
+            );
             if (accountStatus.chargesEnabled && accountStatus.payoutsEnabled && accountStatus.detailsSubmitted) {
                 await bussinessInformation.update(
                     { isConnectAccountConnected: true },
