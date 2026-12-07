@@ -3,13 +3,9 @@
 const ResponseHelper = require('../utils/responseHelper');
 const recurringTipService = require('../services/Customer/recurringTipService');
 
+/** The service says, per order, what happened (updated / skipped and why). */
 function tipMessage(result) {
-    const amount = Number(result.tipAmount || 0);
-    const what = amount > 0 ? `Tip for this recurring service is now ${amount.toFixed(2)}` : 'Tip removed from this recurring service';
-    const notChanged = (result.unchangedBookings || []).filter((b) => b.reason === 'paid' || b.reason === 'invoiced');
-    return notChanged.length
-        ? `${what}. The next order is already paid or invoiced, so it starts from the order after.`
-        : `${what}.`;
+    return result.message || 'Tip updated.';
 }
 
 function num(v) {

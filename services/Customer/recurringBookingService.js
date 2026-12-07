@@ -1358,9 +1358,17 @@ async function getRecurringPlanSummaryForBooking(bookingId, { customerId = null 
   if (summary) {
     // The tip new orders of the series will carry (series tip, else the latest order's).
     try {
-      const { effectiveSeriesTip } = require('./recurringTipService');
+      const { effectiveSeriesTip, tipScopeForBooking } = require('./recurringTipService');
       summary.currentTipAmount = await effectiveSeriesTip(plan);
       summary.canChangeTip = summary.status !== 'cancelled';
+      // 'this_and_next': a change also goes on this order's bill.
+      // 'next': this order is delivered / closed, invoiced or paid (tipScopeReason);
+      // its own tip is "Add extra tip" after delivery.
+      const scope = await tipScopeForBooking(row.id);
+      summary.tipAppliesTo = scope.appliesTo;
+      summary.canChangeTipForThisOrder = scope.canChangeTipForThisOrder;
+      summary.canLowerTipForThisOrder = scope.canLowerTipForThisOrder;
+      summary.tipScopeReason = scope.reason;
     } catch (_) {
       summary.currentTipAmount = null;
       summary.canChangeTip = false;
