@@ -60,6 +60,8 @@ module.exports = (sequelize, DataTypes) => {
     targetRepairItemId: { type: DataTypes.INTEGER, allowNull: true },
     targetChosenBy: { type: DataTypes.STRING(16), allowNull: true },
     removeAddOnIds: { type: DataTypes.TEXT, allowNull: true },
+    // Which piece of that line, 1-based (migration 20261208100000-addon-pieces).
+    targetPieceNo: { type: DataTypes.INTEGER, allowNull: true },
     resolvedAt: {
       type: DataTypes.DATE,
       allowNull: true,

@@ -1610,7 +1610,7 @@ exports.agentBookingFilters = async (req, res) => {
                 { model: subCategories, required: false, attributes: ["id", "name", "price", "status", "description", "barCode", "weightKg", "unitCount"] },
                 {
                     model: customerSelectedServiceAddOn, as: "addOns", required: false,
-                    attributes: ["id", "customerSelectedServiceId", "addOnServiceId", "price", "items"],
+                    attributes: ["id", "customerSelectedServiceId", "addOnServiceId", "price", "items", "pieces"],
                     include: [{ model: addOnServices, as: "addOnService", required: false, attributes: ["id", "name", "price"] }],
                 },
                 {
@@ -4392,7 +4392,7 @@ exports.invoiceCreation = async (req, res) => {
                         model: customerSelectedServiceAddOn,
                         as: 'addOns',
                         required: false,
-                        attributes: ['id', 'addOnServiceId', 'price', 'items', 'instructions'],
+                        attributes: ['id', 'addOnServiceId', 'price', 'items', 'instructions', 'pieces'],
                         include: [
                             {
                                 model: addOnServices,
@@ -4413,7 +4413,7 @@ exports.invoiceCreation = async (req, res) => {
                                 model: customerSelectedServiceAddOn,
                                 as: 'addOns',
                                 required: false,
-                                attributes: ['id', 'addOnServiceId', 'price', 'items', 'instructions'],
+                                attributes: ['id', 'addOnServiceId', 'price', 'items', 'instructions', 'pieces'],
                                 include: [
                                     {
                                         model: addOnServices,
@@ -4999,6 +4999,8 @@ exports.onHoldConformation = async (req, res) => {
                       targetRepairItemId: record.targetRepairItemId,
                   }
                 : null,
+            // Which piece of that line (newer shop app, one piece per record).
+            targetPieceNo: record?.targetPieceNo ?? null,
         };
     });
 
@@ -5048,6 +5050,8 @@ exports.onHoldConformation = async (req, res) => {
         where: { bookingId, deleted: false },
     });
     const claimed = onHoldLineTargets.claimedByOption(earlierHolds);
+    // Pieces other holds already name: the same piece can't go on hold twice.
+    const heldPieces = onHoldLineTargets.heldPiecesByOption(earlierHolds);
     const targetsByIndex = cleanRecords.map((rec) => {
         const key = onHoldRemovalService.onHoldKey(rec.serviceId, rec.subCategoryId);
         const options = lineOptions.get(key) || [];
@@ -5065,11 +5069,22 @@ exports.onHoldConformation = async (req, res) => {
         const optionId = onHoldLineTargets.optionIdOf(choice.targetServiceRowId, lineNum);
         let cols;
         try {
-            cols = onHoldLineTargets.targetColumns(choice, options, rec.noOfItems, claimed.get(optionId) || 0, chosenBy);
+            cols = onHoldLineTargets.targetColumns(
+                { ...choice, targetPieceNo: rec.targetPieceNo },
+                options,
+                rec.noOfItems,
+                claimed.get(optionId) || 0,
+                chosenBy,
+                heldPieces
+            );
         } catch (err) {
             throw new ValidationError(err.message);
         }
         claimed.set(optionId, (claimed.get(optionId) || 0) + rec.noOfItems);
+        if (cols?.targetPieceNo) {
+            if (!heldPieces.has(optionId)) heldPieces.set(optionId, new Set());
+            heldPieces.get(optionId).add(cols.targetPieceNo);
+        }
         return cols || {};
     });
 
@@ -5077,7 +5092,7 @@ exports.onHoldConformation = async (req, res) => {
 
     const responseData = [];
     for (let i = 0; i < cleanRecords.length; i++) {
-        const { choice, ...recordColumns } = cleanRecords[i];
+        const { choice, targetPieceNo, ...recordColumns } = cleanRecords[i];
         const createConformation = await OnHoldConfirmation.create({
             ...recordColumns,
             ...targetsByIndex[i],
@@ -5182,7 +5197,7 @@ exports.rejectedServiceItems = async (req, res) => {
             }
         ],
         attributes: ['id', 'noOfItems', 'description', 'serviceId', 'subCategoryId', 'customerResponse', 'responseConformation', 'deleted', 'customerNote', 'returnReasonCode', 'respondedAt',
-            'targetServiceRowId', 'targetLineNum', 'targetSignature', 'targetRepairItemId', 'targetChosenBy', 'removeAddOnIds']
+            'targetServiceRowId', 'targetLineNum', 'targetSignature', 'targetRepairItemId', 'targetChosenBy', 'removeAddOnIds', 'targetPieceNo']
     })
 
     // Shop app builds before customerNote read the customer's note from the
@@ -5212,7 +5227,7 @@ exports.rejectedServiceItems = async (req, res) => {
 
 /*
  * Shop: change which invoice line a hold is about (before it is dealt with).
- * Body: { targetServiceRowId, targetLineNum?, targetRepairItemId?, removeAddOnIds? }
+ * Body: { targetServiceRowId, targetLineNum?, targetRepairItemId?, removeAddOnIds?, targetPieceNo? }
  */
 exports.setOnHoldLine = async (req, res) => {
     const onHoldId = Number(req.params.onHoldId);
@@ -6346,6 +6361,7 @@ exports.getCustomerServicesForOnHold = async (req, res) => {
         const byKey = await onHoldLineTargets.loadLineOptions(Number(bookingId));
         const pending = await OnHoldConfirmation.findAll({ where: { bookingId, deleted: false } });
         const claimed = onHoldLineTargets.claimedByOption(pending);
+        const heldPieces = onHoldLineTargets.heldPiecesByOption(pending);
         for (const group of groupedServices) {
             for (const sub of group.subCategories) {
                 const options = byKey.get(onHoldLineTargets.keyOf(group.service.id, sub.id)) || [];
@@ -6356,6 +6372,8 @@ exports.getCustomerServicesForOnHold = async (req, res) => {
                     ...line,
                     alreadyOnHold: claimed.get(line.optionId) || 0,
                     availableToHold: Math.max(0, line.items - (claimed.get(line.optionId) || 0)),
+                    // Pieces of this line other open holds name (can't be picked again).
+                    heldPieceNos: [...(heldPieces.get(line.optionId) || [])].sort((a, b) => a - b),
                 }));
             }
         }

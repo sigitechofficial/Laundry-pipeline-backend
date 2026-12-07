@@ -91,6 +91,8 @@ function toAdminOnHoldItem(row) {
         respondedAt: r.respondedAt || (answered ? r.updatedAt || null : null),
         resolvedAt: r.resolvedAt || null,
         handledByShop: Boolean(r.deleted),
+        // Which piece of its invoice line (null = not known).
+        targetPieceNo: r.targetPieceNo != null ? Number(r.targetPieceNo) || null : null,
     };
 }
 

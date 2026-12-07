@@ -9,6 +9,8 @@ function invoiceLineModels() {
     return require('../models');
 }
 
+const { normalizePieces } = require('./addOnPieces');
+
 /**
  * Quantity for an invoice line (minimum 1).
  * @param {number|string|null|undefined} items
@@ -197,10 +199,13 @@ async function replaceAddOnsForServiceLine(
 /**
  * Normalize the add-ons of a single line. Unlike the flat normalizer this keeps
  * each entry's instructions and does NOT merge across lines.
+ * `pieces` (which pieces of the line the add-on is on, 1-based) is kept when given
+ * and valid for the line; then items = pieces.length. Without it: null (not known).
  * @param {Array} rawAddOns
- * @returns {Array<{ addOnServiceId: number, items: number, instructions: string|null }>}
+ * @param {number} [lineItems] pieces on the line (to check piece numbers)
+ * @returns {Array<{ addOnServiceId: number, items: number, instructions: string|null, pieces: number[]|null }>}
  */
-function normalizeLineAddOns(rawAddOns) {
+function normalizeLineAddOns(rawAddOns, lineItems) {
     const result = [];
     if (!Array.isArray(rawAddOns)) return result;
 
@@ -210,6 +215,7 @@ function normalizeLineAddOns(rawAddOns) {
         let id;
         let items;
         let instructions;
+        let pieces = null;
 
         if (typeof a === 'number' || typeof a === 'string') {
             id = Number(a);
@@ -220,10 +226,14 @@ function normalizeLineAddOns(rawAddOns) {
             items = getLineQuantity(a.items ?? a.qty ?? a.quantity ?? 1);
             const note = a.instructions ?? a.note ?? '';
             instructions = note === '' ? null : note;
+            if (lineItems != null && a.pieces != null) {
+                pieces = normalizePieces(a.pieces, lineItems);
+                if (pieces) items = pieces.length;
+            }
         }
 
         if (!Number.isFinite(id) || id <= 0) continue;
-        result.push({ addOnServiceId: id, items, instructions });
+        result.push({ addOnServiceId: id, items, instructions, pieces });
     }
 
     return result;
@@ -244,7 +254,7 @@ function resolveServiceLinesFromPayload(service) {
             lineNum:
                 Number(line?.lineNum) > 0 ? Number(line.lineNum) : idx + 1,
             items: getLineQuantity(line?.items),
-            addOns: normalizeLineAddOns(line?.addOns),
+            addOns: normalizeLineAddOns(line?.addOns, getLineQuantity(line?.items)),
         }));
     }
 
@@ -253,6 +263,7 @@ function resolveServiceLinesFromPayload(service) {
         addOnServiceId: e.addOnServiceId,
         items: e.items,
         instructions: null,
+        pieces: null,
     }));
 
     return [{ lineNum: 1, items: totalItems, addOns: flat }];
@@ -342,6 +353,7 @@ async function replaceServiceLinesForSelectedService(
                 price: unitPrice,
                 items: addOn.items,
                 instructions: addOn.instructions,
+                pieces: addOn.pieces || null,
             });
             addOnSubtotal += getLineSubtotal(unitPrice, addOn.items);
         }

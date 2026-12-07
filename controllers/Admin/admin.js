@@ -2700,8 +2700,9 @@ async function getOnHoldCustomerOptions(req, res) {
   * Get All On Hold Bookings
 */
 /**
- * Admin: change which invoice line an on-hold item is about, and which partial add-ons
- * go with the returned piece. Only before the shop has dealt with the item.
+ * Admin: change which invoice line an on-hold item is about, which piece of it
+ * (targetPieceNo), and which partial add-ons go with the returned piece. Only before the
+ * shop has dealt with the item.
  */
 async function setOnHoldLine(req, res) {
     const onHoldId = Number(req.params.onHoldId);

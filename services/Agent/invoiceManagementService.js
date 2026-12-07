@@ -201,7 +201,7 @@ class AgentInvoiceManagementService {
                         model: customerSelectedServiceAddOn,
                         as: "addOns",
                         required: false,
-                        attributes: ["id", "addOnServiceId", "price", "items", "instructions"],
+                        attributes: ["id", "addOnServiceId", "price", "items", "instructions", "pieces"],
                         include: [
                             {
                                 model: addOnServices,
@@ -222,7 +222,7 @@ class AgentInvoiceManagementService {
                                 model: customerSelectedServiceAddOn,
                                 as: "addOns",
                                 required: false,
-                                attributes: ["id", "addOnServiceId", "price", "items", "instructions"],
+                                attributes: ["id", "addOnServiceId", "price", "items", "instructions", "pieces"],
                                 include: [
                                     {
                                         model: addOnServices,

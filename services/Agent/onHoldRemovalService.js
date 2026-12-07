@@ -18,6 +18,7 @@ const {
     customerSelectedRepairItem,
 } = require("../../models");
 const invoiceManagementService = require("./invoiceManagementService");
+const { addOnAfterPieceRemoval } = require("../../utils/addOnPieces");
 
 function isTrue(value) {
     return value === true || value === 1 || value === "1";
@@ -121,11 +122,13 @@ async function removePiecesFromLine(line, removeQty) {
 
 /**
  * Take pieces off the one line a hold points to.
- * Add-ons on every piece shrink with the line; an add-on on only some pieces stays
- * unless the customer / admin ticked it (removeAddOnIds), then it loses the same pieces.
+ * Known piece (pieceNo): the add-ons on that piece come off with it, the others stay, and
+ * the pieces above it move down by one (utils/addOnPieces.js).
+ * Otherwise: add-ons on every piece shrink with the line; an add-on on only some pieces
+ * stays unless the customer / admin ticked it (removeAddOnIds), then it loses the same pieces.
  * @returns {Promise<number>} pieces removed
  */
-async function removePiecesFromTarget(option, removeQty, { removeAddOnIds = [], repairItemId = null } = {}) {
+async function removePiecesFromTarget(option, removeQty, { removeAddOnIds = [], repairItemId = null, pieceNo = null } = {}) {
     const row = await customerSelectedService.findByPk(option.targetServiceRowId);
     if (!row || row.status === false) return 0;
     const rowItems = Number(row.items) || 0;
@@ -133,13 +136,20 @@ async function removePiecesFromTarget(option, removeQty, { removeAddOnIds = [], 
     if (qty <= 0) return 0;
     const ticked = new Set((removeAddOnIds || []).map(Number));
 
+    const known = qty === 1 ? pieceNo : null;
     const shrinkAddOns = async (addOnRows, newLineItems) => {
         for (const a of addOnRows) {
             const items = Number(a.items) || 0;
-            let left = ticked.has(Number(a.addOnServiceId)) ? Math.max(0, items - qty) : items;
-            left = Math.min(left, newLineItems);
-            if (left <= 0) await a.destroy();
-            else if (left !== items) await a.update({ items: left });
+            const next = addOnAfterPieceRemoval(a, {
+                qty,
+                pieceNo: known,
+                ticked: ticked.has(Number(a.addOnServiceId)),
+                newLineItems,
+            });
+            if (next.destroy) await a.destroy();
+            else if (next.items !== items || JSON.stringify(next.pieces) !== JSON.stringify(a.pieces ?? null)) {
+                await a.update({ items: next.items, pieces: next.pieces });
+            }
         }
     };
 
@@ -194,6 +204,7 @@ async function removePiecesFromTarget(option, removeQty, { removeAddOnIds = [], 
  */
 async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
     const lineTargets = require("./onHoldLineTargetService");
+    const pieceRules = require("../../utils/addOnPieces");
     const wanted = Array.isArray(keys) ? new Set(keys) : null;
     const rows = await OnHoldConfirmation.findAll({ where: { bookingId }, order: [["id", "ASC"]] });
 
@@ -218,13 +229,23 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
             const options = (await lineTargets.loadLineOptions(bookingId, { keys: [key] })).get(key) || [];
             const { status, option } = lineTargets.resolveTarget(hold, options);
             if (status === "ok" || status === "auto") {
+                // The piece, when the shop said which one and the add-ons say which pieces.
+                const pieceNo = pieceRules.effectivePieceNo(hold, option);
                 const removed = await removePiecesFromTarget(option, onHoldPieces(hold), {
                     removeAddOnIds: lineTargets.parseAddOnIds(hold.removeAddOnIds),
                     repairItemId: hold.targetRepairItemId,
+                    pieceNo,
                 });
                 removedPieces += removed;
                 done.push(hold.id);
-                if (removed > 0) await lineTargets.followOwnRemoval(bookingId, option, done);
+                if (removed > 0) {
+                    // Other holds on the line: new add-ons, and piece numbers moved down
+                    // (also when the add-ons don't say which pieces).
+                    const own = Number(hold.targetPieceNo) || null;
+                    const shifted = pieceNo ??
+                        (onHoldPieces(hold) === 1 && own && own <= (Number(option.items) || 0) ? own : null);
+                    await lineTargets.followOwnRemoval(bookingId, option, done, shifted);
+                }
             } else if (status === "unset") {
                 legacy.push(hold);
             } else if (options.length === 0) {

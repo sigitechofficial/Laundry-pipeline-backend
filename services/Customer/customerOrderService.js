@@ -2964,7 +2964,7 @@ class CustomerOrderService {
                             model: customerSelectedServiceAddOn,
                             as: 'addOns',
                             required: false,
-                            attributes: ['id', 'addOnServiceId', 'price', 'items', 'instructions'],
+                            attributes: ['id', 'addOnServiceId', 'price', 'items', 'instructions', 'pieces'],
                             include: [
                                 {
                                     model: addOnServices,
@@ -3963,6 +3963,7 @@ class CustomerOrderService {
                         'responseConformation', 'deleted', 'customerNote', 'returnReasonCode', 'createdAt', 'respondedAt', 'resolvedAt']
                     : ['id', 'onHoldImg', 'description', 'customerResponse', 'noOfItems', 'serviceId', 'subCategoryId']),
                 'targetServiceRowId', 'targetLineNum', 'targetSignature', 'targetRepairItemId', 'targetChosenBy', 'removeAddOnIds',
+                'targetPieceNo',
             ],
         });
 

@@ -97,6 +97,7 @@ exports.getServiceComparison = async (bookingId) => {
                                 'price',
                                 'items',
                                 'instructions',
+                                'pieces',
                             ],
                             include: [
                                 {

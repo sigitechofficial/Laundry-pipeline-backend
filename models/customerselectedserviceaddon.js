@@ -1,5 +1,6 @@
 'use strict';
 const { Model } = require('sequelize');
+const { parsePieces, serializePieces } = require('../utils/addOnPieces');
 
 module.exports = (sequelize, DataTypes) => {
   class customerSelectedServiceAddOn extends Model {
@@ -49,6 +50,17 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.TEXT,
       allowNull: true,
       comment: 'Optional agent note for this add-on'
+    },
+    // Which pieces of the line it is on (utils/addOnPieces.js); null = not known.
+    pieces: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      get() {
+        return parsePieces(this.getDataValue('pieces'));
+      },
+      set(value) {
+        this.setDataValue('pieces', serializePieces(value));
+      }
     }
   }, {
     sequelize,

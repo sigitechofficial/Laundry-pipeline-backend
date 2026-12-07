@@ -263,7 +263,7 @@ class AgentOrderManagementService {
                         model: customerSelectedServiceAddOn,
                         as: 'addOns',
                         required: false,
-                        attributes: ['id', 'addOnServiceId', 'price', 'items'],
+                        attributes: ['id', 'addOnServiceId', 'price', 'items', 'pieces'],
                         include: [
                             {
                                 model: addOnServices,

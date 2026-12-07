@@ -10,16 +10,10 @@
  * (quantity + add-ons). After an invoice edit the line is found again by that signature; when
  * it can't be found the hold is flagged and nothing is removed until someone chooses.
  */
-const {
-    customerSelectedService,
-    customerSelectedServiceLine,
-    customerSelectedServiceAddOn,
-    customerSelectedRepairItem,
-    customerSelectedRepairItemOption,
-    customerSelectedRepairItemImage,
-    addOnServices,
-    subCategories,
-} = require("../../models");
+// Models load when a query runs, so the pure parts (resolveTarget, targetColumns,
+// describeHold) can be unit tested without a database (tests/addOnPieces.test.js).
+const models = () => require("../../models");
+const pieceRules = require("../../utils/addOnPieces");
 
 const CHOSEN_BY = ["auto", "shop", "customer", "admin"];
 
@@ -66,7 +60,10 @@ function signatureOf(option) {
             addOnServiceId: a.addOnServiceId,
             name: a.name || null,
             items: a.items,
+            pieces: a.pieces || null,
+            price: a.price,
         })),
+        unitPrice: option.unitPrice,
         repairItemIds: (option.repairItems || []).map((r) => r.id),
     };
 }
@@ -78,6 +75,15 @@ function signatureOf(option) {
  * @returns {Promise<Map<string, Array<object>>>} "serviceId:subCategoryId" → options
  */
 async function loadLineOptions(bookingId, { keys = null } = {}) {
+    const {
+        customerSelectedService,
+        customerSelectedServiceLine,
+        customerSelectedServiceAddOn,
+        customerSelectedRepairItem,
+        customerSelectedRepairItemOption,
+        addOnServices,
+        subCategories,
+    } = models();
     const wanted = Array.isArray(keys) ? new Set(keys) : null;
     const rows = await customerSelectedService.findAll({
         where: { bookingId, status: true },
@@ -123,6 +129,8 @@ async function loadLineOptions(bookingId, { keys = null } = {}) {
         items: Number(a.items) || 0,
         price: Number(a.price) || 0,
         instructions: a.instructions || null,
+        // Which pieces of the line it is on (null = not known).
+        pieces: pieceRules.parsePieces(a.pieces),
     });
 
     for (const row of active) {
@@ -178,20 +186,32 @@ async function loadLineOptions(bookingId, { keys = null } = {}) {
     }
 
     for (const list of byKey.values()) {
-        for (const o of list) {
-            o.optionId = optionIdOf(o.targetServiceRowId, o.targetLineNum);
-            o.label = optionLabel(o);
-            o.signature = signatureOf(o);
-        }
+        for (const o of list) finishOption(o);
     }
     return byKey;
 }
 
+/** Id, piece list, label and signature of a line option (also used by the tests). */
+function finishOption(o) {
+    o.optionId = optionIdOf(o.targetServiceRowId, o.targetLineNum);
+    o.piecesKnown = pieceRules.linePiecesKnown(o.items, o.addOns);
+    o.pieces = pieceRules.piecesOfLine(o);
+    o.label = optionLabel(o);
+    o.signature = signatureOf(o);
+    return o;
+}
+
 function optionLabel(o) {
     const parts = [`${o.itemName || "Item"} ×${o.items}`];
-    const extras = o.addOns.map((a) =>
-        a.items && a.items < o.items ? `${a.name || "Add-on"} ×${a.items}` : a.name || "Add-on"
-    );
+    const extras = o.addOns.map((a) => {
+        const name = a.name || "Add-on";
+        if (!a.items || a.items >= o.items) return name;
+        // "Re-Clean (piece 1)" when the pieces are known.
+        if (a.pieces && o.items > 1) {
+            return `${name} (piece${a.pieces.length > 1 ? "s" : ""} ${a.pieces.join(", ")})`;
+        }
+        return `${name} ×${a.items}`;
+    });
     for (const r of o.repairItems) {
         extras.push(r.options.length ? `${r.garmentName}: ${r.options.join(", ")}` : r.garmentName);
     }
@@ -210,6 +230,46 @@ function claimedByOption(holds, excludeId = null) {
         claimed.set(id, (claimed.get(id) || 0) + (Number(h.noOfItems) || 1));
     }
     return claimed;
+}
+
+/** Piece numbers other open holds already name, per line ("row:line" → Set). */
+function heldPiecesByOption(holds, excludeId = null) {
+    const held = new Map();
+    for (const h of holds) {
+        if (excludeId != null && Number(h.id) === Number(excludeId)) continue;
+        if (h.deleted === true || h.deleted === 1) continue;
+        const p = toInt(h.targetPieceNo);
+        if (!h.targetServiceRowId || !p) continue;
+        const id = optionIdOf(h.targetServiceRowId, h.targetLineNum);
+        if (!held.has(id)) held.set(id, new Set());
+        held.get(id).add(p);
+    }
+    return held;
+}
+
+/**
+ * Check a piece number for a hold on `option`.
+ * @returns {number|null} the piece (null when none given)
+ */
+function checkPieceNo(pieceNo, option, pieces, heldOnLine = null) {
+    if (pieceNo == null || pieceNo === "") return null;
+    const p = toInt(pieceNo);
+    if (!p || p > (Number(option?.items) || 0)) {
+        const err = new Error(`That line has ${Number(option?.items) || 0} piece(s): choose a piece from 1 to ${Number(option?.items) || 0}`);
+        err.code = "PIECE_NOT_FOUND";
+        throw err;
+    }
+    if ((Number(pieces) || 1) !== 1) {
+        const err = new Error("A piece number goes with one piece on hold");
+        err.code = "PIECE_ONE_ONLY";
+        throw err;
+    }
+    if (heldOnLine && heldOnLine.has(p)) {
+        const err = new Error(`Piece ${p} of that line is already on hold`);
+        err.code = "PIECE_TAKEN";
+        throw err;
+    }
+    return p;
 }
 
 /**
@@ -265,7 +325,7 @@ function resolveTarget(hold, options) {
  * @param {number} pieces          pieces on hold
  * @param {number} alreadyClaimed  pieces other holds take from that line
  */
-function targetColumns(choice, options, pieces, alreadyClaimed = 0, chosenBy = "shop") {
+function targetColumns(choice, options, pieces, alreadyClaimed = 0, chosenBy = "shop", heldPieces = null) {
     const rowId = toInt(choice?.targetServiceRowId);
     if (!rowId) return null;
     const lineNum = toInt(choice?.targetLineNum);
@@ -296,6 +356,13 @@ function targetColumns(choice, options, pieces, alreadyClaimed = 0, chosenBy = "
     const addOnIds = parseAddOnIds(choice?.removeAddOnIds).filter((id) =>
         option.addOns.some((a) => a.addOnServiceId === id)
     );
+    // Which piece of the line (newer apps); checked against the line and other holds.
+    const pieceNo = checkPieceNo(
+        choice?.targetPieceNo,
+        option,
+        pieces,
+        heldPieces instanceof Map ? heldPieces.get(option.optionId) : heldPieces
+    );
     return {
         targetServiceRowId: option.targetServiceRowId,
         targetLineNum: option.targetLineNum,
@@ -303,12 +370,76 @@ function targetColumns(choice, options, pieces, alreadyClaimed = 0, chosenBy = "
         targetRepairItemId: repairItemId,
         targetChosenBy: CHOSEN_BY.includes(chosenBy) ? chosenBy : "shop",
         removeAddOnIds: addOnIds.length ? JSON.stringify(addOnIds) : null,
+        targetPieceNo: pieceNo,
     };
+}
+
+/**
+ * The add-ons of `option` as one hold sees them.
+ * Piece known (pieceNo): add-ons on that piece come off with it (coversAllPieces), add-ons
+ * on other pieces stay and are left out, so no app asks about them. Add-ons whose pieces
+ * are not known follow today's rule: on every piece = comes off, on some = can be ticked.
+ */
+function addOnsForHold(option, pieceNo) {
+    const out = [];
+    for (const a of option.addOns || []) {
+        const on = pieceNo ? pieceRules.isOnPiece(a, pieceNo) : null;
+        if (on === false) continue;
+        const all = on === true || a.items >= option.items;
+        out.push({
+            ...a,
+            // On every piece (or on the piece that comes off): it goes by itself.
+            coversAllPieces: all,
+            // Only on some pieces and we don't know which: ask.
+            removable: !all,
+        });
+    }
+    return out;
+}
+
+/** What comes off the bill if the customer says "don't clean". */
+function amountOffFor(option, pieces, pieceNo, removeIds) {
+    if (!option) return null;
+    const n = pieceNo ? 1 : pieces;
+    let sum = (Number(option.unitPrice) || 0) * n;
+    for (const a of addOnsForHold(option, pieceNo)) {
+        if (a.coversAllPieces) sum += (Number(a.price) || 0) * n;
+        else if (removeIds.includes(a.addOnServiceId)) sum += (Number(a.price) || 0) * Math.min(n, a.items);
+    }
+    return pieceRules.round2(sum);
+}
+
+/** Piece fields of a hold's `line` (all empty when the piece is not known). */
+function pieceFields(hold, option, pieces, removeIds) {
+    const pieceNo = pieceRules.effectivePieceNo(hold, option);
+    const fields = {
+        targetPieceNo: toInt(hold.targetPieceNo),
+        pieceCount: option ? Number(option.items) || 0 : null,
+        pieceKnown: pieceNo != null,
+        pieceAddOns: [],
+        otherPiecesAddOns: [],
+        amountOff: amountOffFor(option, pieces, pieceNo, removeIds),
+    };
+    if (pieceNo) {
+        const brief = (a) => ({
+            addOnServiceId: a.addOnServiceId,
+            name: a.name,
+            price: a.price,
+            items: a.items,
+            pieces: a.pieces,
+        });
+        fields.pieceAddOns = addOnsForHold(option, pieceNo).filter((a) => a.coversAllPieces).map(brief);
+        fields.otherPiecesAddOns = (option.addOns || [])
+            .filter((a) => pieceRules.isOnPiece(a, pieceNo) === false)
+            .map(brief);
+    }
+    return fields;
 }
 
 /**
  * What the apps / admin show for one hold: its line, the other lines it could be, and
  * which add-ons only cover some pieces (those are the ones that can be ticked off).
+ * With a known piece: which add-ons come off with it and which stay (nothing to tick).
  */
 function describeHold(hold, options) {
     const pieces = Number(hold.noOfItems) || 1;
@@ -324,11 +455,25 @@ function describeHold(hold, options) {
                   addOnServiceId: Number(a.addOnServiceId),
                   name: a.name || null,
                   items: Number(a.items) || 0,
+                  pieces: pieceRules.parsePieces(a.pieces),
               })),
           }
         : null;
     if (hold.deleted === true || hold.deleted === 1) {
         // Dealt with: show what was chosen, never ask again.
+        const was = sig
+            ? {
+                  items: Number(sig.items) || 0,
+                  unitPrice: Number(sig.unitPrice) || 0,
+                  addOns: (sig.addOns || []).map((a) => ({
+                      addOnServiceId: Number(a.addOnServiceId),
+                      name: a.name || null,
+                      items: Number(a.items) || 0,
+                      price: Number(a.price) || 0,
+                      pieces: pieceRules.parsePieces(a.pieces),
+                  })),
+              }
+            : null;
         return {
             lineStatus: "done",
             needsLineChoice: false,
@@ -340,10 +485,12 @@ function describeHold(hold, options) {
             targetChosenBy: hold.targetChosenBy || null,
             targetRepairItemId: hold.targetRepairItemId || null,
             removeAddOnIds: removeIds,
+            ...pieceFields(hold, was, pieces, removeIds),
             lineOptions: [],
         };
     }
     const { status, option } = resolveTarget(hold, options);
+    const pieceNo = pieceRules.effectivePieceNo(hold, option);
     const shape = (o) => ({
         optionId: o.optionId,
         targetServiceRowId: o.targetServiceRowId,
@@ -351,13 +498,10 @@ function describeHold(hold, options) {
         items: o.items,
         unitPrice: o.unitPrice,
         label: o.label,
-        addOns: o.addOns.map((a) => ({
-            ...a,
-            // On every piece: it shrinks with the line by itself, no need to ask.
-            coversAllPieces: a.items >= o.items,
-            // Only on some pieces: we can't know if it was on the returned one, so ask.
-            removable: a.items < o.items,
-        })),
+        // The hold's own line with a known piece: only that piece's add-ons.
+        addOns: addOnsForHold(o, option && o.optionId === option.optionId ? pieceNo : null),
+        piecesKnown: Boolean(o.piecesKnown),
+        pieces: o.pieces || [],
         repairItems: o.repairItems,
         canHold: o.items >= pieces,
     });
@@ -371,6 +515,7 @@ function describeHold(hold, options) {
         targetChosenBy: hold.targetChosenBy || null,
         targetRepairItemId: hold.targetRepairItemId || null,
         removeAddOnIds: removeIds,
+        ...pieceFields(hold, option, pieces, removeIds),
         lineOptions: (options || []).map(shape),
     };
 }
@@ -400,7 +545,7 @@ async function attachLineInfo(bookingId, plainRows) {
  * @returns {Promise<object>} the updated hold row
  */
 async function setHoldTarget(hold, choice, chosenBy) {
-    const { OnHoldConfirmation } = require("../../models");
+    const { OnHoldConfirmation } = models();
     if (hold.deleted === true || hold.deleted === 1) {
         const err = new Error("This on-hold item is already dealt with");
         err.code = "HOLD_DONE";
@@ -413,48 +558,81 @@ async function setHoldTarget(hold, choice, chosenBy) {
         where: { bookingId: hold.bookingId, serviceId: hold.serviceId, subCategoryId: hold.subCategoryId },
     });
     const claimed = claimedByOption(siblings, hold.id);
+    const held = heldPiecesByOption(siblings, hold.id);
     const rowId = toInt(choice?.targetServiceRowId);
-    let cols;
+    let next;
+    let by = chosenBy;
     if (rowId) {
         const onRow = options.filter((o) => o.targetServiceRowId === rowId);
         const lineNum = toInt(choice?.targetLineNum) ?? (onRow.length === 1 ? onRow[0].targetLineNum : null);
-        const id = optionIdOf(rowId, lineNum);
-        cols = targetColumns(choice, options, Number(hold.noOfItems) || 1, claimed.get(id) || 0, chosenBy);
+        next = { ...choice, targetLineNum: lineNum };
     } else {
-        // Only the add-ons change: keep the current line.
+        // Only the add-ons (or the piece) change: keep the current line.
         const { option } = resolveTarget(hold, options);
         if (!option) {
             const err = new Error("Choose which line of this item the hold is about");
             err.code = "LINE_REQUIRED";
             throw err;
         }
-        cols = targetColumns(
-            {
-                targetServiceRowId: option.targetServiceRowId,
-                targetLineNum: option.targetLineNum,
-                targetRepairItemId: choice?.targetRepairItemId ?? hold.targetRepairItemId,
-                removeAddOnIds: choice?.removeAddOnIds,
-            },
-            options,
-            Number(hold.noOfItems) || 1,
-            claimed.get(option.optionId) || 0,
-            hold.targetChosenBy || chosenBy
-        );
+        next = {
+            targetServiceRowId: option.targetServiceRowId,
+            targetLineNum: option.targetLineNum,
+            targetRepairItemId: choice?.targetRepairItemId ?? hold.targetRepairItemId,
+            removeAddOnIds: choice?.removeAddOnIds,
+            targetPieceNo: choice?.targetPieceNo,
+        };
+        by = hold.targetChosenBy || chosenBy;
+    }
+    const id = optionIdOf(next.targetServiceRowId, next.targetLineNum);
+    const piece = pieceForChoice(hold, choice, next.targetServiceRowId, next.targetLineNum);
+    const run = (targetPieceNo) =>
+        targetColumns({ ...next, targetPieceNo }, options, Number(hold.noOfItems) || 1, claimed.get(id) || 0, by, held);
+    let cols;
+    if (piece.explicit) {
+        cols = run(piece.value);
+    } else {
+        // The piece the hold already had: kept while it still fits the line, else dropped
+        // (never blocks a customer's answer).
+        try {
+            cols = run(piece.value);
+        } catch (err) {
+            if (!String(err.code || "").startsWith("PIECE_")) throw err;
+            cols = run(null);
+        }
     }
     await hold.update(cols);
     return hold;
 }
 
 /**
+ * The piece to save when a hold's line is (re)chosen: the one sent (a number, or null to
+ * clear it), else the hold's own piece while the line stays the same; a different line
+ * without a piece has none.
+ * @returns {{ explicit: boolean, value: number|null }}
+ */
+function pieceForChoice(hold, choice, rowId, lineNum) {
+    if (choice && choice.targetPieceNo !== undefined) {
+        return { explicit: true, value: choice.targetPieceNo === "" ? null : choice.targetPieceNo };
+    }
+    const same =
+        Number(hold.targetServiceRowId) === Number(rowId) &&
+        (Number(hold.targetLineNum) || 0) === (Number(lineNum) || 0);
+    return { explicit: false, value: same ? toInt(hold.targetPieceNo) : null };
+}
+
+/**
  * After pieces were removed from a line for one hold, other open holds on that same
  * line still point at it: record the line's new add-ons so they are not taken for an
  * invoice edit (which would block the shop with "choose which line").
+ * When a known piece came off, the pieces above it moved down by one (see
+ * utils/addOnPieces.js): the other holds' piece numbers follow.
  * @param {number} bookingId
  * @param {object} option the line the pieces came off (before the removal)
  * @param {number[]} excludeIds holds already dealt with
+ * @param {number|null} [removedPieceNo] the piece that came off, when known
  */
-async function followOwnRemoval(bookingId, option, excludeIds = []) {
-    const { OnHoldConfirmation } = require("../../models");
+async function followOwnRemoval(bookingId, option, excludeIds = [], removedPieceNo = null) {
+    const { OnHoldConfirmation } = models();
     const others = await OnHoldConfirmation.findAll({
         where: {
             bookingId,
@@ -470,17 +648,46 @@ async function followOwnRemoval(bookingId, option, excludeIds = []) {
     const now = ((await loadLineOptions(bookingId, { keys: [key] })).get(key) || []).find(
         (o) => o.targetServiceRowId === Number(option.targetServiceRowId) && (Number(o.targetLineNum) || 0) === lineNum
     );
-    if (!now) return;
-    const shapeIds = [...new Set((now.addOns || []).map((a) => Number(a.addOnServiceId)))];
     for (const h of mine) {
+        const changes = {};
+        if (removedPieceNo != null && h.targetPieceNo != null) {
+            const p = renumberedPiece(h.targetPieceNo, removedPieceNo, now);
+            if (p !== toInt(h.targetPieceNo)) changes.targetPieceNo = p;
+        }
         const sig = parseJson(h.targetSignature, null);
-        if (!sig) continue;
-        await h.update({ targetSignature: JSON.stringify({ ...sig, shapeIds }) });
+        if (now && sig) {
+            const shapeIds = [...new Set((now.addOns || []).map((a) => Number(a.addOnServiceId)))];
+            // The line as it is now, so its pieces match the renumbered piece.
+            const cur = signatureOf(now);
+            changes.targetSignature = JSON.stringify({
+                ...sig,
+                items: cur.items,
+                addOns: cur.addOns,
+                unitPrice: cur.unitPrice,
+                shapeIds,
+            });
+        }
+        if (Object.keys(changes).length) await h.update(changes);
     }
 }
 
+/** Another hold's piece after `removedPieceNo` came off the line (null when gone / past the end). */
+function renumberedPiece(pieceNo, removedPieceNo, lineNow) {
+    const p = pieceRules.pieceNoAfterRemoval(pieceNo, removedPieceNo);
+    if (p == null) return null;
+    if (lineNow && p > (Number(lineNow.items) || 0)) return null;
+    return p;
+}
+
 module.exports = {
+    finishOption,
     followOwnRemoval,
+    renumberedPiece,
+    heldPiecesByOption,
+    checkPieceNo,
+    pieceForChoice,
+    addOnsForHold,
+    amountOffFor,
     keyOf,
     optionIdOf,
     parseAddOnIds,

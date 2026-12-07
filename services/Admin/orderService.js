@@ -768,6 +768,7 @@ class OrderService {
                                 'price',
                                 'items',
                                 'instructions',
+                                'pieces',
                                 'customerSelectedServiceLineId',
                             ],
                             include: [
@@ -797,6 +798,7 @@ class OrderService {
                                         'price',
                                         'items',
                                         'instructions',
+                                        'pieces',
                                     ],
                                     include: [
                                         {
@@ -1518,6 +1520,7 @@ class OrderService {
                         'price',
                         'items',
                         'instructions',
+                        'pieces',
                         'customerSelectedServiceLineId',
                     ],
                     include: [
