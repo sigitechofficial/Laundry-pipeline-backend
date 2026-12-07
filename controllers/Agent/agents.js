@@ -3806,10 +3806,6 @@ exports.bookingDeliverToCustomer = async (req, res) => {
         },
         { where: { id: bookingId } }
     );
-    // Delivered: cashback becomes credit now if the invoice is paid (else when it is).
-    await bookingPromotionService.issueCashbackForBooking(bookingId);
-    // Same moment: a discount the paid invoice could not take goes to credit.
-    await bookingPromotionService.issueDiscountCreditForBooking(bookingId);
 
     const currentTime = new Date().toLocaleTimeString("en-US", {
         hour: "2-digit",
@@ -3855,29 +3851,14 @@ exports.bookingDeliverToCustomer = async (req, res) => {
         driverId: bookingCheck.driverId,
     }
     sendNotification(customerId, title, body, data);
-    notifyWhatsApp('delivered', bookingId);
 
-    await tryCreditAgentWallet(bookingId);
-
-    // Prompt customer to leave a shop review (fire-and-forget).
-    try {
-        const { notifyCustomerRequestReview } = require('../../utils/reviewNotify');
-        notifyCustomerRequestReview({
-            customerId,
-            bookingId,
-            orderTrackId: bookingCheck.orderTrackId,
-        }).catch((err) =>
-            console.warn(
-                '[bookingDeliverToCustomer] requestShopReview notify failed:',
-                err?.message || err
-            )
-        );
-    } catch (err) {
-        console.warn(
-            '[bookingDeliverToCustomer] requestShopReview setup failed:',
-            err?.message || err
-        );
-    }
+    // WhatsApp, cashback, discount credit, shop wallet credit, review request — the same
+    // steps an unattended delivery runs (services/Agent/postDeliveryService.js).
+    await require('../../services/Agent/postDeliveryService').runPostDeliverySteps(bookingId, {
+        customerId,
+        orderTrackId: bookingCheck.orderTrackId,
+        logTag: 'bookingDeliverToCustomer',
+    });
 
     let paymentFlags = {};
     let paymentSummary = null;

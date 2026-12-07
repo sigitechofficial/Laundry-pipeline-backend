@@ -3300,7 +3300,9 @@ class CustomerOrderService {
                         reason: f.reason,
                         status: f.status,
                         statusLabel: f.status === 'open'
-                            ? (f.appliedBookingId && f.appliedBookingId !== bookingPlain.id
+                            ? (f.appliedBookingId && Number(f.appliedBookingId) === Number(bookingPlain.id)
+                                ? 'Unpaid — added to this order\'s bill'
+                                : f.appliedBookingId
                                 ? 'Unpaid — added to your next order'
                                 : 'Unpaid — will be added to your next order')
                             : f.status === 'collected'
