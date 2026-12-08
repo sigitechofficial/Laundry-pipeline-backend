@@ -65,6 +65,9 @@ function signatureOf(option) {
         })),
         unitPrice: option.unitPrice,
         repairItemIds: (option.repairItems || []).map((r) => r.id),
+        // Where the line's pieces sit among all pieces of the item (display only).
+        itemPieceFrom: option.itemPieceFrom ?? null,
+        itemPieceCount: option.itemPieceCount ?? null,
     };
 }
 
@@ -185,16 +188,33 @@ async function loadLineOptions(bookingId, { keys = null } = {}) {
         byKey.set(key, list);
     }
 
-    for (const list of byKey.values()) {
-        for (const o of list) finishOption(o);
-    }
+    for (const list of byKey.values()) finishOptions(list);
     return byKey;
+}
+
+/**
+ * Finish the lines of one item. Pieces are numbered across all its lines, in invoice
+ * order (as on the garment tags): "Wool Trousers ×1 + Stain Removal" then "×2" are
+ * pieces 1, 2 and 3 of 3.
+ */
+function finishOptions(list) {
+    const count = list.reduce((s, o) => s + (Number(o.items) || 0), 0);
+    let from = 1;
+    for (const o of list) {
+        o.itemPieceFrom = from;
+        o.itemPieceCount = count;
+        from += Number(o.items) || 0;
+        finishOption(o);
+    }
+    return list;
 }
 
 /** Id, piece list, label and signature of a line option (also used by the tests). */
 function finishOption(o) {
     o.optionId = optionIdOf(o.targetServiceRowId, o.targetLineNum);
     o.piecesKnown = pieceRules.linePiecesKnown(o.items, o.addOns);
+    // Every piece can be told apart by its add-ons: the shop points at one piece.
+    o.pieceAddressable = pieceRules.lineAddressable(o);
     o.pieces = pieceRules.piecesOfLine(o);
     o.label = optionLabel(o);
     o.signature = signatureOf(o);
@@ -205,11 +225,13 @@ function optionLabel(o) {
     const parts = [`${o.itemName || "Item"} ×${o.items}`];
     const extras = o.addOns.map((a) => {
         const name = a.name || "Add-on";
-        if (!a.items || a.items >= o.items) return name;
+        // One on every piece: the name alone.
+        if (!a.items || a.items === o.items) return name;
         // "Re-Clean (piece 1)" when the pieces are known.
         if (a.pieces && o.items > 1) {
             return `${name} (piece${a.pieces.length > 1 ? "s" : ""} ${a.pieces.join(", ")})`;
         }
+        // "Stain Removal ×3" (more than one per piece, or on only some pieces).
         return `${name} ×${a.items}`;
     });
     for (const r of o.repairItems) {
@@ -424,29 +446,72 @@ function addOnUnitsOff(option, a, n, removeIds = []) {
     return 0;
 }
 
+/**
+ * The one piece a hold is about, when everyone can see exactly what is on it: the hold
+ * is for one piece of a line whose pieces can be told apart (pieceRules.lineAddressable)
+ * and the piece is named, or the line has one piece, or all its pieces are the same.
+ * Then "don't clean" takes off that piece and only its add-ons; nobody has to choose a
+ * line or tick add-ons.
+ * @returns {null | {
+ *   linePieceNo: number|null,   piece within the line (null: any piece of a same-pieces line)
+ *   lineItems: number,
+ *   itemPieceNo: number|null,   piece among all pieces of the item ("piece 3 of 4")
+ *   itemPieceCount: number|null,
+ *   addOns: Array<{ addOnServiceId, name, price, units }>,
+ *   amount: number              what comes off the bill
+ * }}
+ */
+function heldPieceOf(hold, option, status, amountOff) {
+    if (!option || (status !== "ok" && status !== "auto")) return null;
+    if ((Number(hold.noOfItems) || 1) !== 1) return null;
+    if (!pieceRules.lineAddressable(option)) return null;
+    const items = Number(option.items) || 0;
+    const own = toInt(hold.targetPieceNo);
+    const no = items === 1 ? 1 : own && own <= items ? own : null;
+    // Pieces with different add-ons and none named: the customer still has to say.
+    if (!no && pieceRules.linePiecesKnown(items, option.addOns)) return null;
+    const list = option.pieces && option.pieces.length ? option.pieces : pieceRules.piecesOfLine(option);
+    const piece = list.find((p) => p.pieceNo === (no || 1));
+    if (!piece) return null;
+    const from = toInt(option.itemPieceFrom);
+    return {
+        linePieceNo: no,
+        lineItems: items,
+        itemPieceNo: no && from ? from + no - 1 : null,
+        itemPieceCount: toInt(option.itemPieceCount),
+        addOns: piece.addOns,
+        amount: amountOff ?? piece.amount,
+    };
+}
+
 /** Piece fields of a hold's `line` (all empty when the piece is not known). */
-function pieceFields(hold, option, pieces, removeIds) {
+function pieceFields(hold, option, pieces, removeIds, status = "ok") {
     const pieceNo = pieceRules.effectivePieceNo(hold, option);
+    const amountOff = amountOffFor(option, pieces, pieceNo, removeIds);
     const fields = {
         targetPieceNo: toInt(hold.targetPieceNo),
         pieceCount: option ? Number(option.items) || 0 : null,
         pieceKnown: pieceNo != null,
         pieceAddOns: [],
         otherPiecesAddOns: [],
-        amountOff: amountOffFor(option, pieces, pieceNo, removeIds),
+        amountOff,
+        heldPiece: heldPieceOf(hold, option, status, amountOff),
     };
     if (pieceNo) {
-        const brief = (a) => ({
+        const brief = (a, units) => ({
             addOnServiceId: a.addOnServiceId,
             name: a.name,
             price: a.price,
             items: a.items,
             pieces: a.pieces,
+            units,
         });
-        fields.pieceAddOns = addOnsForHold(option, pieceNo).filter((a) => a.coversAllPieces).map(brief);
+        fields.pieceAddOns = addOnsForHold(option, pieceNo)
+            .filter((a) => a.coversAllPieces)
+            .map((a) => brief(a, pieceRules.unitsOnPiece(a, pieceNo, option.items) || 1));
         fields.otherPiecesAddOns = (option.addOns || [])
             .filter((a) => pieceRules.isOnPiece(a, pieceNo) === false)
-            .map(brief);
+            .map((a) => brief(a, Number(a.items) || 0));
     }
     return fields;
 }
@@ -480,6 +545,8 @@ function describeHold(hold, options) {
             ? {
                   items: Number(sig.items) || 0,
                   unitPrice: Number(sig.unitPrice) || 0,
+                  itemPieceFrom: sig.itemPieceFrom ?? null,
+                  itemPieceCount: sig.itemPieceCount ?? null,
                   addOns: (sig.addOns || []).map((a) => ({
                       addOnServiceId: Number(a.addOnServiceId),
                       name: a.name || null,
@@ -516,23 +583,28 @@ function describeHold(hold, options) {
         // The hold's own line with a known piece: only that piece's add-ons.
         addOns: addOnsForHold(o, option && o.optionId === option.optionId ? pieceNo : null),
         piecesKnown: Boolean(o.piecesKnown),
+        pieceAddressable: Boolean(o.pieceAddressable),
+        itemPieceFrom: o.itemPieceFrom ?? null,
+        itemPieceCount: o.itemPieceCount ?? null,
         pieces: o.pieces || [],
         repairItems: o.repairItems,
         canHold: o.items >= pieces,
     });
+    const fields = pieceFields(hold, option, pieces, removeIds, status);
     return {
         lineStatus: status,
         needsLineChoice: status === "changed" || status === "missing" || status === "unset",
-        // The shop picked the piece on a line that still matches: the line is known,
-        // so nobody is asked "which one should we send back?".
-        hasChoice: (options || []).length > 1 && !(pieceNo != null && status === "ok"),
+        // The shop pointed at the piece (or its line has one piece / same pieces) and the
+        // line still matches: nobody is asked "which one should we send back?", and only
+        // that piece's add-ons are shown.
+        hasChoice: (options || []).length > 1 && !fields.heldPiece,
         target: option ? shape(option) : null,
         // What was chosen at the time; differs from target when the invoice changed.
         chosen,
         targetChosenBy: hold.targetChosenBy || null,
         targetRepairItemId: hold.targetRepairItemId || null,
         removeAddOnIds: removeIds,
-        ...pieceFields(hold, option, pieces, removeIds),
+        ...fields,
         lineOptions: (options || []).map(shape),
     };
 }
@@ -698,7 +770,9 @@ function renumberedPiece(pieceNo, removedPieceNo, lineNow) {
 
 module.exports = {
     addOnUnitsOff,
+    heldPieceOf,
     finishOption,
+    finishOptions,
     followOwnRemoval,
     renumberedPiece,
     heldPiecesByOption,

@@ -131,24 +131,62 @@ function addOnAfterPieceRemoval(addOn, { qty, pieceNo = null, ticked = false, ne
 }
 
 /**
- * Per piece of a line: the add-ons on it and what the piece costs with them.
- * Add-ons whose pieces are not known are listed on every piece only when they cover the
- * whole line (they shrink with it anyway); a partial one with unknown pieces is left out.
+ * How many units of add-on [addOn] are on piece [pieceNo] of a line of [lineItems] pieces.
+ *  - 1-piece line: every unit (a trouser can carry "3x Stain Removal");
+ *  - pieces known: 1 on the pieces it is on, 0 on the others;
+ *  - pieces not known: 1 when it is on every piece, null when it is on only some (which
+ *    ones is not known).
+ * Same counts as what comes off the bill when that piece goes back uncleaned
+ * (onHoldLineTargetService.addOnUnitsOff).
+ */
+function unitsOnPiece(addOn, pieceNo, lineItems) {
+    const n = Number(lineItems) || 0;
+    const items = Number(addOn?.items) || 0;
+    if (n <= 1) return Math.max(items, 1);
+    const on = isOnPiece(addOn, pieceNo);
+    if (on === true) return 1;
+    if (on === false) return 0;
+    return items >= n ? 1 : null;
+}
+
+/**
+ * Every piece of the line can be told apart by its add-ons, so the shop can point at one
+ * piece and everyone sees exactly what is on it: a 1-piece line, a line whose add-ons say
+ * which pieces (an add-on that doesn't is left out, as before), or a line whose add-ons
+ * are all on every piece.
+ */
+function lineAddressable(option) {
+    const n = Number(option?.items) || 0;
+    if (n < 1) return false;
+    if (n === 1) return true;
+    const addOns = option?.addOns || [];
+    if (linePiecesKnown(n, addOns)) return true;
+    return addOns.every((a) => (Number(a?.items) || 0) >= n);
+}
+
+/**
+ * Per piece of a line: the add-ons on it (with how many units) and what the piece costs
+ * with them. Empty when the pieces can't be told apart (lineAddressable).
  * @returns {Array<{ pieceNo:number, addOns:Array<object>, amount:number }>}
  */
 function piecesOfLine(option) {
     const n = Number(option?.items) || 0;
-    if (!linePiecesKnown(n, option?.addOns)) return [];
+    if (!lineAddressable(option)) return [];
     const unit = Number(option.unitPrice) || 0;
     const out = [];
     for (let p = 1; p <= n; p += 1) {
-        const addOns = (option.addOns || [])
-            .filter((a) => {
-                const on = isOnPiece(a, p);
-                return on == null ? (Number(a.items) || 0) >= n : on;
-            })
-            .map((a) => ({ addOnServiceId: Number(a.addOnServiceId), name: a.name || null, price: Number(a.price) || 0 }));
-        const amount = unit + addOns.reduce((s, a) => s + a.price, 0);
+        const addOns = [];
+        for (const a of option.addOns || []) {
+            const units = unitsOnPiece(a, p, n);
+            if (!units) continue;
+            addOns.push({
+                addOnServiceId: Number(a.addOnServiceId),
+                name: a.name || null,
+                price: Number(a.price) || 0,
+                units,
+            });
+        }
+        const amount = unit + addOns.reduce((s, a) => s + a.price * a.units, 0);
         out.push({ pieceNo: p, addOns, amount: round2(amount) });
     }
     return out;
@@ -168,6 +206,8 @@ module.exports = {
     linePiecesKnown,
     effectivePieceNo,
     addOnAfterPieceRemoval,
+    unitsOnPiece,
+    lineAddressable,
     piecesOfLine,
     round2,
 };

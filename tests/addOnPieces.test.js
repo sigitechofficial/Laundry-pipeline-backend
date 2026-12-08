@@ -81,8 +81,8 @@ const line = () =>
 const opt = line();
 assert.strictEqual(opt.piecesKnown, true);
 assert.deepStrictEqual(opt.pieces, [
-    { pieceNo: 1, addOns: [{ addOnServiceId: 7, name: 'Re-Clean', price: 4 }, { addOnServiceId: 8, name: 'Stain Removal', price: 3 }], amount: 17 },
-    { pieceNo: 2, addOns: [{ addOnServiceId: 8, name: 'Stain Removal', price: 3 }], amount: 13 },
+    { pieceNo: 1, addOns: [{ addOnServiceId: 7, name: 'Re-Clean', price: 4, units: 1 }, { addOnServiceId: 8, name: 'Stain Removal', price: 3, units: 1 }], amount: 17 },
+    { pieceNo: 2, addOns: [{ addOnServiceId: 8, name: 'Stain Removal', price: 3, units: 1 }], amount: 13 },
 ]);
 assert.strictEqual(opt.label, 'Wool Trousers ×2 · Re-Clean (piece 1), Stain Removal');
 
