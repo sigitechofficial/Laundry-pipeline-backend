@@ -616,6 +616,16 @@ router.post(
     validateAccessToken,
     asyncMiddleware(adminRefundController.issueRefund)
 )
+router.post(
+    '/bookings/:bookingId/refund-retries/:retryId/retry',
+    validateAccessToken,
+    asyncMiddleware(adminRefundController.retryAutomaticRefund)
+)
+router.post(
+    '/bookings/:bookingId/refund-retries/:retryId/cancel',
+    validateAccessToken,
+    asyncMiddleware(adminRefundController.cancelAutomaticRefund)
+)
 // Orders cancelled after missed pickups that kept the customer's money (before the automatic
 // refund existed): list, then refund one at a time. Order management permission (like refunds),
 // zone scope from router.use above.

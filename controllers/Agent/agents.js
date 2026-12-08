@@ -198,6 +198,7 @@ const {
     listActiveAssignedOrders,
 } = require("../../utils/agentActiveOrders");
 const invoiceManagementService = require("../../services/Agent/invoiceManagementService");
+const repriceSettlement = require("../../services/payments/repriceSettlementService");
 const bookingPromotionService = require("../../services/promotions/bookingPromotionService");
 const shopReportsService = require("../../services/Agent/shopReportsService");
 const {
@@ -4034,16 +4035,19 @@ exports.driverAddSerivces = async (req, res) => {
         throw new Error("Calculated total is NaN. Please check your input values.");
     }
 
+    // A bill that was already paid keeps its payment (services/payments/repriceSettlementService.js).
+    const reprice = await repriceSettlement.planAfterReprice(bookingId, paymentSummary);
     await billingDetails.update(
         {
-            total: discountedTotal,
+            total: reprice.action === "balance_due" ? reprice.due : discountedTotal,
             discount: existingDiscount,
-            paymentStatus: "Pending",
+            ...repriceSettlement.billingFields(reprice),
             zoneAdminCommission: finalZoneAdminCommissionAmount,
             agentEarning: finalAgentEarningAmount,
         },
         { where: { bookingId: bookingId } }
     );
+    await repriceSettlement.applyAfterReprice(bookingId, reprice, { source: "driver_services" });
 
     const wall = await bookingWallClockNow(bookingId);
     // Invoice finalize → Processing immediately (leave Invoice tab; no separate Proceed required)
@@ -6596,11 +6600,13 @@ exports.updateInvoice = async (req, res) => {
         throw new Error("Calculated total is NaN. Please check your input values.");
     }
 
+    // A bill that was already paid keeps its payment (services/payments/repriceSettlementService.js).
+    const reprice = await repriceSettlement.planAfterReprice(bookingId, paymentSummary);
     await billingDetails.update(
         {
-            total: discountedTotal,
+            total: reprice.action === "balance_due" ? reprice.due : discountedTotal,
             discount: existingDiscount,
-            paymentStatus: "Pending",
+            ...repriceSettlement.billingFields(reprice),
             zoneAdminCommission: finalZoneAdminCommissionAmount,
             agentEarning: finalAgentEarningAmount,
         },
@@ -6614,6 +6620,14 @@ exports.updateInvoice = async (req, res) => {
         },
         { where: { id: bookingId } }
     );
+    const settlement = await repriceSettlement.applyAfterReprice(bookingId, reprice, {
+        source: "shop_invoice_update",
+    });
+    // The summary above was read before the payment status changed.
+    const responseSummary =
+        reprice.action === "unchanged" || reprice.action === "keep_paid"
+            ? paymentSummary
+            : await invoiceManagementService.getPaymentSummaryForBooking(bookingId);
 
     // Keep invoice-update timeline aligned with client-selected timezone.
     await bookingHistory.create({
@@ -6625,7 +6639,8 @@ exports.updateInvoice = async (req, res) => {
 
     return ResponseHelper.success(res, "Invoice Updated", {
         bookingId,
-        paymentSummary,
+        paymentSummary: responseSummary,
+        paymentSettlement: { action: settlement.action, due: reprice.due ?? null, refunded: settlement.refund?.refunded ?? null },
         servicesSubtotal,
         subTotal,
         total: discountedTotal,

@@ -69,6 +69,13 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.DECIMAL(10, 2),
       allowNull: true,
     },
+    // Card money held above the pickup payment while a repriced bill's difference is due
+    // (services/payments/repriceSettlementService.js); 0 otherwise.
+    paidAfterBooking: {
+      type: DataTypes.DECIMAL(10, 2),
+      allowNull: false,
+      defaultValue: 0,
+    },
   }, {
     sequelize,
     modelName: 'billingDetails',

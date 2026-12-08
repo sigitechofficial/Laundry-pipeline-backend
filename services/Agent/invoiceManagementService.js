@@ -692,6 +692,7 @@ class AgentInvoiceManagementService {
                 discount: existingDiscount,
                 currency: currencyCode,
                 currencySymbol,
+                paidAfterBooking: existingBilling?.paidAfterBooking,
             }),
             {
                 paymentType: bookingRow.paymentType,

@@ -499,6 +499,8 @@ async function startServer() {
     startStorageFeeJob();
     const { startCalendarChangeJob } = require('./services/calendar/calendarChangeService');
     startCalendarChangeJob();
+    const { startRefundRetryJob } = require('./services/payments/refundRetryService');
+    startRefundRetryJob();
 
     server.listen(server_port, function (err) {
       if (err) throw err;

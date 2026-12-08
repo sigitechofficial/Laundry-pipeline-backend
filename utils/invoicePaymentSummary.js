@@ -67,6 +67,7 @@ function buildPaymentSummary({
     currency,
     currencySymbol,
     paymentType = "card",
+    paidAfterBooking = 0,
 }) {
     currency = requireCurrencyCode(currency, "buildPaymentSummary");
     currencySymbol = requireCurrencySymbol(currencySymbol, "buildPaymentSummary");
@@ -83,7 +84,10 @@ function buildPaymentSummary({
 
     const totalOrderAmount = roundMoney(laundry + service + tip);
     const totalPaid = roundMoney(minimum + service + prepaidTip);
-    const amountDueNow = roundMoney(Math.max(0, totalOrderAmount - totalPaid - disc));
+    // Card money already held above the pickup payment (a paid bill repriced upwards):
+    // only the difference is due.
+    const paidAfter = roundMoney(Math.max(0, Number(paidAfterBooking) || 0));
+    const amountDueNow = roundMoney(Math.max(0, totalOrderAmount - totalPaid - disc - paidAfter));
 
     return {
         paymentType: "card",
@@ -105,6 +109,7 @@ function buildPaymentSummary({
             driverTip: prepaidTip,
             totalPaid,
         },
+        paidAfterBooking: paidAfter,
         amountDueNow,
         currency,
         currencySymbol,
@@ -231,6 +236,10 @@ function enrichPaymentSummary(paymentSummary, options = {}) {
     const billingPaymentStatus = cashStillDue ? "Pending" : rawBillingStatus;
 
     let laterPaid = 0;
+    if (!isFullyPaid && paymentType === "card") {
+        // Part of the balance was paid before the bill went up.
+        laterPaid = roundMoney(paymentSummary.paidAfterBooking || 0);
+    }
     if (isFullyPaid) {
         if (paymentType === "cash") {
             laterPaid = roundMoney(Math.max(0, totalOrderAmount - discount));

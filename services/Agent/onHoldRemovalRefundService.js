@@ -45,15 +45,52 @@ function overpaymentAfterRemoval({ held, separateTips = 0, summary }) {
 }
 
 /**
- * Refund what the card holds above the new order amount. Never throws: a
- * failure is logged and returned, the removal itself stays done.
+ * Card money the order holds now (Stripe is the source of truth), tips charged on
+ * their own kept apart. `verified` is false when a Stripe lookup failed: callers must
+ * then never charge more (they could double charge) and never refund on a guess.
+ */
+async function cardPosition(bookingId) {
+  const refunds = require('../Admin/adminRefundService');
+  const preview = await refunds.buildRefundPreview(bookingId);
+  const charges = preview.charges || [];
+  const orderBuckets = charges.filter((b) => b.channel === 'card' && ORDER_KINDS.has(b.kind));
+  const held = money(orderBuckets.reduce((s, b) => s + (Number(b.refundable) || 0), 0));
+  const separateTips = money(
+    charges
+      .filter((b) => b.kind === 'booking_tip' && b.channel === 'card')
+      .reduce((s, b) => s + (Number(b.refundable) || 0), 0)
+  );
+  const verified = !charges.some((b) => b.channel === 'card' && (b.status === 'error' || b.status === 'missing'));
+  return { held, separateTips, verified };
+}
+
+/**
+ * Refund what the card holds above what the order now costs. Never throws: a failure
+ * is queued for automatic retries (services/payments/refundRetryService.js) and returned.
  * @param {number} bookingId
  * @param {object} opts
- * @param {number[]} opts.holdIds   holds taken off in this round (idempotency)
- * @param {Array<{holdId,label,amount}>} opts.lines what each returned piece took off the bill
- * @param {object} opts.summary     paymentSummary from finalizeInvoiceDraftTotals
+ * @param {object} opts.summary   payment summary after the price change
+ * @param {string} opts.reason    refund reason (admin list, Stripe metadata)
+ * @param {string} opts.why       "for {why}" in the customer / shop messages
+ * @param {string} opts.stripeType Stripe metadata type
+ * @param {string} opts.idempotencyKey
+ * @param {object} [opts.stripeMetadata]
+ * @param {Array<{label,amount}>} [opts.emailLines]
+ * @param {string} [opts.note]
+ * @param {boolean} [opts.queueOnFailure=true]
  */
-async function refundOverpaymentAfterRemoval(bookingId, { holdIds = [], lines = [], summary = null } = {}) {
+async function refundCardOverpayment(bookingId, opts = {}) {
+  const {
+    summary,
+    reason,
+    why,
+    stripeType,
+    idempotencyKey,
+    stripeMetadata = {},
+    emailLines = [],
+    note = '',
+    queueOnFailure = true,
+  } = opts;
   try {
     const { booking, billingDetails } = models();
     const row = await booking.findByPk(bookingId, {
@@ -64,18 +101,8 @@ async function refundOverpaymentAfterRemoval(bookingId, { holdIds = [], lines = 
     if (String(row.paymentType || '').toLowerCase() !== 'card') return { skipped: 'not_card' };
     if (!summary) return { skipped: 'no_summary' };
 
-    const refunds = require('../Admin/adminRefundService');
-    const preview = await refunds.buildRefundPreview(bookingId);
-    const held = money(
-      (preview.charges || [])
-        .filter((b) => b.channel === 'card' && ORDER_KINDS.has(b.kind))
-        .reduce((s, b) => s + (Number(b.refundable) || 0), 0)
-    );
-    const separateTips = money(
-      (preview.charges || [])
-        .filter((b) => b.kind === 'booking_tip' && b.channel === 'card')
-        .reduce((s, b) => s + (Number(b.refundable) || 0), 0)
-    );
+    const { held, separateTips, verified } = await cardPosition(bookingId);
+    if (!verified) throw new Error('Could not read the card payments from Stripe');
     const { refund, required } = overpaymentAfterRemoval({ held, separateTips, summary });
     if (refund <= 0) return { skipped: 'nothing_overpaid', held, required };
 
@@ -85,34 +112,79 @@ async function refundOverpaymentAfterRemoval(bookingId, { holdIds = [], lines = 
     const earningNow = money(row.billingDetail?.agentEarning);
     const commissionClawback = credited > 0.009 ? money(Math.max(0, credited - earningNow)) : 0;
 
-    const ids = [...new Set(holdIds.map(Number).filter(Boolean))].sort((a, b) => a - b);
-    const result = await refunds.issueRefund(
+    const result = await require('../Admin/adminRefundService').issueRefund(
       bookingId,
       {
         amount: refund,
-        reason: 'On-hold items returned uncleaned',
-        note: `Automatic: card held ${held.toFixed(2)}, order now needs ${required.toFixed(2)}${ids.length ? ` (holds ${ids.join(', ')})` : ''}`,
-        idempotencyKey: `onhold-removal-${bookingId}-${ids.join('-') || Date.now()}`,
+        reason,
+        note: `Automatic: card held ${held.toFixed(2)}, order now needs ${required.toFixed(2)}${note ? ` ${note}` : ''}`,
+        idempotencyKey,
         repriced: true,
         commissionClawback,
-        why: 'the items returned uncleaned',
+        why,
         // Stripe refund metadata (values are strings, max 500 chars each).
-        stripeType: 'onhold_removal_refund',
-        stripeMetadata: {
-          holdIds: ids.join(','),
-          itemsReturned: (lines || []).map((l) => `${l.label} ${money(l.amount).toFixed(2)}`).join('; ').slice(0, 480),
-          cardHeld: held.toFixed(2),
-          orderNow: required.toFixed(2),
-        },
-        emailLines: (lines || []).map((l) => ({ label: `${l.label} (returned uncleaned)`, amount: money(l.amount) })),
+        stripeType,
+        stripeMetadata: { ...stripeMetadata, cardHeld: held.toFixed(2), orderNow: required.toFixed(2) },
+        emailLines,
       },
       null
     );
-    return { refunded: refund, held, required, commissionClawback, refundId: result?.refund?.id || null, replay: !!result?.replay };
+    const out = {
+      refunded: refund,
+      held,
+      required,
+      commissionClawback,
+      refundId: result?.refund?.id || null,
+      replay: !!result?.replay,
+    };
+    if (result?.refund?.status === 'partial_failed') {
+      // Part went back, part failed: the retry recomputes what is still held.
+      out.partialFailed = true;
+      if (queueOnFailure) out.retryId = await queueRetry(bookingId, opts, 'Part of the card refund failed');
+    }
+    return out;
   } catch (err) {
-    console.error(`[onHoldRefund] booking ${bookingId}: ${err?.message || err}`);
-    return { error: err?.message || String(err) };
+    console.error(`[cardOverpaymentRefund] booking ${bookingId}: ${err?.message || err}`);
+    const out = { error: err?.message || String(err) };
+    if (queueOnFailure) out.retryId = await queueRetry(bookingId, opts, out.error);
+    return out;
   }
 }
 
-module.exports = { overpaymentAfterRemoval, refundOverpaymentAfterRemoval };
+async function queueRetry(bookingId, opts, error) {
+  try {
+    const { summary, queueOnFailure, ...payload } = opts;
+    const row = await require('../payments/refundRetryService').enqueue({ bookingId, payload, error });
+    return row?.id || null;
+  } catch (e) {
+    console.error(`[cardOverpaymentRefund] could not queue a retry for booking ${bookingId}: ${e?.message || e}`);
+    return null;
+  }
+}
+
+/**
+ * Refund after on-hold pieces come off the bill.
+ * @param {number} bookingId
+ * @param {object} opts
+ * @param {number[]} opts.holdIds   holds taken off in this round (idempotency)
+ * @param {Array<{holdId,label,amount}>} opts.lines what each returned piece took off the bill
+ * @param {object} opts.summary     paymentSummary from finalizeInvoiceDraftTotals
+ */
+async function refundOverpaymentAfterRemoval(bookingId, { holdIds = [], lines = [], summary = null } = {}) {
+  const ids = [...new Set(holdIds.map(Number).filter(Boolean))].sort((a, b) => a - b);
+  return refundCardOverpayment(bookingId, {
+    summary,
+    reason: 'On-hold items returned uncleaned',
+    why: 'the items returned uncleaned',
+    stripeType: 'onhold_removal_refund',
+    idempotencyKey: `onhold-removal-${bookingId}-${ids.join('-') || Date.now()}`,
+    note: ids.length ? `(holds ${ids.join(', ')})` : '',
+    stripeMetadata: {
+      holdIds: ids.join(','),
+      itemsReturned: (lines || []).map((l) => `${l.label} ${money(l.amount).toFixed(2)}`).join('; ').slice(0, 480),
+    },
+    emailLines: (lines || []).map((l) => ({ label: `${l.label} (returned uncleaned)`, amount: money(l.amount) })),
+  });
+}
+
+module.exports = { overpaymentAfterRemoval, cardPosition, refundCardOverpayment, refundOverpaymentAfterRemoval };

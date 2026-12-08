@@ -125,6 +125,14 @@ const ADMIN_ALERT_TYPES = {
         defaultEnabled: true,
         priority: 'high',
     },
+    payment_review: {
+        label: 'Payment Review Needed',
+        description:
+            'A paid order changed price and the difference could not be settled automatically (cash, or Stripe unreadable).',
+        category: 'payment',
+        defaultEnabled: true,
+        priority: 'high',
+    },
 };
 
 const ADMIN_ALERT_TYPE_KEYS = Object.keys(ADMIN_ALERT_TYPES);
@@ -147,6 +155,7 @@ const LEGACY_TYPE_MAP = {
     agent_approval_pending: 'agent_approval_pending',
     support_ticket: 'support_ticket',
     stripe_payment_issue: 'stripe_payment_issue',
+    payment_review: 'payment_review',
 };
 
 const PICKUP_STATUS_IDS = new Set([3, 4, 5, 6, 7]);
@@ -258,6 +267,10 @@ const DEMO_ALERT_SAMPLES = {
     stripe_payment_issue: {
         title: '[DEMO] Refund failed',
         body: '£12.00 refund on order DEMO-1001 did not go through (expired_or_canceled_card).',
+    },
+    payment_review: {
+        title: '[DEMO] Paid order changed (cash)',
+        body: 'Order DEMO-1001 was paid and its bill changed to £48.00. Settle the difference by hand.',
     },
 };
 

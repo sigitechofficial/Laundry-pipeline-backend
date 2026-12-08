@@ -2350,17 +2350,23 @@ class OrderService {
             throw new Error("Calculated total is NaN. Please check your input values.");
         }
 
+        // A bill that was already paid keeps its payment (services/payments/repriceSettlementService.js).
+        const repriceSettlement = require('../payments/repriceSettlementService');
+        const reprice = await repriceSettlement.planAfterReprice(bookingId, totals.paymentSummary);
         await billingDetails.update(
             {
-                total,
+                total: reprice.action === "balance_due" ? reprice.due : total,
                 discount: totals.existingDiscount || 0,
-                paymentStatus: "Pending",
+                ...repriceSettlement.billingFields(reprice),
                 zoneAdminCommission: finalZoneAdminCommissionAmount,
                 agentEarning: finalAgentEarningAmount,
                 serviceCharge: totals.parsedServiceCharge,
             },
             { where: { bookingId } }
         );
+        const settlement = await repriceSettlement.applyAfterReprice(bookingId, reprice, {
+            source: "admin_invoice_update",
+        });
 
         await bookingHistory.create({
             date: currentDate,
@@ -2386,6 +2392,7 @@ class OrderService {
             agentCommissionPercent,
             agentEarning: finalAgentEarningAmount,
             zoneAdminCommission: finalZoneAdminCommissionAmount,
+            paymentSettlement: { action: settlement.action, due: reprice.due ?? null, refunded: settlement.refund?.refunded ?? null },
         };
     }
 }
