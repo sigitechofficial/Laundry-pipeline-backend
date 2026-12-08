@@ -661,10 +661,14 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
         reason: 'requested_by_customer',
         idempotencyKey: `${idempotencyKey}-${alloc.key}`.slice(0, 255),
         metadata: {
+          ...Object.fromEntries(
+            Object.entries(payload.stripeMetadata || {}).map(([k, v]) => [k, String(v ?? '').slice(0, 500)])
+          ),
           bookingId: String(bookingId),
           orderTrackId: orderLabel,
-          type: 'admin_invoice_refund',
+          type: payload.stripeType || 'admin_invoice_refund',
           kind: alloc.kind,
+          reason: reason.slice(0, 200),
           adminUserId: adminUserId != null ? String(adminUserId) : '',
         },
       });
@@ -696,10 +700,28 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
             status: 'completed',
           });
         } catch (walletErr) {
-          console.error(
-            `⚠️ Customer wallet ledger failed after admin refund booking ${bookingId}:`,
-            walletErr.message
-          );
+          // One customer_refund row per order (wallets unique key): a second card bucket
+          // or a later refund on the same order adds to it, so the total stays right.
+          let merged = false;
+          if (walletErr?.name === 'SequelizeUniqueConstraintError') {
+            try {
+              const prior = await wallet.findOne({
+                where: { userId: customerId, bookingId, referenceType: 'customer_refund' },
+              });
+              if (prior) {
+                await prior.increment('amount', { by: refundedMajor });
+                merged = true;
+              }
+            } catch (_) {
+              /* logged below */
+            }
+          }
+          if (!merged) {
+            console.error(
+              `⚠️ Customer wallet ledger failed after admin refund booking ${bookingId}:`,
+              walletErr.message
+            );
+          }
         }
       }
     } catch (err) {
@@ -874,6 +896,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
     agentUserId,
     remainingRefundable: after.refundableNow,
     why: repriced ? payload.why || null : null,
+    emailLines: Array.isArray(payload.emailLines) ? payload.emailLines : [],
   });
 
   let settlement = null;
@@ -1013,6 +1036,7 @@ function notifyRefundParties({
   agentUserId,
   remainingRefundable,
   why = null, // e.g. "the items returned uncleaned" (automatic refunds)
+  emailLines = [], // [{ label, amount }] shown in the refund email
 }) {
   const orderLabel = bookingRow.orderTrackId || String(bookingRow.id);
   const amountLabel = money(amount).toFixed(2);
@@ -1046,6 +1070,31 @@ function notifyRefundParties({
         err.message
       )
     );
+  }
+
+  if (bookingRow.customerId) {
+    // Same refund by email (queued; retried by the outbox).
+    users
+      .findByPk(bookingRow.customerId, { attributes: ['id', 'email', 'firstName'] })
+      .then((customer) => {
+        if (!customer?.email) return;
+        const { enqueueEmail } = require('../email/emailOutbox');
+        return enqueueEmail('refundIssued', {
+          email: customer.email,
+          userName: customer.firstName || 'there',
+          orderNumber: orderLabel,
+          amount: `${currencySymbol}${amountLabel}`,
+          channel,
+          why: why || '',
+          lines: (emailLines || []).map((l) => ({
+            label: l.label,
+            amount: `${currencySymbol}${money(l.amount).toFixed(2)}`,
+          })),
+        });
+      })
+      .catch((err) =>
+        console.error(`[adminRefund] refund email failed booking ${bookingRow.id}:`, err.message)
+      );
   }
 
   if (agentUserId) {

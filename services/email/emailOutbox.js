@@ -25,6 +25,7 @@ const TEMPLATES = Object.freeze({
   agentRejected: (p) => require('../../helper/agentRejectedMail')(p),
   calendarUpdate: (p) => require('../../helper/calendarUpdateMail')(p),
   supportTicket: (p) => require('../../helper/supportTicketMail')(p),
+  refundIssued: (p) => require('../../helper/refundIssuedMail')(p),
 });
 
 const INTERVAL_MS = Math.max(1000, Number(process.env.EMAIL_OUTBOX_INTERVAL_MS) || 15 * 1000);

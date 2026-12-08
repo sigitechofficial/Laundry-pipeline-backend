@@ -117,6 +117,14 @@ const ADMIN_ALERT_TYPES = {
         defaultEnabled: true,
         priority: 'normal',
     },
+    stripe_payment_issue: {
+        label: 'Stripe Payment Issue',
+        description:
+            'Stripe reported a failed refund, a refund made outside the app, a failed or cancelled card payment, or a dispute.',
+        category: 'payment',
+        defaultEnabled: true,
+        priority: 'high',
+    },
 };
 
 const ADMIN_ALERT_TYPE_KEYS = Object.keys(ADMIN_ALERT_TYPES);
@@ -138,6 +146,7 @@ const LEGACY_TYPE_MAP = {
     refund_requested: 'refund_requested',
     agent_approval_pending: 'agent_approval_pending',
     support_ticket: 'support_ticket',
+    stripe_payment_issue: 'stripe_payment_issue',
 };
 
 const PICKUP_STATUS_IDS = new Set([3, 4, 5, 6, 7]);
@@ -245,6 +254,10 @@ const DEMO_ALERT_SAMPLES = {
     support_ticket: {
         title: '[DEMO] Support Ticket',
         body: 'Ticket JDC-T-10001 · Item missing · Order #DEMO-1001.',
+    },
+    stripe_payment_issue: {
+        title: '[DEMO] Refund failed',
+        body: '£12.00 refund on order DEMO-1001 did not go through (expired_or_canceled_card).',
     },
 };
 

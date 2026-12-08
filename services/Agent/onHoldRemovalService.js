@@ -220,10 +220,16 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
     let removedPieces = 0;
     const needsChoice = [];
     const removedHoldIds = [];
+    // What each piece took off the bill, for the refund email / Stripe metadata.
+    const removedLines = [];
     for (const [key, group] of groups) {
         // Holds that name their line first, each against the invoice as it is now.
         const legacy = [];
         const done = [];
+        // Piece numbers as the customer saw them, before this round moves them down.
+        const plain = (h) => (h.get ? h.get({ plain: true }) : h);
+        const firstOptions = (await lineTargets.loadLineOptions(bookingId, { keys: [key] })).get(key) || [];
+        const firstLook = new Map(group.map((h) => [h.id, lineTargets.describeHold(plain(h), firstOptions)]));
         for (const hold of group) {
             // An earlier piece of this round may have updated this hold's saved line.
             await hold.reload();
@@ -232,6 +238,7 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
             if (status === "ok" || status === "auto") {
                 // The piece, when the shop said which one and the add-ons say which pieces.
                 const pieceNo = pieceRules.effectivePieceNo(hold, option);
+                const off = lineTargets.describeHold(plain(hold), options);
                 const removed = await removePiecesFromTarget(option, onHoldPieces(hold), {
                     removeAddOnIds: lineTargets.parseAddOnIds(hold.removeAddOnIds),
                     repairItemId: hold.targetRepairItemId,
@@ -239,6 +246,14 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
                 });
                 removedPieces += removed;
                 done.push(hold.id);
+                if (removed > 0 && off?.amountOff != null) {
+                    const name = option.itemName || "Item";
+                    const seen = firstLook.get(hold.id) || off;
+                    const piece = seen.pieceKnown && seen.targetPieceNo && seen.pieceCount > 1
+                        ? ` – piece ${seen.targetPieceNo} of ${seen.pieceCount}`
+                        : removed > 1 ? ` ×${removed}` : "";
+                    removedLines.push({ holdId: hold.id, label: `${name}${piece}`, amount: Number(off.amountOff) || 0 });
+                }
                 if (removed > 0) {
                     // Other holds on the line: new add-ons, and piece numbers moved down
                     // (also when the add-ons don't say which pieces).
@@ -307,6 +322,7 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
         // Card money already taken above the new amount goes back to the card.
         refund = await require("./onHoldRemovalRefundService").refundOverpaymentAfterRemoval(bookingId, {
             holdIds: removedHoldIds,
+            lines: removedLines,
             summary: totals?.paymentSummary || null,
         });
         try {

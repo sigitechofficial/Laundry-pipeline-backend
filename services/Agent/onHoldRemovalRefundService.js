@@ -50,9 +50,10 @@ function overpaymentAfterRemoval({ held, separateTips = 0, summary }) {
  * @param {number} bookingId
  * @param {object} opts
  * @param {number[]} opts.holdIds   holds taken off in this round (idempotency)
+ * @param {Array<{holdId,label,amount}>} opts.lines what each returned piece took off the bill
  * @param {object} opts.summary     paymentSummary from finalizeInvoiceDraftTotals
  */
-async function refundOverpaymentAfterRemoval(bookingId, { holdIds = [], summary = null } = {}) {
+async function refundOverpaymentAfterRemoval(bookingId, { holdIds = [], lines = [], summary = null } = {}) {
   try {
     const { booking, billingDetails } = models();
     const row = await booking.findByPk(bookingId, {
@@ -95,6 +96,15 @@ async function refundOverpaymentAfterRemoval(bookingId, { holdIds = [], summary 
         repriced: true,
         commissionClawback,
         why: 'the items returned uncleaned',
+        // Stripe refund metadata (values are strings, max 500 chars each).
+        stripeType: 'onhold_removal_refund',
+        stripeMetadata: {
+          holdIds: ids.join(','),
+          itemsReturned: (lines || []).map((l) => `${l.label} ${money(l.amount).toFixed(2)}`).join('; ').slice(0, 480),
+          cardHeld: held.toFixed(2),
+          orderNow: required.toFixed(2),
+        },
+        emailLines: (lines || []).map((l) => ({ label: `${l.label} (returned uncleaned)`, amount: money(l.amount) })),
       },
       null
     );

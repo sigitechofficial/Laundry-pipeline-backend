@@ -125,6 +125,12 @@ app.use(cookieParser());
 
 // 3. Body parsers — JSON/urlencoded only. Multipart uploads stay on multer (not consumed here).
 const JSON_BODY_LIMIT = String(process.env.JSON_BODY_LIMIT || '1mb').trim() || '1mb';
+// Stripe webhooks need the raw body for the signature check, so before express.json.
+app.post(
+  '/webhooks/stripe',
+  express.raw({ type: 'application/json', limit: '2mb' }),
+  (req, res) => require('./services/stripe/stripeWebhookService').webhookHandler(req, res)
+);
 app.use(express.json({ limit: JSON_BODY_LIMIT }));
 app.use(express.urlencoded({ extended: true, limit: JSON_BODY_LIMIT }));
 
