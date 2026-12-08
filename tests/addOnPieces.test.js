@@ -165,6 +165,18 @@ assert.strictEqual(d.lineStatus, 'done');
 assert.strictEqual(d.pieceKnown, true);
 assert.strictEqual(d.amountOff, 17);
 
+// Item on two lines. The shop picked the piece, so the line is known: no
+// "which one should we send back?" question. Without a piece it is still asked.
+const second = T.finishOption({ ...line(), targetLineNum: 2, items: 1, addOns: [] });
+d = T.describeHold(hold({ targetPieceNo: 2 }), [line(), second]);
+assert.strictEqual(d.pieceKnown, true);
+assert.strictEqual(d.hasChoice, false);
+assert.strictEqual(d.needsLineChoice, false);
+assert.strictEqual(d.lineOptions.length, 2);
+assert.strictEqual(T.describeHold(hold(), [line(), second]).hasChoice, true);
+// Piece past the end of the line (invoice edited): not known, so ask again.
+assert.strictEqual(T.describeHold(hold({ targetPieceNo: 3 }), [line(), second]).hasChoice, true);
+
 // ── Choosing a piece ──────────────────────────────────────────────────────────
 let cols = T.targetColumns({ targetServiceRowId: 100, targetLineNum: 1, targetPieceNo: 2 }, [line()], 1);
 assert.strictEqual(cols.targetPieceNo, 2);

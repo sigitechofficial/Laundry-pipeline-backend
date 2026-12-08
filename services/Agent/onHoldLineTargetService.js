@@ -508,7 +508,9 @@ function describeHold(hold, options) {
     return {
         lineStatus: status,
         needsLineChoice: status === "changed" || status === "missing" || status === "unset",
-        hasChoice: (options || []).length > 1,
+        // The shop picked the piece on a line that still matches: the line is known,
+        // so nobody is asked "which one should we send back?".
+        hasChoice: (options || []).length > 1 && !(pieceNo != null && status === "ok"),
         target: option ? shape(option) : null,
         // What was chosen at the time; differs from target when the invoice changed.
         chosen,
