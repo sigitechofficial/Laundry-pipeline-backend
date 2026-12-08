@@ -81,13 +81,20 @@ const summaryAt = (laundry, extra = {}) => buildPaymentSummary({ laundrySubtotal
 
   // --- refund retries ---
   const retry = require('../services/payments/refundRetryService');
+  // Defaults: 6 tries, 1 minute first, ×4 each time, never more than 6 hours.
+  assert.deepStrictEqual(retry.schedule(), [1, 4, 16, 64, 256, 360]);
   assert.strictEqual(retry.backoffAfter(1), 60e3);
-  assert.strictEqual(retry.backoffAfter(2), 5 * 60e3);
+  assert.strictEqual(retry.backoffAfter(2), 4 * 60e3);
   assert.strictEqual(retry.backoffAfter(99), 6 * 60 * 60e3);
+  // Admin settings.
+  assert.deepStrictEqual(retry.schedule({ maxTries: 3, firstWaitMinutes: 10, maxWaitMinutes: 60 }), [10, 40, 60]);
+  assert.deepStrictEqual(retry.schedule({ maxTries: 2, firstWaitMinutes: 30, maxWaitMinutes: 5 }), [30, 30], 'longest wait never below the first');
+  assert.deepStrictEqual(retry.normalizeConfig({ maxTries: 0, firstWaitMinutes: 'x' }), { enabled: true, maxTries: 1, firstWaitMinutes: 1, maxWaitMinutes: 360 });
   assert.deepStrictEqual(retry.outcomeOf({ refunded: 12 }, 1, 6), { status: 'succeeded' });
   assert.deepStrictEqual(retry.outcomeOf({ skipped: 'nothing_overpaid' }, 1, 6), { status: 'succeeded' });
-  assert.deepStrictEqual(retry.outcomeOf({ error: 'Stripe down' }, 1, 6), { status: 'pending', delayMs: 5 * 60e3 });
-  assert.deepStrictEqual(retry.outcomeOf({ refunded: 5, partialFailed: true }, 2, 6), { status: 'pending', delayMs: 15 * 60e3 });
+  assert.deepStrictEqual(retry.outcomeOf({ error: 'Stripe down' }, 1, 6), { status: 'pending', delayMs: 4 * 60e3 });
+  assert.deepStrictEqual(retry.outcomeOf({ refunded: 5, partialFailed: true }, 2, 6), { status: 'pending', delayMs: 16 * 60e3 });
+  assert.deepStrictEqual(retry.outcomeOf({ error: 'x' }, 2, 6, { firstWaitMinutes: 10, maxWaitMinutes: 20 }), { status: 'pending', delayMs: 20 * 60e3 });
   assert.deepStrictEqual(retry.outcomeOf({ error: 'x' }, 6, 6), { status: 'failed' });
 
   // processDue with stubbed models: claims, recomputes, alerts once at the end.
@@ -128,6 +135,11 @@ const summaryAt = (laundry, extra = {}) => buildPaymentSummary({ laundrySubtotal
     },
   });
   stub('services/Admin/adminAlertService', { sendAdminAlert: async (a) => alerts.push(a) });
+  let settings = { autoRefundRetryEnabled: true, autoRefundMaxTries: 6, autoRefundFirstWaitMinutes: 1, autoRefundMaxWaitMinutes: 360 };
+  stub('services/Admin/runtimeSettingsService', {
+    getBoolean: async (k) => Boolean(settings[k]),
+    getInteger: async (k) => settings[k],
+  });
 
   const row = await retry.enqueue({ bookingId: 9, payload: { reason: 'Invoice lowered after payment', idempotencyKey: 'reprice-9-a' }, error: 'Stripe down' });
   assert.strictEqual(row.status, 'pending');
@@ -151,6 +163,19 @@ const summaryAt = (laundry, extra = {}) => buildPaymentSummary({ laundrySubtotal
   assert.strictEqual(row.status, 'succeeded');
   assert.strictEqual(Number(row.refundedAmount), 12);
   await assert.rejects(() => retry.retryNow(row.id, 1), /already went through/);
+  await assert.rejects(() => retry.retryNow(row.id, 1, 999), /not found/, 'row must belong to the order in the URL');
+
+  // Admin turned retries off: failed at once, admins alerted, Retry now still works.
+  settings = { ...settings, autoRefundRetryEnabled: false };
+  const off = await retry.enqueue({ bookingId: 9, payload: { reason: 'x' }, error: 'Stripe down' });
+  assert.strictEqual(off.status, 'failed');
+  assert.strictEqual(off.nextAttemptAt, null);
+  assert.strictEqual(alerts.length, 2);
+  // Admin set 2 tries: the row keeps 2.
+  settings = { ...settings, autoRefundRetryEnabled: true, autoRefundMaxTries: 2, autoRefundFirstWaitMinutes: 30 };
+  const two = await retry.enqueue({ bookingId: 10, payload: {}, error: 'e', now: new Date(0) });
+  assert.strictEqual(two.maxAttempts, 2);
+  assert.strictEqual(two.nextAttemptAt.getTime(), 30 * 60e3);
 
   console.log('repriceSettlement tests passed');
 })().catch((err) => {

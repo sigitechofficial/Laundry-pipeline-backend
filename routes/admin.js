@@ -250,6 +250,10 @@ router.get(
     asyncMiddleware(runtimeSettingsController.getRuntimeSettings)
 )
 router.get(
+    '/runtimeSettings/stripe',
+    asyncMiddleware(runtimeSettingsController.getStripeAccount)
+);
+router.get(
     '/runtimeSettings/whatsapp',
     asyncMiddleware(runtimeSettingsController.getWhatsAppStatus)
 );

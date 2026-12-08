@@ -341,6 +341,47 @@ const DEFINITIONS = {
     min: 0,
     max: 100,
   },
+  autoRefundRetryEnabled: {
+    type: "boolean",
+    label: "Automatic refunds: retry when Stripe fails",
+    description:
+      "When an automatic card refund (items returned uncleaned, invoice lowered after payment) fails, try it again later. Off = admins are alerted at once and refund by hand.",
+    group: "auto_refunds",
+    envKey: "AUTO_REFUND_RETRY_ENABLED",
+    defaultValue: true,
+  },
+  autoRefundMaxTries: {
+    type: "integer",
+    label: "Automatic refunds: tries before alerting admins",
+    description:
+      "How many more times a failed automatic refund is tried before admins are alerted to refund by hand.",
+    group: "auto_refunds",
+    envKey: "AUTO_REFUND_MAX_TRIES",
+    defaultValue: 6,
+    min: 1,
+    max: 20,
+  },
+  autoRefundFirstWaitMinutes: {
+    type: "integer",
+    label: "Automatic refunds: first wait (minutes)",
+    description:
+      "Wait after the failure before the first retry. Each later wait is 4 times longer, up to the longest wait.",
+    group: "auto_refunds",
+    envKey: "AUTO_REFUND_FIRST_WAIT_MINUTES",
+    defaultValue: 1,
+    min: 1,
+    max: 1440,
+  },
+  autoRefundMaxWaitMinutes: {
+    type: "integer",
+    label: "Automatic refunds: longest wait (minutes)",
+    description: "No wait between two retries is longer than this.",
+    group: "auto_refunds",
+    envKey: "AUTO_REFUND_MAX_WAIT_MINUTES",
+    defaultValue: 360,
+    min: 1,
+    max: 2880,
+  },
   supportTicketsEnabled: {
     type: "boolean",
     label: "Support: customers and shops can open tickets",

@@ -8,21 +8,64 @@
  * - processDue(): claims due rows with a conditional UPDATE (safe with several API
  *   processes), recomputes the overpayment from Stripe (so a refund that went through
  *   in the meantime is never repeated), refunds with a new idempotency key per try.
- * - Backoff 1m, 5m, 15m, 1h, 3h, 6h; after the last try: failed + admin alert. The admin
- *   can retry from the order (retryNow) — or refund by hand with the Refund tool.
+ * - Admin settings (Runtime checks → Automatic refunds): retry on/off, number of tries,
+ *   first wait, longest wait. Each wait is 4× the one before, capped at the longest wait
+ *   (defaults 6 tries: 1m, 4m, 16m, 64m, 256m, 6h). After the last try: failed + admin
+ *   alert. Retry off: failed + alert at once. The admin can retry from the order
+ *   (retryNow) — or refund by hand with the Refund tool.
  *
  * Models load lazily, so the scheduling maths can be tested without config/config.json.
  */
 
 const models = () => require('../../models');
 
-const BACKOFF_MS = [60e3, 5 * 60e3, 15 * 60e3, 60 * 60e3, 3 * 60 * 60e3, 6 * 60 * 60e3];
 const LOCK_MS = 2 * 60e3;
 const INTERVAL_MS = Number(process.env.REFUND_RETRY_INTERVAL_MS) || 60e3;
-const MAX_ATTEMPTS = BACKOFF_MS.length;
+const GROWTH = 4;
+const DEFAULTS = Object.freeze({ enabled: true, maxTries: 6, firstWaitMinutes: 1, maxWaitMinutes: 360 });
 
-function backoffAfter(attempts) {
-  return BACKOFF_MS[Math.min(Math.max(attempts, 1), BACKOFF_MS.length) - 1];
+/** Admin settings (runtime settings), defaults when they cannot be read. */
+async function getConfig() {
+  try {
+    const rs = require('../Admin/runtimeSettingsService');
+    const [enabled, maxTries, firstWaitMinutes, maxWaitMinutes] = await Promise.all([
+      rs.getBoolean('autoRefundRetryEnabled'),
+      rs.getInteger('autoRefundMaxTries'),
+      rs.getInteger('autoRefundFirstWaitMinutes'),
+      rs.getInteger('autoRefundMaxWaitMinutes'),
+    ]);
+    return normalizeConfig({ enabled, maxTries, firstWaitMinutes, maxWaitMinutes });
+  } catch (err) {
+    console.error(`[refundRetry] settings unavailable, using defaults: ${err?.message || err}`);
+    return { ...DEFAULTS };
+  }
+}
+
+function normalizeConfig(cfg = {}) {
+  const int = (v, d, min, max) => {
+    const n = Math.round(Number(v));
+    return Number.isFinite(n) ? Math.min(max, Math.max(min, n)) : d;
+  };
+  const firstWaitMinutes = int(cfg.firstWaitMinutes, DEFAULTS.firstWaitMinutes, 1, 1440);
+  return {
+    enabled: cfg.enabled == null ? DEFAULTS.enabled : Boolean(cfg.enabled),
+    maxTries: int(cfg.maxTries, DEFAULTS.maxTries, 1, 20),
+    firstWaitMinutes,
+    maxWaitMinutes: Math.max(firstWaitMinutes, int(cfg.maxWaitMinutes, DEFAULTS.maxWaitMinutes, 1, 2880)),
+  };
+}
+
+/** Wait before try number `attempt` (1 = first retry), in ms. */
+function backoffAfter(attempt, cfg = DEFAULTS) {
+  const c = normalizeConfig(cfg);
+  const minutes = Math.min(c.maxWaitMinutes, c.firstWaitMinutes * GROWTH ** (Math.max(1, attempt) - 1));
+  return Math.round(minutes * 60e3);
+}
+
+/** The waits in minutes, for the admin screen and logs. */
+function schedule(cfg = DEFAULTS) {
+  const c = normalizeConfig(cfg);
+  return Array.from({ length: c.maxTries }, (_, i) => backoffAfter(i + 1, c) / 60e3);
 }
 
 function parsePayload(raw) {
@@ -36,15 +79,16 @@ function parsePayload(raw) {
 }
 
 /** One try's result → what happens to the row (pure). */
-function outcomeOf(result, attempts, maxAttempts) {
+function outcomeOf(result, attempts, maxAttempts, cfg = DEFAULTS) {
   if (result && !result.error && !result.partialFailed) {
     return { status: 'succeeded' };
   }
   if (attempts >= maxAttempts) return { status: 'failed' };
-  return { status: 'pending', delayMs: backoffAfter(attempts + 1) };
+  return { status: 'pending', delayMs: backoffAfter(attempts + 1, cfg) };
 }
 
-async function enqueue({ bookingId, payload = {}, error = null, now = new Date() }) {
+async function enqueue({ bookingId, payload = {}, error = null, now = new Date(), config = null }) {
+  const cfg = config ? normalizeConfig(config) : await getConfig();
   const { refundRetry } = models();
   const { Op } = require('sequelize');
   // One open retry per order: a newer failure replaces the payload of the open one
@@ -57,16 +101,23 @@ async function enqueue({ bookingId, payload = {}, error = null, now = new Date()
     await open.update({ payload: JSON.stringify(payload), lastError: error ? String(error).slice(0, 500) : open.lastError });
     return open;
   }
-  return refundRetry.create({
+  const row = await refundRetry.create({
     bookingId,
     kind: 'card_overpayment',
-    status: 'pending',
+    status: cfg.enabled ? 'pending' : 'failed',
     attempts: 0,
-    maxAttempts: MAX_ATTEMPTS,
-    nextAttemptAt: new Date(now.getTime() + BACKOFF_MS[0]),
+    maxAttempts: cfg.maxTries,
+    nextAttemptAt: cfg.enabled ? new Date(now.getTime() + backoffAfter(1, cfg)) : null,
     payload: JSON.stringify(payload),
     lastError: error ? String(error).slice(0, 500) : null,
   });
+  // Retrying is off: the admins refund by hand (or press Retry on the order).
+  if (!cfg.enabled) {
+    const { booking } = models();
+    const bookingRow = await booking.findByPk(bookingId, { attributes: ['id', 'orderTrackId'] }).catch(() => null);
+    await alertFailed(row, bookingRow, row.lastError);
+  }
+  return row;
 }
 
 async function alertFailed(row, bookingRow, lastError) {
@@ -76,7 +127,7 @@ async function alertFailed(row, bookingRow, lastError) {
     await sendAdminAlert({
       alertType: 'stripe_payment_issue',
       title: 'Automatic refund failed',
-      body: `The automatic card refund on order ${order} failed ${row.attempts} times (${lastError || 'unknown error'}). Retry it from the order's Refunds, or refund the customer by hand.`,
+      body: `The automatic card refund on order ${order} failed${row.attempts ? ` ${Number(row.attempts) + 1} times` : ''} (${lastError || 'unknown error'}). Retry it from the order page, or refund the customer by hand.`,
       bookingId: row.bookingId,
       data: { type: 'stripe_payment_issue', refundRetryId: String(row.id), bookingId: String(row.bookingId) },
     });
@@ -112,7 +163,8 @@ async function runOne(row, now = new Date()) {
     }
   }
 
-  const outcome = outcomeOf(result, attempts, Number(row.maxAttempts) || MAX_ATTEMPTS);
+  const cfg = await getConfig();
+  const outcome = outcomeOf(result, attempts, Number(row.maxAttempts) || cfg.maxTries, cfg);
   const refunded = Number(result?.refunded) || 0;
   await row.update({
     attempts,
@@ -153,7 +205,7 @@ async function processDue(now = new Date()) {
       done.push(await runOne(row, now));
     } catch (err) {
       console.error(`[refundRetry] retry ${row.id} crashed: ${err?.message || err}`);
-      await row.update({ status: 'pending', lockedUntil: null, nextAttemptAt: new Date(now.getTime() + backoffAfter(Number(row.attempts) + 1)) }).catch(() => {});
+      await row.update({ status: 'pending', lockedUntil: null, nextAttemptAt: new Date(now.getTime() + backoffAfter(Number(row.attempts) + 1, await getConfig())) }).catch(() => {});
     }
   }
   return done;
@@ -241,9 +293,11 @@ function startRefundRetryJob() {
 }
 
 module.exports = {
-  BACKOFF_MS,
-  MAX_ATTEMPTS,
+  DEFAULTS,
+  getConfig,
+  normalizeConfig,
   backoffAfter,
+  schedule,
   outcomeOf,
   enqueue,
   processDue,

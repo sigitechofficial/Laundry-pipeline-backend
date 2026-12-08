@@ -30,6 +30,20 @@ async function getShopCapacityOverrides(req, res) {
 }
 
 /** GET /admin/runtimeSettings/whatsapp — what is set up, and the latest messages. */
+/** Which Stripe account the server uses, and the automatic refund retry plan. */
+async function getStripeAccount(req, res) {
+  const { getStripeAccountInfo } = require("../../services/stripe/stripeAccountInfo");
+  const retry = require("../../services/payments/refundRetryService");
+  const [account, config] = await Promise.all([
+    getStripeAccountInfo({ fresh: req.query?.fresh === "1" }),
+    retry.getConfig(),
+  ]);
+  return ResponseHelper.success(res, "Stripe account", {
+    account,
+    refundRetry: { ...config, scheduleMinutes: retry.schedule(config) },
+  });
+}
+
 async function getWhatsAppStatus(req, res) {
   const whatsappService = require("../../services/whatsappService");
   let recent = [];
@@ -64,4 +78,5 @@ module.exports = {
   updateRuntimeSettings,
   getShopCapacityOverrides,
   getWhatsAppStatus,
+  getStripeAccount,
 };
