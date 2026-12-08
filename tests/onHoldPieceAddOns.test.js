@@ -130,4 +130,25 @@ for (const list of [opts, known]) {
     }
 }
 
+// ── Invoice edited after the hold: never jump to a different garment ─────────
+// Wool ×1 + Stain | ×3 + Stain on pieces 1, 3 | ×2 plain. Hold on line 2 piece 1.
+{
+    const before = T.finishOptions([line(1, 1, [stain(1)]), line(2, 3, [stain(2, [1, 3])]), line(3, 2, [])]);
+    const h = holdOn(before[1], { targetPieceNo: 1 });
+    // The shop adds Crease to line 2: line 1 still has only Stain but is a 1-piece line.
+    const edited = T.finishOptions([line(1, 1, [stain(1)]), line(2, 3, [stain(2, [1, 3]), crease(1, [1])]), line(3, 2, [])]);
+    const r = T.resolveTarget(h, edited);
+    assert.strictEqual(r.status, 'changed', 'held line changed: ask, do not move to line 1');
+    assert.strictEqual(r.option.targetLineNum, 2);
+    // Line 1 removed: the held line is renumbered to line 1 and found again.
+    const renum = T.finishOptions([line(1, 3, [stain(2, [1, 3])]), line(2, 2, [])]);
+    const r2 = T.resolveTarget(h, renum);
+    assert.strictEqual(r2.status, 'ok');
+    assert.strictEqual(r2.option.targetLineNum, 1);
+    // Only the pieces of the add-on moved: still the same line.
+    const moved = T.finishOptions([line(1, 1, [stain(1)]), line(2, 3, [stain(2, [2, 3])]), line(3, 2, [])]);
+    assert.strictEqual(T.resolveTarget(h, moved).status, 'ok');
+    assert.strictEqual(T.resolveTarget(h, moved).option.targetLineNum, 2);
+}
+
 console.log('onHoldPieceAddOns.test.js: ok');

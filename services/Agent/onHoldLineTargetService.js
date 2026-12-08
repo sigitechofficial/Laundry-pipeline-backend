@@ -50,6 +50,32 @@ function addOnShape(addOns) {
         .join(",");
 }
 
+/** Add-on units per add-on id ("60:2,62:1"); the add-on side of a line's size. */
+function addOnUnits(addOns) {
+    const units = new Map();
+    for (const a of addOns || []) {
+        const id = Number(a.addOnServiceId);
+        units.set(id, (units.get(id) || 0) + (Number(a.items) || 0));
+    }
+    return [...units.entries()]
+        .sort((a, b) => a[0] - b[0])
+        .map(([id, n]) => `${id}:${n}`)
+        .join(",");
+}
+
+/**
+ * Is `option` the line a signature was taken from, now under another line number?
+ * Same quantity and the same add-on units. Old signatures without these parts match.
+ */
+function sameContent(option, sig) {
+    if (!sig) return true;
+    if (sig.items != null && Number(option.items) !== Number(sig.items)) return false;
+    if (!Array.isArray(sig.shapeIds) && Array.isArray(sig.addOns) && sig.addOns.some((a) => a.items != null)) {
+        if (addOnUnits(option.addOns) !== addOnUnits(sig.addOns)) return false;
+    }
+    return true;
+}
+
 function signatureOf(option) {
     return {
         rowId: option.targetServiceRowId,
@@ -330,7 +356,9 @@ function resolveTarget(hold, options) {
     }
     if (wantShape != null) {
         // The line moved (lines renumbered after an edit): same add-ons on the same row first.
-        const bySig = fits.filter((o) => addOnShape(o.addOns) === wantShape);
+        // Another line only counts when it is the same size with the same add-on units: a
+        // smaller line that happens to carry the same add-on is a different garment.
+        const bySig = fits.filter((o) => addOnShape(o.addOns) === wantShape && sameContent(o, sig));
         const onRow = bySig.filter((o) => o.targetServiceRowId === Number(hold.targetServiceRowId));
         if (onRow.length >= 1) return { status: "ok", option: onRow[0] };
         if (bySig.length === 1) return { status: "ok", option: bySig[0] };
