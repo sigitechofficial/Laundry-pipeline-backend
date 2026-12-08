@@ -1532,6 +1532,14 @@ class OrderService {
                     ]
                 },
                 {
+                    // Line split (e.g. 2 plain + 1 with stain removal) so Edit order
+                    // shows and saves the same lines as the shop app.
+                    model: customerSelectedServiceLine,
+                    as: 'serviceLines',
+                    required: false,
+                    attributes: ['id', 'lineNum', 'items'],
+                },
+                {
                     model: bookingPreference,
                     as: 'selectedServicePreferences',
                     required: false,
