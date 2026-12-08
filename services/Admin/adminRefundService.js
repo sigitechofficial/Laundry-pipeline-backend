@@ -583,6 +583,11 @@ function allocateAmountAcrossBuckets(preview, amount) {
 }
 
 async function issueRefund(bookingId, payload = {}, adminUserId = null) {
+  // repriced: the invoice itself already went down (e.g. on-hold pieces returned
+  // uncleaned) and its commission was recomputed. Only the shop's already
+  // credited share above the new earning is clawed back (payload.commissionClawback),
+  // the billed amounts are not touched again and the order never turns "Refunded".
+  const repriced = payload.repriced === true;
   const reason = String(payload.reason || '').trim();
   if (!reason) throw new ValidationError('Refund reason is required');
 
@@ -717,10 +722,12 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
   }
 
   const impact = livePreview.impact;
-  const commissionClawback = impact.agent.commissionClawback;
-  const platformShareClawback = impact.platform.platformShareClawback;
-  const cashCollectedReversal = impact.agent.cashCollectedReversal;
-  const extraTipClawback = impact.agent.extraTipClawback;
+  const commissionClawback = repriced
+    ? money(Math.max(0, Number(payload.commissionClawback) || 0))
+    : impact.agent.commissionClawback;
+  const platformShareClawback = repriced ? 0 : impact.platform.platformShareClawback;
+  const cashCollectedReversal = repriced ? 0 : impact.agent.cashCollectedReversal;
+  const extraTipClawback = repriced ? 0 : impact.agent.extraTipClawback;
 
   const channel =
     cardPortion > 0 && cashPortion > 0
@@ -732,7 +739,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
   const refundRow = await bookingRefund.create({
     bookingId,
     adminUserId: adminUserId || null,
-    mode: amount >= livePreview.refundableNow - 0.009 ? 'full' : 'partial',
+    mode: !repriced && amount >= livePreview.refundableNow - 0.009 ? 'full' : 'partial',
     channel,
     amount,
     currency: refundCurrency,
@@ -780,7 +787,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
   // Remaining refundable after Stripe/cash movement — full refund zeros agent share.
   const after = await buildRefundPreview(bookingId);
   const isFullRefund =
-    after.refundableNow <= 0.02 || refundRow.mode === 'full';
+    !repriced && (after.refundableNow <= 0.02 || refundRow.mode === 'full');
 
   if (isFullRefund && agentUserId) {
     const leftoverCommission = await getNetCommissionForBooking(bookingId);
@@ -809,7 +816,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
 
   // Persist billed commission = wallet net so totals cannot resurrect the refunded share.
   const billing = bookingRow.billingDetail;
-  if (billing) {
+  if (billing && !repriced) {
     const nextAgent = isFullRefund
       ? 0
       : netAgentEarning({
@@ -866,6 +873,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
     cashCollectedReversal,
     agentUserId,
     remainingRefundable: after.refundableNow,
+    why: repriced ? payload.why || null : null,
   });
 
   let settlement = null;
@@ -883,7 +891,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
     preview: livePreview,
     remainingRefundable: after.refundableNow,
     bookingStatusId:
-      after.refundableNow <= 0.02 ? REFUNDED : bookingRow.bookingStatusId,
+      !repriced && after.refundableNow <= 0.02 ? REFUNDED : bookingRow.bookingStatusId,
     settlement: settlement
       ? {
           cashDueToPlatform: money(settlement.cashDueToPlatform),
@@ -1004,6 +1012,7 @@ function notifyRefundParties({
   cashCollectedReversal,
   agentUserId,
   remainingRefundable,
+  why = null, // e.g. "the items returned uncleaned" (automatic refunds)
 }) {
   const orderLabel = bookingRow.orderTrackId || String(bookingRow.id);
   const amountLabel = money(amount).toFixed(2);
@@ -1012,7 +1021,7 @@ function notifyRefundParties({
   const customerTitle = isFull ? 'Refund issued' : 'Partial refund issued';
   const customerBody = isCash
     ? `${currencySymbol}${amountLabel} cash refund is recorded for order ${orderLabel}. Please collect it from the shop or driver.`
-    : `${currencySymbol}${amountLabel} has been refunded to your card for order ${orderLabel}. It can take a few working days to appear on your statement.`;
+    : `${currencySymbol}${amountLabel} has been refunded to your card ${why ? `for ${why} on` : 'for'} order ${orderLabel}. It can take a few working days to appear on your statement.`;
 
   const payload = {
     bookingId: String(bookingRow.id),
@@ -1045,7 +1054,9 @@ function notifyRefundParties({
     const agentTitle = `Refund on order ${orderLabel}`;
     const agentBody = isCash
       ? `Admin recorded a ${currencySymbol}${amountLabel} cash refund. Return ${currencySymbol}${cashBack} cash to the customer. Your commission on this order is reduced by ${currencySymbol}${claw}.`
-      : `Admin refunded ${currencySymbol}${amountLabel} to the customer. Your commission on this order is reduced by ${currencySymbol}${claw}.`;
+      : why
+        ? `${currencySymbol}${amountLabel} was refunded to the customer for ${why}.${Number(claw) > 0 ? ` Your commission on this order is reduced by ${currencySymbol}${claw}.` : ''}`
+        : `Admin refunded ${currencySymbol}${amountLabel} to the customer. Your commission on this order is reduced by ${currencySymbol}${claw}.`;
     sendNotification(agentUserId, agentTitle, agentBody, {
       ...payload,
       type: 'ORDER_UPDATE',

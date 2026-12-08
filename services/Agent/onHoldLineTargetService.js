@@ -403,10 +403,25 @@ function amountOffFor(option, pieces, pieceNo, removeIds) {
     const n = pieceNo ? 1 : pieces;
     let sum = (Number(option.unitPrice) || 0) * n;
     for (const a of addOnsForHold(option, pieceNo)) {
-        if (a.coversAllPieces) sum += (Number(a.price) || 0) * n;
-        else if (removeIds.includes(a.addOnServiceId)) sum += (Number(a.price) || 0) * Math.min(n, a.items);
+        sum += (Number(a.price) || 0) * addOnUnitsOff(option, a, n, removeIds);
     }
     return pieceRules.round2(sum);
+}
+
+/**
+ * How many of add-on [a] come off with [n] pieces of [option]. The whole line
+ * going takes every unit (a 1-piece line can carry "3x Stain Removal"); else one
+ * per piece it covers, or up to its count when the customer ticked it.
+ */
+function addOnUnitsOff(option, a, n, removeIds = []) {
+    const units = Number(a.items) || 0;
+    const lineItems = Number(option?.items) || 0;
+    if (a.coversAllPieces) {
+        if (lineItems > 0 && n >= lineItems) return Math.max(units, n);
+        return n;
+    }
+    if (removeIds.includes(a.addOnServiceId)) return Math.min(n, units);
+    return 0;
 }
 
 /** Piece fields of a hold's `line` (all empty when the piece is not known). */
@@ -682,6 +697,7 @@ function renumberedPiece(pieceNo, removedPieceNo, lineNow) {
 }
 
 module.exports = {
+    addOnUnitsOff,
     finishOption,
     followOwnRemoval,
     renumberedPiece,

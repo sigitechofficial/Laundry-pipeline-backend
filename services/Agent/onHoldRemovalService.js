@@ -219,6 +219,7 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
 
     let removedPieces = 0;
     const needsChoice = [];
+    const removedHoldIds = [];
     for (const [key, group] of groups) {
         // Holds that name their line first, each against the invoice as it is now.
         const legacy = [];
@@ -293,13 +294,20 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
 
         if (done.length) {
             await OnHoldConfirmation.update({ deleted: true }, { where: { id: done } });
+            removedHoldIds.push(...done);
         }
     }
 
+    let refund = null;
     if (removedPieces > 0) {
-        await invoiceManagementService.finalizeInvoiceDraftTotals({
+        const { totals } = await invoiceManagementService.finalizeInvoiceDraftTotals({
             bookingId,
             preserveInvoiceStatus: true,
+        });
+        // Card money already taken above the new amount goes back to the card.
+        refund = await require("./onHoldRemovalRefundService").refundOverpaymentAfterRemoval(bookingId, {
+            holdIds: removedHoldIds,
+            summary: totals?.paymentSummary || null,
         });
         try {
             // Garment count on the order / delivery proof follows the removal.
@@ -309,7 +317,7 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
         }
     }
 
-    return { changed: removedPieces > 0, removedPieces, needsChoice };
+    return { changed: removedPieces > 0, removedPieces, needsChoice, refund };
 }
 
 /**

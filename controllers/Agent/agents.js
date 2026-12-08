@@ -214,7 +214,7 @@ const {
     assertBookingNotCancelledForAgent,
 } = require("../../utils/assertBookingNotCancelledForAgent");
 const { redactCustomerPhone } = require("../../utils/maskPhone");
-const { buildAddOnsForTag } = require("../../utils/printLabelAddOns");
+const { buildAddOnsForTag, addOnsForPiece, lineAddOnsForTags } = require("../../utils/printLabelAddOns");
 const {
     redactCustomerForFieldStaff,
     hideShopFinanceOnBooking,
@@ -6117,7 +6117,7 @@ exports.printLabelData = async (req, res) => {
                         model: customerSelectedServiceAddOn,
                         as: 'addOns',
                         required: false,
-                        attributes: ['id', 'addOnServiceId', 'items', 'instructions'],
+                        attributes: ['id', 'addOnServiceId', 'items', 'instructions', 'pieces', 'customerSelectedServiceLineId'],
                         include: [
                             { model: addOnServices, as: 'addOnService', attributes: ['id', 'name'] }
                         ]
@@ -6134,7 +6134,7 @@ exports.printLabelData = async (req, res) => {
                                 model: customerSelectedServiceAddOn,
                                 as: 'addOns',
                                 required: false,
-                                attributes: ['id', 'addOnServiceId', 'items', 'instructions'],
+                                attributes: ['id', 'addOnServiceId', 'items', 'instructions', 'pieces'],
                                 include: [
                                     { model: addOnServices, as: 'addOnService', attributes: ['id', 'name'] }
                                 ]
@@ -6178,6 +6178,7 @@ exports.printLabelData = async (req, res) => {
 
         // Use stored line-split when present; else a single line for the whole qty.
         let lines = selectedService.serviceLines || [];
+        const hasSplitLines = lines.length > 0;
         if (!lines.length) {
             const parsedQuantity = Number(selectedService.items);
             const orderQuantity =
@@ -6194,21 +6195,28 @@ exports.printLabelData = async (req, res) => {
         }
 
         let copyIndexWithinSubCategory = 0;
-        lines.forEach((line) => {
+        lines.forEach((line, lineIndex) => {
             const parsedLineQty = Number(line.items);
             const lineQuantity =
                 Number.isFinite(parsedLineQty) && parsedLineQty > 0
                     ? Math.floor(parsedLineQty)
                     : 1;
             const piecesInLine = lineQuantity * unitsPerItem;
-            const lineAddOns =
-                line.addOns && line.addOns.length
-                    ? line.addOns
-                    : selectedService.addOns || [];
-            const { list: addOns, display: addOnsDisplay } = buildAddOnsForTag(lineAddOns);
+            // Only this line's add-ons (never another line's), and on each tag
+            // only the add-ons on that piece when the line says which pieces.
+            const lineAddOns = lineAddOnsForTags(
+                selectedService.addOns || [],
+                line,
+                lineIndex,
+                hasSplitLines
+            );
 
             for (let i = 0; i < piecesInLine; i += 1) {
                 copyIndexWithinSubCategory += 1;
+                const pieceNo = Math.floor(i / unitsPerItem) + 1;
+                const { list: addOns, display: addOnsDisplay } = buildAddOnsForTag(
+                    addOnsForPiece(lineAddOns, pieceNo)
+                );
                 rawTags.push({
                     bookingId: bookingData.id,
                     orderTrackId: bookingData.orderTrackId,
