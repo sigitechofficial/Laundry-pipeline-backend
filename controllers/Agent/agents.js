@@ -1316,9 +1316,26 @@ exports.orderDetailsById = async (req, res) => {
                 ],
             },
             {
+                // Coordinates + postcode so "Show on map" works when the order is
+                // opened from a notification (same fields as agentBookingFilters).
                 model: addressDb,
                 as: "pickupAddress",
-                attributes: ["title", "streetAddress", "district", "province"],
+                required: false,
+                attributes: ["id", "title", "streetAddress", "district", "province", "postalcode", "lat", "lng", "addressType"],
+                include: [
+                    { model: countries, attributes: ["id", "name", "shortName"] },
+                    { model: cities, attributes: ["id", "name"] },
+                ],
+            },
+            {
+                model: addressDb,
+                as: "dropOffAddress",
+                required: false,
+                attributes: ["id", "title", "streetAddress", "district", "province", "postalcode", "lat", "lng", "addressType"],
+                include: [
+                    { model: countries, attributes: ["id", "name", "shortName"] },
+                    { model: cities, attributes: ["id", "name"] },
+                ],
             },
             {
                 model: bookingStatus,
