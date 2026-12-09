@@ -54,12 +54,13 @@ function nextStatus(remaining, statusBefore) {
 }
 
 /** Push text for the customer. */
-function customerMessage({ name, orderNo, waitingLeft }) {
+function customerMessage({ name, orderNo, waitingLeft, byAdmin = false }) {
+    const who = byAdmin ? 'We' : 'The shop';
     const title = `Order #${orderNo}: ${name} is no longer on hold`;
     const body = waitingLeft > 0
-        ? `The shop took ${name} off hold. It will be cleaned as normal. ` +
+        ? `${who} took ${name} off hold. It will be cleaned as normal. ` +
           `You still have ${waitingLeft} item${waitingLeft === 1 ? '' : 's'} to answer.`
-        : `The shop took ${name} off hold. It will be cleaned as normal, nothing for you to do.`;
+        : `${who} took ${name} off hold. It will be cleaned as normal, nothing for you to do.`;
     return { title, body };
 }
 
@@ -67,10 +68,12 @@ function createOnHoldWithdrawService(overrides = {}) {
     const deps = { ...defaultDeps(), ...overrides };
 
     /**
-     * @param {{ bookingId: number, onHoldId: number, actorUserId?: number }} input
+     * The office (byAdmin) may also take off a hold the customer has already answered,
+     * as long as the shop has not dealt with it yet (order On hold or Issue resolving).
+     * @param {{ bookingId: number, onHoldId: number, actorUserId?: number, byAdmin?: boolean }} input
      * @returns {Promise<{ bookingStatusId: number, remaining: number, waiting: number }>}
      */
-    async function withdraw({ bookingId, onHoldId, actorUserId = null }) {
+    async function withdraw({ bookingId, onHoldId, actorUserId = null, byAdmin = false }) {
         const { models } = deps;
         const { OnHoldConfirmation, booking, bookingHistory, sequelize } = models;
         const bId = Number(bookingId);
@@ -97,12 +100,16 @@ function createOnHoldWithdrawService(overrides = {}) {
                 lock: { level: t.LOCK.UPDATE, of: OnHoldConfirmation },
             });
             if (!hold) throw deps.notFoundError('This on-hold item was not found on the order');
-            if (Number(order.bookingStatusId) !== ON_HOLD) {
+            const current = Number(order.bookingStatusId);
+            const allowed = byAdmin ? [ON_HOLD, ANSWERED] : [ON_HOLD];
+            if (!allowed.includes(current)) {
                 throw deps.validationError(
-                    'This hold can no longer be removed: the order is not waiting for the customer'
+                    byAdmin
+                        ? 'This hold can no longer be removed: the order is not on hold any more'
+                        : 'This hold can no longer be removed: the order is not waiting for the customer'
                 );
             }
-            if (isTrue(hold.responseConformation)) {
+            if (!byAdmin && isTrue(hold.responseConformation)) {
                 throw deps.validationError(
                     'The customer has already answered this item, so it can\'t be removed. Ask the office if it needs changing.'
                 );
@@ -132,7 +139,7 @@ function createOnHoldWithdrawService(overrides = {}) {
                 statusBefore = last ? Number(last.bookingStatusId) : null;
             }
             const status = nextStatus(remaining, statusBefore);
-            if (status !== ON_HOLD) {
+            if (status !== current) {
                 await booking.update({ bookingStatusId: status }, { where: { id: bId }, transaction: t });
                 const { date, time } = await deps.bookingWallClockNow(bId);
                 await bookingHistory.create(
@@ -144,7 +151,7 @@ function createOnHoldWithdrawService(overrides = {}) {
         });
 
         deps.log(
-            `[onHold] hold ${hId} on booking ${bId} withdrawn by user ${actorUserId ?? '?'}; ` +
+            `[onHold] hold ${hId} on booking ${bId} withdrawn by ${byAdmin ? 'admin' : 'user'} ${actorUserId ?? '?'}; ` +
             `status now ${result.status}, ${result.remaining} hold(s) left`
         );
 
@@ -153,6 +160,7 @@ function createOnHoldWithdrawService(overrides = {}) {
                 name: result.name,
                 orderNo: result.order.orderTrackId || bId,
                 waitingLeft: result.waiting,
+                byAdmin,
             });
             const data = { bookingId: bId, driverId: result.order.driverId };
             // Items still to answer: the app opens the on-hold sheet again.

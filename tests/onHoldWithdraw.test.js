@@ -141,6 +141,27 @@ async function run() {
     await refuses({ holds: [{ id: 1 }] }, { bookingId: 500, onHoldId: 0 }, /required/);
     await refuses({ holds: [{ id: 1 }] }, { bookingId: 501, onHoldId: 1 }, /Order not found/);
 
+    // Office (admin): may take off an answered hold while the shop hasn't dealt with it.
+    {
+        const { db, svc, pushes } = setup({
+            status: 22,
+            holds: [{ id: 1, responseConformation: true }, { id: 2, responseConformation: true }],
+            history: [11, 18, 22],
+        });
+        const out = await svc.withdraw({ bookingId: 500, onHoldId: 1, byAdmin: true });
+        assert.deepEqual(out, { bookingStatusId: 22, remaining: 1, waiting: 0 });
+        assert.equal(db.history.length, 3, 'still Issue resolving: no new history row');
+        assert.match(pushes[0][2], /^We took Silk Dress off hold/);
+    }
+    {
+        const { db, svc } = setup({ status: 22, holds: [{ id: 1, responseConformation: true }], history: [10, 18, 22] });
+        const out = await svc.withdraw({ bookingId: 500, onHoldId: 1, byAdmin: true });
+        assert.equal(out.bookingStatusId, 10);
+        assert.equal(db.booking.bookingStatusId, 10);
+    }
+    await refuses({ status: 11, holds: [{ id: 1 }] }, { bookingId: 500, onHoldId: 1, byAdmin: true }, /not on hold any more/);
+    await refuses({ status: 22, holds: [{ id: 1, deleted: true, responseConformation: true }] }, { bookingId: 500, onHoldId: 1, byAdmin: true }, /already finished/);
+
     // A failing push never undoes the removal.
     {
         const { db, svc } = setup({ holds: [{ id: 1 }], history: [11, 18], pushFails: true });

@@ -93,6 +93,8 @@ function toAdminOnHoldItem(row) {
         handledByShop: Boolean(r.deleted),
         // Which piece of its invoice line (null = not known).
         targetPieceNo: r.targetPieceNo != null ? Number(r.targetPieceNo) || null : null,
+        // What "don't clean" took off the bill (saved since 2026-12-09; null before / not removed).
+        removal: require('./onHoldRemovalRecord').readRemovalRecord(r),
     };
 }
 
