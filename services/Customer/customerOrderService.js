@@ -3599,6 +3599,49 @@ class CustomerOrderService {
     }
 
     /**
+     * Add-on services for the customer's price estimate (registered or guest).
+     * Same list and prices the shop app gets (GET /agent/getAllAddOnServices):
+     * active add-ons in active add-on categories, the zone's on/off and price
+     * overrides, offers. The zone comes from zoneId or lat/lng, as serviceDetail.
+     */
+    async addOnServicesForEstimate(data = {}) {
+        const { lat, lng, zoneId: requestedZoneId } = data;
+        const catalogZoneId = await zoneCatalogService.resolveCatalogZoneId({
+            lat,
+            lng,
+            zoneId: requestedZoneId,
+        });
+        const rows = await addOnServicesService.getAllAddOnServices({
+            activeOnly: true,
+            zoneId: catalogZoneId,
+        });
+        // DECIMAL columns can come back as text (MariaDB on stage/live).
+        const money = (v) => {
+            if (v === null || v === undefined || v === '') return null;
+            const n = Number(v);
+            return Number.isFinite(n) ? n : null;
+        };
+        const addOns = (rows || []).map((row) => ({
+            id: row.id,
+            name: row.name,
+            price: money(row.price) ?? 0,
+            addOnCategoryId: row.addOnCategoryId ?? null,
+            category: row.category
+                ? { id: row.category.id, name: row.category.name, status: row.category.status }
+                : null,
+            subCategoryIds: Array.isArray(row.subCategoryIds) ? row.subCategoryIds : [],
+            originalPrice: money(row.originalPrice),
+            saving: money(row.saving),
+            hasDiscount: Boolean(row.hasDiscount),
+            appliedDiscount: row.appliedDiscount ?? null,
+        }));
+        return {
+            message: 'Add-on services',
+            data: { addOns, catalogZoneId, pricesFinal: Boolean(catalogZoneId) },
+        };
+    }
+
+    /**
      * Get Service Detail by ID
      * @param {Object} data - Request data
      * @returns {Object} - Result object with service details
@@ -3697,6 +3740,12 @@ class CustomerOrderService {
                                 status: plainSubCat.status,
                                 price: plainSubCat.price,
                                 unitCount: plainSubCat.unitCount ?? null,
+                                description: plainSubCat.description || null,
+                                // Same offer details the shop app shows (price above is already the offer price).
+                                originalPrice: plainSubCat.originalPrice ?? null,
+                                saving: plainSubCat.saving ?? null,
+                                hasDiscount: Boolean(plainSubCat.hasDiscount),
+                                appliedDiscount: plainSubCat.appliedDiscount ?? null,
                             };
                         }
                     ),

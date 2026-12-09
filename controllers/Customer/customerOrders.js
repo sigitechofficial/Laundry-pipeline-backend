@@ -274,6 +274,15 @@ async function serviceDetail(req, res) {
 }
 
 /*
+ *  Add-on services for the customer's price estimate (registered or guest)
+ */
+async function addOnServicesForEstimate(req, res) {
+    const { lat, lng, zoneId } = req.query;
+    const result = await customerOrderService.addOnServicesForEstimate({ lat, lng, zoneId });
+    return ResponseHelper.success(res, result.message, result.data);
+}
+
+/*
  *  Customer Addresses
  */
 async function customerAddresses(req, res) {
@@ -1135,6 +1144,7 @@ module.exports = {
     //---------Services----------//
     allServices,
     serviceDetail,
+    addOnServicesForEstimate,
     //---Customer Addresses----//
     customerAddresses,
     updateBookingUpfrontAmount,

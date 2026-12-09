@@ -161,6 +161,8 @@ router.patch('/customerUpdateResponse',validateAccessToken,asyncMiddleware(custo
 router.get('/allServices',asyncMiddleware(customerOtherController.allServices))
 //Get Specific Service Detail (registered or guest)
 router.get('/serviceDetail',asyncMiddleware(customerOtherController.serviceDetail))
+// Add-on services with zone prices, for the price estimate (registered or guest)
+router.get('/addOnServices',asyncMiddleware(customerOtherController.addOnServicesForEstimate))
 // Public support contact (email, phone, help URL, hours) — from DB
 router.get('/supportContact', asyncMiddleware(async (req, res) => {
     req.query.audience = req.query.audience || 'customer';
