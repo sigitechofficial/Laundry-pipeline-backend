@@ -34,15 +34,26 @@ function buildInvoiceBill(ps = {}, facts = {}) {
   const isCash = ps.paymentType === 'cash';
 
   const laundry = round(os.laundrySubtotal ?? ps.laundrySubtotal);
-  const topUp = round(os.minimumAdjustment);
   const serviceFee = round(os.serviceFee);
   const tip = round(os.driverTip);
-  const totalBefore = round(os.totalOrderAmount);
   const allDiscounts = round(os.discount);
   const credit = Math.min(round(facts.creditUsed), allDiscounts);
   const discount = round(allDiscounts - credit);
-  const totalAfter = round(Math.max(0, totalBefore - allDiscounts));
   const paidAtBooking = isCash ? 0 : round(paid.totalPaid);
+  // Card: the minimum order is paid at booking and kept when the laundry comes to
+  // less (it is not refunded), so the summary has no top-up for it. Show the part
+  // of the minimum that is kept as the top-up, so the bill adds up to what the
+  // customer pays — never more than what was paid at booking above the total.
+  const summaryTotalAfter = round(Math.max(0, round(os.totalOrderAmount) - allDiscounts));
+  const prepaidTopUp = !isCash && !facts.closed && paidAtBooking > 0
+    ? round(Math.max(0, Math.min(
+        round(paid.minimumOrderPayment) - laundry - round(os.minimumAdjustment),
+        paidAtBooking - summaryTotalAfter
+      )))
+    : 0;
+  const topUp = round(round(os.minimumAdjustment) + prepaidTopUp);
+  const totalBefore = round(round(os.totalOrderAmount) + prepaidTopUp);
+  const totalAfter = round(summaryTotalAfter + prepaidTopUp);
   const paidLater = round(ps.paidLater?.totalPaid);
   const leftToPay = round(ps.amountDueNow);
 

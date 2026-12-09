@@ -76,12 +76,54 @@ const GBP = { currency: 'GBP', currencySymbol: '£' };
   assert.strictEqual(closed.note, 'This offer was worth £60.00, more than this bill, so the discount is £40.00 and covers what was left to pay.');
 }
 
-// Card laundry below the minimum: paid at booking is more than the total
+// Card laundry below the minimum: the minimum paid at booking is kept, shown as
+// the top-up so the bill adds up to what was paid (no note needed).
 {
   const ps = buildPaymentSummaryForBooking('card', { ...GBP, laundrySubtotal: 12, serviceFee: 10, minimumOrderPayment: 20, driverTip: 0, discount: 0 });
   const bill = buildInvoiceBill(ps);
+  assert.deepStrictEqual(keys(bill), ['laundry', 'minimumTopUp', 'serviceFee', 'total', 'paidAtBooking', 'leftToPay']);
+  assert.strictEqual(line(bill, 'minimumTopUp').amount, 8);
+  assert.strictEqual(line(bill, 'total').amount, 30);
+  assert.strictEqual(line(bill, 'paidAtBooking').amount, 30);
   assert.strictEqual(bill.leftToPay, 0);
-  assert.match(bill.note, /minimum order \(£20\.00\) is the least an order costs/);
+  assert.strictEqual(bill.note, null);
+}
+
+// Card order just created (no laundry yet): £20 minimum + £10 fee = £30 paid
+{
+  const ps = buildPaymentSummaryForBooking('card', { ...GBP, laundrySubtotal: 0, serviceFee: 10, minimumOrderPayment: 20, driverTip: 0, discount: 0 });
+  const bill = buildInvoiceBill(ps);
+  assert.strictEqual(line(bill, 'laundry').amount, 0);
+  assert.strictEqual(line(bill, 'minimumTopUp').amount, 20);
+  assert.strictEqual(line(bill, 'total').amount, 30);
+  assert.strictEqual(bill.leftToPay, 0);
+  assert.strictEqual(bill.note, null);
+}
+
+// Card with a prepaid tip: the tip is not part of the minimum
+{
+  const ps = buildPaymentSummaryForBooking('card', { ...GBP, laundrySubtotal: 7, serviceFee: 10, minimumOrderPayment: 20, driverTip: 2, prepaidDriverTip: 2, discount: 0 });
+  const bill = buildInvoiceBill(ps);
+  assert.strictEqual(line(bill, 'minimumTopUp').amount, 13);
+  assert.strictEqual(line(bill, 'total').amount, 32);
+  assert.strictEqual(bill.leftToPay, 0);
+}
+
+// Card laundry at or above the minimum: no top-up
+{
+  const ps = buildPaymentSummaryForBooking('card', { ...GBP, laundrySubtotal: 28, serviceFee: 10, minimumOrderPayment: 20, driverTip: 0, discount: 0 });
+  const bill = buildInvoiceBill(ps);
+  assert.strictEqual(line(bill, 'minimumTopUp'), undefined);
+  assert.strictEqual(line(bill, 'total').amount, 38);
+  assert.strictEqual(bill.leftToPay, 8);
+}
+
+// Cancelled card order: the cancellation decides what is kept, no top-up shown
+{
+  const ps = buildPaymentSummaryForBooking('card', { ...GBP, laundrySubtotal: 0, serviceFee: 10, minimumOrderPayment: 20, driverTip: 0, discount: 0 });
+  const bill = buildInvoiceBill(ps, { closed: true });
+  assert.strictEqual(line(bill, 'minimumTopUp'), undefined);
+  assert.strictEqual(line(bill, 'total').amount, 10);
 }
 
 // Paid invoice balance shows as its own line; worth unknown (old order) → no note
