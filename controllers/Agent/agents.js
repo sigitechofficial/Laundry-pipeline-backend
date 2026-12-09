@@ -4478,7 +4478,7 @@ exports.invoiceCreation = async (req, res) => {
             {
                 model: OnHoldConfirmation,
                 required: false,
-                attributes: ["id", "description", "serviceId", "subCategoryId", "bookingId", "onHoldImg", "customerResponse", "responseConformation", "deleted", "noOfItems", "customerNote", "returnReasonCode"],
+                attributes: ["id", "description", "serviceId", "subCategoryId", "bookingId", "onHoldImg", "customerResponse", "responseConformation", "deleted", "noOfItems", "customerNote", "returnReasonCode", "resolvedAt"],
                 include: [
                     { model: service, attributes: ["id", "name"] },
                     { model: subCategories, attributes: ["id", "name", "price"] },
@@ -5268,6 +5268,20 @@ exports.setOnHoldLine = async (req, res) => {
 /*
  * Agent Update Status To issue resoved
  */
+/*
+ * The shop takes back an on-hold item it put on hold by mistake (only while the
+ * customer hasn't answered it). Body: { bookingId, onHoldId }.
+ */
+exports.withdrawOnHold = async (req, res) => {
+    const onHoldWithdrawService = require("../../services/Agent/onHoldWithdrawService");
+    const result = await onHoldWithdrawService.withdraw({
+        bookingId: req.body?.bookingId,
+        onHoldId: req.body?.onHoldId,
+        actorUserId: actorUserIdFromReq(req),
+    });
+    return ResponseHelper.success(res, "On-hold item removed", result);
+}
+
 exports.agentIssueResolved = async (req, res) => {
     const { bookingId } = req.params;
 
