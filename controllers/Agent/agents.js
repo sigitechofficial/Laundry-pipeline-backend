@@ -3489,14 +3489,7 @@ exports.laundryWashCompleted = async (req, res) => {
         bookingStatusId: 12,
         bookingId: bookingId,
     });
-    const customerId = bookingCheck.customerId;
-    let title = "Laundry Has Been Washed At Shop";
-    let body = "Your laundry has been washed at the shop";
-    let data = {
-        bookingId: bookingId,
-        driverId: bookingCheck.driverId,
-    }
-    sendNotification(customerId, title, body, data);
+    // No customer push here: the customer is told when the order goes out for delivery.
     return ResponseHelper.success(res, "Laundry Has Been Washed At Shop", {
         bookingId: Number(bookingId),
         bookingStatusId: 12,
