@@ -19,6 +19,7 @@ const {
 // (customer + agent), Cancelled — see constants/bookingStatusIds.js.
 const { PENDING_EXCLUDED_SQL } = require('../../constants/bookingStatusIds');
 const { shopCollectedNetRevenueSql } = require('../../utils/shopCollectedRevenue');
+const { sumRefundsByBooking } = require('../../utils/refundKinds');
 const { presentShopOrderFinance } = require('../../utils/shopOrderFinance');
 const { summarizeOrderPunctuality } = require('../../utils/bookingPunctuality');
 
@@ -590,18 +591,11 @@ class ShopManagementService {
                             bookingId: { [Op.in]: bookingIds },
                             status: { [Op.in]: ['succeeded', 'partial_failed'] },
                         },
-                        attributes: ['bookingId', 'amount'],
+                        attributes: ['bookingId', 'amount', 'idempotencyKey'],
                         raw: true,
                     })
                     : [];
-                const refundedByBooking = new Map();
-                for (const row of refundRows) {
-                    const bookingId = Number(row.bookingId);
-                    refundedByBooking.set(
-                        bookingId,
-                        (refundedByBooking.get(bookingId) || 0) + Number(row.amount || 0)
-                    );
-                }
+                const refundedByBooking = sumRefundsByBooking(refundRows);
                 const mappedOrders = orderRows.map((row) => {
                     const plain = typeof row.get === 'function' ? row.get({ plain: true }) : row;
                     const finance = presentShopOrderFinance(

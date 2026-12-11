@@ -1,5 +1,6 @@
 "use strict";
 
+const { refundJoinSql, billGrossSql } = require("../../utils/refundKinds");
 const sequelize = require("../../models").sequelize;
 const { booking, billingDetails, bookingRefund, tip } = require("../../models");
 const {
@@ -18,15 +19,7 @@ const T = {
   tips: tip.getTableName(),
 };
 
-const REFUND_JOIN = `
-    LEFT JOIN (
-      SELECT bookingId, SUM(amount) AS refunded
-      FROM \`${T.refunds}\`
-      WHERE status IN ('succeeded', 'partial_failed')
-        AND deletedAt IS NULL
-      GROUP BY bookingId
-    ) rf ON rf.bookingId = b.id
-`;
+const REFUND_JOIN = refundJoinSql(T.refunds);
 // Booking-time tips only (post_complete = extra tip, settled on its own rail).
 const TIP_JOIN = `
     LEFT JOIN (
@@ -37,7 +30,7 @@ const TIP_JOIN = `
     ) tp ON tp.bookingId = b.id
 `;
 const NET_GROSS =
-  "GREATEST(0, COALESCE(bd.total, b.orderAmount, 0) - COALESCE(rf.refunded, 0))";
+  `GREATEST(0, ${billGrossSql()} - COALESCE(rf.refunded, 0))`;
 const STILL = `${NET_GROSS} > 0.02`;
 const BOOKING_TIP = "COALESCE(tp.bookingTip, 0)";
 // Full invoice value (laundry + service fee + booking tip) before discount /

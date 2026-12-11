@@ -39,6 +39,7 @@ const { REFUNDED } = require('../../constants/bookingStatusIds');
 const { netAgentEarning } = require('../../utils/agentEarningNet');
 const { zoneCurrency } = require('../../utils/zoneCurrency');
 const { Op } = require('sequelize');
+const { isRepricedRefund } = require('../../utils/refundKinds');
 
 function money(n) {
   const v = parseFloat(n || 0);
@@ -950,6 +951,8 @@ function publicRefundItem(row) {
     reason: row.reason || null,
     createdAt: row.createdAt,
     status: row.status,
+    // Overpayment given back after the bill itself went down (already off the bill).
+    repriced: isRepricedRefund(row),
   };
 }
 
@@ -969,11 +972,15 @@ async function getPublicRefundSummary(bookingId, options = {}) {
       'reason',
       'createdAt',
       'status',
+      'idempotencyKey',
     ],
     order: [['id', 'DESC']],
   });
   const history = rows.map(publicRefundItem);
   const totalRefunded = money(history.reduce((s, r) => s + r.amount, 0));
+  const repricedRefunded = money(
+    history.reduce((s, r) => s + (r.repriced ? r.amount : 0), 0)
+  );
   const bookingStatusId = Number(options.bookingStatusId || 0);
   const isFullyRefunded =
     bookingStatusId === REFUNDED ||
@@ -981,6 +988,9 @@ async function getPublicRefundSummary(bookingId, options = {}) {
     (totalRefunded > 0 && Number(options.refundableNow) <= 0.02);
   return {
     totalRefunded,
+    // Split of totalRefunded: overpayment after the bill went down vs refunds off the bill.
+    repricedRefunded,
+    otherRefunded: money(totalRefunded - repricedRefunded),
     count: history.length,
     hasRefund: totalRefunded > 0.009 || history.length > 0,
     isFullyRefunded,

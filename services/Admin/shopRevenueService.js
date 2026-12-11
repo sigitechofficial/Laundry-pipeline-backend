@@ -1,5 +1,6 @@
 "use strict";
 
+const { refundJoinSql, billGrossSql, sumRefundsByBooking } = require("../../utils/refundKinds");
 const { Op } = require("sequelize");
 const sequelize = require("../../models").sequelize;
 const {
@@ -40,17 +41,9 @@ const T = {
   refunds: bookingRefund.getTableName(),
 };
 
-const REFUND_JOIN = `
-    LEFT JOIN (
-      SELECT bookingId, SUM(amount) AS refunded
-      FROM \`${T.refunds}\`
-      WHERE status IN ('succeeded', 'partial_failed')
-        AND deletedAt IS NULL
-      GROUP BY bookingId
-    ) rf ON rf.bookingId = b.id
-`;
+const REFUND_JOIN = refundJoinSql(T.refunds);
 const NET_GROSS =
-  "GREATEST(0, COALESCE(bd.total, b.orderAmount, 0) - COALESCE(rf.refunded, 0))";
+  `GREATEST(0, ${billGrossSql()} - COALESCE(rf.refunded, 0))`;
 const STILL_COLLECTED = `${NET_GROSS} > 0.02`;
 const DRIVER_PAY =
   "(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0))";
@@ -381,18 +374,11 @@ async function loadOrders(addressId, range, page, limit) {
           bookingId: { [Op.in]: bookingIds },
           status: { [Op.in]: ["succeeded", "partial_failed"] },
         },
-        attributes: ["bookingId", "amount"],
+        attributes: ["bookingId", "amount", "idempotencyKey"],
         raw: true,
       })
     : [];
-  const refundedByBooking = new Map();
-  for (const row of refundRows) {
-    const bookingId = Number(row.bookingId);
-    refundedByBooking.set(
-      bookingId,
-      money((refundedByBooking.get(bookingId) || 0) + money(row.amount))
-    );
-  }
+  const refundedByBooking = sumRefundsByBooking(refundRows);
 
   const totalPages = count > 0 ? Math.ceil(count / limit) : 0;
   return {

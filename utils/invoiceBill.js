@@ -24,7 +24,8 @@ const money = (sym, n) => `${sym}${round(n).toFixed(2)}`;
  * @returns {{ currency: string, currencySymbol: string, lines: Array<{ key: string,
  *   label: string, amount: number, sign: '+'|'-'|null, strong: boolean }>,
  *   leftToPay: number, nothingToPay: boolean, status: string, note: string|null,
- *   offer: { worth: number, applied: number }|null }}
+ *   offer: { worth: number, applied: number }|null, totals: { minimumTopUp: number,
+ *   keptMinimum: number, beforeDiscount: number, afterDiscount: number } }}
  */
 function buildInvoiceBill(ps = {}, facts = {}) {
   const currency = requireCurrencyCode(ps.currency, 'buildInvoiceBill');
@@ -151,6 +152,13 @@ function buildInvoiceBill(ps = {}, facts = {}) {
     status,
     note: notes.length ? notes.join(' ') : null,
     offer: worth != null && applied > 0 ? { worth, applied } : null,
+    // Totals as shown on the bill (top-up included), for admin money views.
+    totals: {
+      minimumTopUp: topUp,
+      keptMinimum: prepaidTopUp,
+      beforeDiscount: totalBefore,
+      afterDiscount: totalAfter,
+    },
   };
 }
 

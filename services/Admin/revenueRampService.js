@@ -118,7 +118,77 @@ async function claimSplit({ transaction, laundryShopId, zoneId, live }) {
   return percentsForStep(step, live);
 }
 
+/**
+ * Shops on the new-shop ramp: how many of their three ramp orders are used, and which
+ * orders used them. Order counts are never given back (a cancelled order keeps its step).
+ */
+async function listShops() {
+  const models = require('../../models');
+  const { addressDb, bussinessInformation, zone, booking, bookingStatus, sequelize } = models;
+  const T = {
+    address: addressDb.getTableName(),
+    business: bussinessInformation.getTableName(),
+    zone: zone.getTableName(),
+    booking: booking.getTableName(),
+    status: bookingStatus.getTableName(),
+  };
+  const [shops] = await sequelize.query(
+    `SELECT a.id AS shopAddressId, a.zoneId, z.name AS zoneName,
+            COALESCE(a.revenueRampOrdersTaken, 0) AS ordersTaken, a.createdAt,
+            (SELECT bi.shopName FROM \`${T.business}\` bi
+              WHERE bi.shopAddressId = a.id AND bi.deletedAt IS NULL
+              ORDER BY bi.id ASC LIMIT 1) AS shopName
+       FROM \`${T.address}\` a
+       LEFT JOIN \`${T.zone}\` z ON z.id = a.zoneId
+      WHERE a.revenueRampEligible = 1 AND a.deletedAt IS NULL
+      ORDER BY a.createdAt DESC, a.id DESC
+      LIMIT 500`
+  );
+  const ids = shops.map((s) => Number(s.shopAddressId));
+  let orders = [];
+  if (ids.length) {
+    [orders] = await sequelize.query(
+      `SELECT b.id AS bookingId, b.orderTrackId, b.laundryShopId, b.revenueRampStep AS step,
+              b.bookingStatusId, st.title AS statusName, b.createdAt
+         FROM \`${T.booking}\` b
+         LEFT JOIN \`${T.status}\` st ON st.id = b.bookingStatusId
+        WHERE b.laundryShopId IN (:ids) AND b.revenueRampStep IN (1, 2, 3)
+          AND b.deletedAt IS NULL
+        ORDER BY b.revenueRampStep ASC, b.id ASC`,
+      { replacements: { ids } }
+    );
+  }
+  const settings = await getSettings();
+  return {
+    enabled: Boolean(settings?.enabled),
+    shops: shops.map((s) => {
+      const taken = Math.max(0, Number(s.ordersTaken) || 0);
+      return {
+        shopAddressId: Number(s.shopAddressId),
+        shopName: s.shopName || null,
+        zoneId: s.zoneId != null ? Number(s.zoneId) : null,
+        zoneName: s.zoneName || null,
+        ordersTaken: Math.min(taken, 3),
+        rampOrdersLeft: Math.max(0, 3 - taken),
+        finished: taken >= 3,
+        joinedAt: s.createdAt,
+        orders: orders
+          .filter((o) => Number(o.laundryShopId) === Number(s.shopAddressId))
+          .map((o) => ({
+            bookingId: Number(o.bookingId),
+            orderTrackId: o.orderTrackId || null,
+            step: Number(o.step),
+            bookingStatusId: Number(o.bookingStatusId),
+            statusName: o.statusName || null,
+            createdAt: o.createdAt,
+          })),
+      };
+    }),
+  };
+}
+
 module.exports = {
+  listShops,
   getSettings,
   updateSettings,
   markNewShopIfCovered,

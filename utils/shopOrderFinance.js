@@ -12,8 +12,19 @@ function presentShopOrderFinance(plain, refundedAmount = 0) {
   const bill = plain.billingDetail || {};
   const drivers =
     money(bill.pickupDriverEarning) + money(bill.deliveryDriverEarning);
-  const billedGross = money(bill.total != null ? bill.total : plain.orderAmount);
-  const refunded = money(refundedAmount);
+  // refundedAmount: a number (every refund taken off the bill), or
+  // { refunded, repricedRefunded } from utils/refundKinds.sumRefundsByBooking.
+  // A repriced refund (on-hold pieces returned uncleaned) is already off the bill, and the
+  // invoice writer then left the £0 balance in bill.total: use the order value instead.
+  const split =
+    refundedAmount && typeof refundedAmount === 'object'
+      ? refundedAmount
+      : { refunded: refundedAmount, repricedRefunded: 0 };
+  const repriced = money(split.repricedRefunded) > 0;
+  const billedGross = repriced
+    ? money(Math.max(money(bill.total), money(plain.orderAmount)))
+    : money(bill.total != null ? bill.total : plain.orderAmount);
+  const refunded = money(split.refunded);
   const gross = money(Math.max(0, billedGross - refunded));
   const fullyRefunded = gross <= 0.02;
   const serviceCharge = money(bill.serviceCharge);

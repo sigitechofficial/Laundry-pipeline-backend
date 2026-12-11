@@ -13,7 +13,13 @@ async function updateRevenueRampPolicy(req, res) {
   return ResponseHelper.success(res, 'New-shop revenue ramp saved', data);
 }
 
+async function getRevenueRampShops(req, res) {
+  const data = await revenueRampService.listShops();
+  return ResponseHelper.success(res, 'Shops on the new-shop revenue ramp', data);
+}
+
 module.exports = {
+  getRevenueRampShops,
   getRevenueRampPolicy,
   updateRevenueRampPolicy,
 };

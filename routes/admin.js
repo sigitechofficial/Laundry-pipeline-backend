@@ -266,6 +266,10 @@ router.put(
     asyncMiddleware(runtimeSettingsController.updateRuntimeSettings)
 )
 router.get(
+    '/revenueRampPolicy/shops',
+    asyncMiddleware(revenueRampController.getRevenueRampShops)
+)
+router.get(
     '/revenueRampPolicy',
     asyncMiddleware(revenueRampController.getRevenueRampPolicy)
 )

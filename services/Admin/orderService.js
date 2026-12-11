@@ -1297,6 +1297,8 @@ class OrderService {
             });
             enriched.refundSummary = {
                 totalRefunded: enriched.refunds.totalRefunded,
+                repricedRefunded: enriched.refunds.repricedRefunded,
+                otherRefunded: enriched.refunds.otherRefunded,
                 count: enriched.refunds.count,
                 hasRefund: enriched.refunds.hasRefund,
                 isFullyRefunded: enriched.refunds.isFullyRefunded,
