@@ -4,7 +4,9 @@
  * Preferred-shop resolution for a returning customer.
  *
  * The shop that last completed an order for this customer gets a private
- * head-start window before the booking is broadcast to the whole zone. If that
+ * head-start window before the booking is broadcast to the whole zone, once it
+ * has completed at least `preferredShopMinCompletedOrders` (runtime setting,
+ * default 2) of this customer's orders in the zone. If that
  * shop cannot take the job — admin restricted it, it is closed, blocked, or no
  * longer offers the selected services — we walk back through the customer's
  * earlier completed orders instead of jumping straight to a full broadcast.
@@ -27,9 +29,13 @@ const shopAssignmentPolicyService = require('./Admin/shopAssignmentPolicyService
 
 const COMPLETED_STATUS_ID = 17;
 
-/** How far back through completed orders we look for a usable shop. */
-const HISTORY_LOOKBACK_ROWS = 40;
+/**
+ * How many completed orders we read to count each shop's jobs for the
+ * customer (one small column per row).
+ */
+const HISTORY_LOOKBACK_ROWS = 500;
 const MAX_CANDIDATE_SHOPS = 10;
+const DEFAULT_MIN_COMPLETED_ORDERS = 2;
 
 const SKIP_REASONS = Object.freeze({
     NO_HISTORY: 'no_history',
@@ -38,6 +44,7 @@ const SKIP_REASONS = Object.freeze({
     ERROR: 'resolver_error',
     SLOT_TAKEN: 'slot_taken',
     ASSIGNED_SHOP_INELIGIBLE: 'assigned_shop_ineligible',
+    BELOW_MIN_COMPLETED: 'below_min_completed_orders',
 });
 
 function normalizeServiceIds(services) {
@@ -51,10 +58,47 @@ function normalizeServiceIds(services) {
 }
 
 /**
- * Distinct laundry shop address IDs from this customer's completed orders in
- * this zone, most recent first.
+ * Shops that completed at least `minCompleted` of the given orders, most
+ * recently completed first. `rows` are the customer's completed orders, newest
+ * first ({ laundryShopId }).
+ *
+ * @returns {{ shopIds: number[], anyHistory: boolean }}
  */
-async function getCompletedShopHistory(customerId, zoneId) {
+function rankShopsByCompletedOrders(rows, minCompleted, maxShops = MAX_CANDIDATE_SHOPS) {
+    const min = Math.max(1, Number.parseInt(minCompleted, 10) || 1);
+    const counts = new Map();
+    const order = [];
+    for (const row of rows || []) {
+        const shopId = Number(row?.laundryShopId);
+        if (!Number.isFinite(shopId) || shopId <= 0) continue;
+        if (!counts.has(shopId)) order.push(shopId);
+        counts.set(shopId, (counts.get(shopId) || 0) + 1);
+    }
+    const shopIds = order
+        .filter((id) => counts.get(id) >= min)
+        .slice(0, maxShops);
+    return { shopIds, anyHistory: order.length > 0 };
+}
+
+async function getMinCompletedOrders() {
+    try {
+        const runtimeSettings = require('./Admin/runtimeSettingsService');
+        const value = await runtimeSettings.getInteger('preferredShopMinCompletedOrders');
+        return Number.isInteger(value) && value >= 1 ? value : DEFAULT_MIN_COMPLETED_ORDERS;
+    } catch (err) {
+        console.warn(
+            '[preferredShopResolver] min completed orders setting skipped:',
+            err?.message || err
+        );
+        return DEFAULT_MIN_COMPLETED_ORDERS;
+    }
+}
+
+/**
+ * Laundry shop address IDs that completed at least `minCompleted` of this
+ * customer's orders in this zone, most recent first.
+ */
+async function getCompletedShopHistory(customerId, zoneId, minCompleted) {
     const rows = await booking.findAll({
         where: {
             customerId,
@@ -66,17 +110,7 @@ async function getCompletedShopHistory(customerId, zoneId) {
         order: [['updatedAt', 'DESC']],
         limit: HISTORY_LOOKBACK_ROWS,
     });
-
-    const ordered = [];
-    const seen = new Set();
-    for (const row of rows) {
-        const shopId = Number(row.laundryShopId);
-        if (!Number.isFinite(shopId) || seen.has(shopId)) continue;
-        seen.add(shopId);
-        ordered.push(shopId);
-        if (ordered.length >= MAX_CANDIDATE_SHOPS) break;
-    }
-    return ordered;
+    return rankShopsByCompletedOrders(rows, minCompleted);
 }
 
 /** Load candidate shops with everything eligibility needs, in one query. */
@@ -149,6 +183,8 @@ async function resolvePreferredShop({
     deliveryTimeFrom = null,
     deliveryTimeTo = null,
     excludeBookingId = null,
+    /** Override the runtime setting (tests). */
+    minCompletedOrders = null,
 } = {}) {
     const emptyResult = (skipReason) => ({
         shop: null,
@@ -160,7 +196,15 @@ async function resolvePreferredShop({
         if (!customerId || !zoneId) return emptyResult(SKIP_REASONS.NO_HISTORY);
 
         const requiredServiceIds = normalizeServiceIds(services);
-        const history = await getCompletedShopHistory(customerId, zoneId);
+        const minCompleted =
+            minCompletedOrders != null
+                ? Math.max(1, Number.parseInt(minCompletedOrders, 10) || 1)
+                : await getMinCompletedOrders();
+        const { shopIds: history, anyHistory } = await getCompletedShopHistory(
+            customerId,
+            zoneId,
+            minCompleted
+        );
 
         // Admin preferred-shop assignment wins over completed-order history.
         let assignedShopId = null;
@@ -204,7 +248,12 @@ async function resolvePreferredShop({
             }
         }
 
-        if (!candidateIds.length) return emptyResult(SKIP_REASONS.NO_HISTORY);
+        if (!candidateIds.length) {
+            // Completed orders exist, but no shop has done enough of them yet.
+            return emptyResult(
+                anyHistory ? SKIP_REASONS.BELOW_MIN_COMPLETED : SKIP_REASONS.NO_HISTORY
+            );
+        }
 
         const candidates = await loadCandidateShops(
             candidateIds,
@@ -302,6 +351,8 @@ async function resolvePreferredShop({
 
 module.exports = {
     resolvePreferredShop,
+    rankShopsByCompletedOrders,
+    DEFAULT_MIN_COMPLETED_ORDERS,
     SKIP_REASONS,
     COMPLETED_STATUS_ID,
 };

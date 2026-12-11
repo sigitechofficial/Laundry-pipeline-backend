@@ -15,10 +15,8 @@ const {
   ValidationError,
   NotFoundError,
 } = require('../../middlewares/universalErrorHandler');
-const {
-  COMPLETED,
-  RETURNING_CUSTOMER_MIN_COMPLETED,
-} = require('../../constants/bookingStatusIds');
+const { COMPLETED } = require('../../constants/bookingStatusIds');
+const { getReturningCustomerMinCompleted } = require('../../utils/returningCustomerThreshold');
 const {
   computeShopOrderDistances,
   sortAssignableShops,
@@ -82,7 +80,7 @@ async function completedCountAtShop(customerId, shopAddressId) {
 
 async function isReturningAtShop(customerId, shopAddressId) {
   const n = await completedCountAtShop(customerId, shopAddressId);
-  return n >= RETURNING_CUSTOMER_MIN_COMPLETED;
+  return n >= (await getReturningCustomerMinCompleted());
 }
 
 async function recordRoutingEvent({
@@ -262,8 +260,9 @@ async function resolveNaturalReturningShop(customerId, zoneId) {
   );
 
   const list = Array.isArray(rows) ? rows : [];
+  const returningMin = await getReturningCustomerMinCompleted();
   const returning = list.find(
-    (r) => Number(r.completedOrders) >= RETURNING_CUSTOMER_MIN_COMPLETED
+    (r) => Number(r.completedOrders) >= returningMin
   );
   const pick = returning || list[0];
   if (!pick?.shopAddressId) return null;
@@ -281,7 +280,7 @@ async function resolveNaturalReturningShop(customerId, zoneId) {
     shopUserId: Number(addr.userId),
     completedOrders: Number(pick.completedOrders) || 0,
     isReturning:
-      Number(pick.completedOrders) >= RETURNING_CUSTOMER_MIN_COMPLETED,
+      Number(pick.completedOrders) >= returningMin,
   };
 }
 
@@ -366,6 +365,7 @@ async function getAssignableShopsForCustomer(customerId) {
   );
 
   const shopList = [];
+  const returningMin = await getReturningCustomerMinCompleted();
   for (const shop of shops) {
     const completed = completedMap.get(Number(shop.id)) || 0;
     const total = totalMap.get(Number(shop.id)) || 0;
@@ -388,7 +388,7 @@ async function getAssignableShopsForCustomer(customerId) {
       shopName: nameByShop.get(Number(shop.id)) || `Shop #${shop.id}`,
       customerOrdersAtShop: completed,
       customerTotalOrdersAtShop: total,
-      isReturning: completed >= RETURNING_CUSTOMER_MIN_COMPLETED,
+      isReturning: completed >= returningMin,
       isExcluded: excludedIds.has(Number(shop.id)),
       isAssignedShop,
       isCurrentShop: isAssignedShop,

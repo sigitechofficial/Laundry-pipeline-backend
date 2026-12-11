@@ -1056,7 +1056,8 @@ class ShopManagementService {
      */
     async getShopCustomers(shopId, query = {}) {
         const adminBookingAssignService = require('./adminBookingAssignService');
-        const { RETURNING_CUSTOMER_MIN_COMPLETED } = require('../../constants/bookingStatusIds');
+        const { getReturningCustomerMinCompleted } = require('../../utils/returningCustomerThreshold');
+        const RETURNING_CUSTOMER_MIN_COMPLETED = await getReturningCustomerMinCompleted();
 
         const resolved = await this.resolveShopAddressId(shopId);
         const topRaw = Number(query.top);

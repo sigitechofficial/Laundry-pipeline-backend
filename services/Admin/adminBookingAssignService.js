@@ -9,10 +9,8 @@ const {
 } = require("../../models");
 const { ValidationError, NotFoundError, ConflictError } = require("../../middlewares/universalErrorHandler");
 const { Op } = require("sequelize");
-const {
-    COMPLETED,
-    RETURNING_CUSTOMER_MIN_COMPLETED,
-} = require("../../constants/bookingStatusIds");
+const { COMPLETED } = require("../../constants/bookingStatusIds");
+const { getReturningCustomerMinCompleted } = require("../../utils/returningCustomerThreshold");
 const {
     isShopScheduleOpenNow,
     getWallClockContextForCountry,
@@ -192,6 +190,7 @@ class AdminBookingAssignService {
         );
 
         const shopList = [];
+        const returningMin = await getReturningCustomerMinCompleted();
         for (const shop of shops) {
             if (Number(shop.zoneId) !== orderZoneId) {
                 continue;
@@ -266,7 +265,7 @@ class AdminBookingAssignService {
                 customerOrdersAtShop,
                 customerTotalOrdersAtShop,
                 isReturningCustomerAtShop:
-                    customerOrdersAtShop >= RETURNING_CUSTOMER_MIN_COMPLETED,
+                    customerOrdersAtShop >= returningMin,
                 customerExcludedFromShop: Boolean(historyRow?.isExcluded),
                 todayDayOfWeek,
                 todayOpenTime: hoursRow?.openTime || null,
@@ -615,6 +614,7 @@ class AdminBookingAssignService {
                     type: sequelize.QueryTypes.SELECT,
                 }
             );
+            const returningMin = await getReturningCustomerMinCompleted();
             const mapped = (Array.isArray(rows) ? rows : []).map((row) => {
                 const completedOrders = Number(row.completedOrders) || 0;
                 return {
@@ -629,7 +629,7 @@ class AdminBookingAssignService {
                     totalSpend: Number(row.totalSpend) || 0,
                     completedSpend: Number(row.completedSpend) || 0,
                     isReturning:
-                        completedOrders >= RETURNING_CUSTOMER_MIN_COMPLETED,
+                        completedOrders >= returningMin,
                     isExcluded: false,
                     exclusionId: null,
                     exclusionReason: null,
@@ -777,6 +777,7 @@ class AdminBookingAssignService {
                     type: sequelize.QueryTypes.SELECT,
                 }
             );
+            const returningMin = await getReturningCustomerMinCompleted();
             return (Array.isArray(rows) ? rows : []).map((row) => {
                 const completedOrders = Number(row.completedOrders) || 0;
                 const first = String(row.firstName || "").trim();
@@ -796,7 +797,7 @@ class AdminBookingAssignService {
                     completedSpend: Number(row.completedSpend) || 0,
                     lastOrderAt: row.lastOrderAt || null,
                     isReturning:
-                        completedOrders >= RETURNING_CUSTOMER_MIN_COMPLETED,
+                        completedOrders >= returningMin,
                 };
             });
         } catch (err) {

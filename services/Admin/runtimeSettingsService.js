@@ -78,10 +78,21 @@ const DEFINITIONS = {
     type: "boolean",
     label: "Preferred shop head-start",
     description:
-      "When on, new bookings go first to the shop that last completed an order for that customer. If the shop does not accept within the window, the booking is broadcast to all shops.",
+      "When on, new bookings go first to the shop that last completed an order for that customer (once it has completed the minimum below). If the shop does not accept within the window, the booking is broadcast to all shops.",
     group: "booking_assignment",
     envKey: "PREFERRED_SHOP_ENABLED",
     defaultValue: true,
+  },
+  preferredShopMinCompletedOrders: {
+    type: "integer",
+    label: "Completed orders before a shop gets the head-start",
+    description:
+      "A customer counts as a shop's returning customer once that shop has completed at least this many of the customer's orders in the zone. Below that, new bookings go to all shops at once. An admin-assigned shop does not need this.",
+    group: "booking_assignment",
+    envKey: "PREFERRED_SHOP_MIN_COMPLETED_ORDERS",
+    defaultValue: 2,
+    min: 1,
+    max: 50,
   },
   preferredShopWindowMinutes: {
     type: "integer",

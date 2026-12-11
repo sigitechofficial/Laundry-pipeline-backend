@@ -42,8 +42,8 @@ const {
     ON_HOLD,
     PENDING_EXCLUDED_SQL,
     ACTIVE_EXCLUDED_SQL,
-    RETURNING_CUSTOMER_MIN_COMPLETED,
 } = require('../../constants/bookingStatusIds');
+const { getReturningCustomerMinCompleted } = require('../../utils/returningCustomerThreshold');
 const sequelize = require('sequelize');
 const {
     buildOrderListSequelizeOrder,
@@ -1337,7 +1337,7 @@ class OrderService {
         // Counts INCLUDE this booking when it is already completed — otherwise
         // an admin opening one of three completed orders would see "2" and
         // think a completed order is missing. Threshold still uses the same
-        // absolute completed count (>= RETURNING_CUSTOMER_MIN_COMPLETED).
+        // absolute completed count (>= the Runtime checks returning minimum).
         enriched.customerOrdersAtShop = 0;
         enriched.customerTotalOrdersAtShop = 0;
         enriched.isReturningCustomerAtShop = false;
@@ -1362,7 +1362,7 @@ class OrderService {
                 enriched.customerOrdersAtShop = completedAtShop;
                 enriched.customerTotalOrdersAtShop = totalAtShop;
                 enriched.isReturningCustomerAtShop =
-                    completedAtShop >= RETURNING_CUSTOMER_MIN_COMPLETED;
+                    completedAtShop >= (await getReturningCustomerMinCompleted());
             }
             if (plain.customerId) {
                 enriched.customerShopHistory =
