@@ -151,6 +151,7 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/getShopsData', K.SHOP_MANAGEMENT],
     ['/shops', K.SHOP_MANAGEMENT],
     ['/singleShopData', K.SHOP_MANAGEMENT],
+    ['/adminEarnings', K.SHOP_MANAGEMENT],
     ['/deleteShop', K.SHOP_MANAGEMENT],
     ['/getShopEmployees', K.SHOP_MANAGEMENT],
     ['/getAllEmployeesWithShopInfo', K.SHOP_MANAGEMENT],

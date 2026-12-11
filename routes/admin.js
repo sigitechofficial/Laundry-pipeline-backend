@@ -855,6 +855,13 @@ router.get(
     '/singleShopData/:shopId/revenue',
     asyncMiddleware(shopRevenueController.getShopRevenue)
 )
+// What admin earned per shop / per order (commission + service fee + kept minimum).
+const adminEarningsController = require('../controllers/Admin/adminEarningsController');
+router.get('/adminEarnings', asyncMiddleware(adminEarningsController.listAdminEarningsByShop))
+router.get(
+    '/singleShopData/:shopId/adminEarnings',
+    asyncMiddleware(adminEarningsController.getAdminEarningsForShop)
+)
 router.get(
     '/singleShopData/:shopId/customers',
     asyncMiddleware(shopCustomersController.getShopCustomers)

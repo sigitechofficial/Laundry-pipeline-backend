@@ -50,6 +50,8 @@ const {
 } = require('../../utils/fieldDriverPrivacy');
 const { summarizeTips } = require('../../utils/bookingTips');
 const { netAgentEarning } = require('../../utils/agentEarningNet');
+const { isRepricedRefund } = require('../../utils/refundKinds');
+const { paidOrderTotal } = require('../../utils/keptMinimum');
 const { REFUNDED } = require('../../constants/bookingStatusIds');
 const {
     getCommissionLedgerByBookingIds,
@@ -216,6 +218,7 @@ class AgentOrderManagementService {
                 attributes: [
                     'upfrontAmount',
                     'serviceCharge',
+                    'categoryCharge',
                     'discount',
                     'total',
                     'agentEarning',
@@ -295,7 +298,7 @@ class AgentOrderManagementService {
                     bookingId: { [Op.in]: ids },
                     status: { [Op.in]: ['succeeded', 'partial_failed'] },
                 },
-                attributes: ['bookingId', 'mode'],
+                attributes: ['bookingId', 'mode', 'idempotencyKey'],
                 raw: true,
             }),
         ]);
@@ -309,6 +312,8 @@ class AgentOrderManagementService {
             };
             prev.any = true;
             if (row.mode === 'full') prev.full = true;
+            // Overpayment given back after on-hold pieces came off the bill.
+            if (isRepricedRefund(row)) prev.repriced = true;
             refundByBooking.set(bookingId, prev);
         }
 
@@ -343,9 +348,24 @@ class AgentOrderManagementService {
                   ? 0
                   : net;
 
+            // Paid orders list what the customer paid: kept minimum included, and not the
+            // £0 balance stored after on-hold pieces were returned uncleaned.
+            const fixedTotal =
+                order.billingDetail && !financeHidden && !isFullyRefunded
+                    ? paidOrderTotal({
+                          ...order.billingDetail,
+                          paymentType: order.paymentType,
+                          orderAmount: order.orderAmount,
+                          repriced: Boolean(flags.repriced),
+                      })
+                    : null;
             const billingDetail =
                 order.billingDetail && !financeHidden
-                    ? { ...order.billingDetail, agentEarning: earning }
+                    ? {
+                          ...order.billingDetail,
+                          agentEarning: earning,
+                          ...(fixedTotal != null ? { total: fixedTotal.toFixed(2) } : {}),
+                      }
                     : order.billingDetail;
 
             let bookingStatus = order.bookingStatus;
@@ -362,6 +382,10 @@ class AgentOrderManagementService {
                 agentEarning: earning,
                 isFullyRefunded,
                 isPartiallyRefunded: flags.any && !isFullyRefunded,
+                // New-shop ramp order number: 1 = 100% admin, 2 = 50/50, 3 = 100% shop.
+                revenueRampStep: [1, 2, 3].includes(Number(order.revenueRampStep))
+                    ? Number(order.revenueRampStep)
+                    : null,
             };
         });
     }
@@ -634,6 +658,7 @@ class AgentOrderManagementService {
             'deliveryCompletedAt',
             'createdAt',
             'updatedAt',
+            'revenueRampStep',
         ];
 
         const [statusCounts, orders] = await Promise.all([

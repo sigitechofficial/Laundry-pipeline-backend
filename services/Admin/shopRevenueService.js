@@ -1,6 +1,7 @@
 "use strict";
 
 const { refundJoinSql, billGrossSql, sumRefundsByBooking } = require("../../utils/refundKinds");
+const { keptMinimumSql } = require("../../utils/keptMinimum");
 const { Op } = require("sequelize");
 const sequelize = require("../../models").sequelize;
 const {
@@ -42,8 +43,13 @@ const T = {
 };
 
 const REFUND_JOIN = refundJoinSql(T.refunds);
+// Card minimum kept when the laundry came to less (platform money, see utils/keptMinimum).
+const KEPT_MINIMUM = keptMinimumSql(
+  "COALESCE(NULLIF(bd.categoryCharge, 0), GREATEST(0, COALESCE(b.orderAmount, bd.total, 0) - COALESCE(bd.serviceCharge, 0)))"
+);
+// What the customer paid for the order: bill + kept minimum − refunds taken off the bill.
 const NET_GROSS =
-  `GREATEST(0, ${billGrossSql()} - COALESCE(rf.refunded, 0))`;
+  `GREATEST(0, ${billGrossSql()} + ${KEPT_MINIMUM} - COALESCE(rf.refunded, 0))`;
 const STILL_COLLECTED = `${NET_GROSS} > 0.02`;
 const DRIVER_PAY =
   "(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0))";
@@ -54,6 +60,7 @@ const SHOP_NET_EXPR = `(CASE
         ${NET_GROSS}
           - COALESCE(bd.zoneAdminCommission, 0)
           - COALESCE(bd.serviceCharge, 0)
+          - ${KEPT_MINIMUM}
           - ${DRIVER_PAY}
       ELSE 0
     END)`;
@@ -66,6 +73,7 @@ function emptyTotals() {
     serviceCharge: 0,
     discount: 0,
     platformCommission: 0,
+    minimumTopUp: 0,
     platformTake: 0,
     shopNet: 0,
     driverEarnings: 0,
@@ -161,7 +169,10 @@ function mapTotals(row) {
     serviceCharge: money(row.serviceCharge),
     discount: money(row.discount),
     platformCommission: money(row.platformCommission),
-    platformTake: money(money(row.platformCommission) + money(row.serviceCharge)),
+    minimumTopUp: money(row.minimumTopUp),
+    platformTake: money(
+      money(row.platformCommission) + money(row.serviceCharge) + money(row.minimumTopUp)
+    ),
     shopNet: money(row.shopNet),
     driverEarnings: money(row.driverEarnings),
     rescheduleCharge: money(row.rescheduleCharge),
@@ -196,6 +207,7 @@ async function loadPeriodTotals(addressId, range) {
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN bd.serviceCharge ELSE 0 END), 0) AS serviceCharge,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN bd.discount ELSE 0 END), 0) AS discount,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN bd.zoneAdminCommission ELSE 0 END), 0) AS platformCommission,
+      COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN ${KEPT_MINIMUM} ELSE 0 END), 0) AS minimumTopUp,
       COALESCE(SUM(${SHOP_NET_EXPR}), 0) AS shopNet,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN ${DRIVER_PAY} ELSE 0 END), 0) AS driverEarnings,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN b.rescheduleCharge ELSE 0 END), 0) AS rescheduleCharge,
@@ -328,6 +340,7 @@ async function loadOrders(addressId, range, page, limit) {
         as: "billingDetail",
         attributes: [
           "total",
+          "upfrontAmount",
           "categoryCharge",
           "serviceCharge",
           "discount",
@@ -357,6 +370,7 @@ async function loadOrders(addressId, range, page, limit) {
       "balanceCollectedVia",
       "bookingStatusId",
       "rescheduleCharge",
+      "revenueRampStep",
     ],
     order: [
       ["collectionDate", "DESC"],
@@ -719,7 +733,7 @@ async function getShopRevenue(shopId, rawQuery = {}) {
       shopNet:
         "Shop share after platform commission, service fee, driver pay, and refund clawbacks. Uses billed agent earning when present. Service fee belongs to the platform.",
       platformTake:
-        "Admin / platform revenue = service fee + zone commission. Service fee is not shop income.",
+        "Admin / platform revenue = service fee + zone commission + card minimum order top-up (the minimum paid at booking above the laundry). None of it is shop income.",
       totalEarnings:
         "Lifetime shop commission credited on paid orders (card + cash channels), from the owner wallet summary.",
       lifetime:
@@ -735,4 +749,8 @@ async function getShopRevenue(shopId, rawQuery = {}) {
 module.exports = {
   getShopRevenue,
   resolveShop,
+  loadOrders,
+  loadPeriodTotals,
+  // Shared money SQL (aliases b, bd, rf) for the admin earnings page.
+  sql: { T, REFUND_JOIN, KEPT_MINIMUM, NET_GROSS, STILL_COLLECTED, SHOP_NET_EXPR, DRIVER_PAY },
 };

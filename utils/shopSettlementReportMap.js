@@ -32,6 +32,7 @@ function emptySettlementReport() {
     orderTotal: 0,
     bookingTips: 0,
     refunded: 0,
+    minimumTopUp: 0,
     paidAtBooking: 0,
     rescheduleCharges: 0,
     customersPaidNet: 0,
@@ -63,6 +64,7 @@ function mapSettlementReport(row) {
   const orderTotal = money(row.orderTotal);
   const discount = money(row.discount);
   const refunded = money(row.refunded);
+  const minimumTopUp = money(row.minimumTopUp);
   return {
     ordersPaid: Number(row.ordersPaid || 0),
     customers,
@@ -85,7 +87,9 @@ function mapSettlementReport(row) {
     refunded,
     paidAtBooking: money(row.paidAtBooking),
     rescheduleCharges: money(row.rescheduleCharges),
-    customersPaidNet: money(Math.max(0, orderTotal - discount - refunded)),
+    // Card minimum kept when the laundry came to less (platform money).
+    minimumTopUp,
+    customersPaidNet: money(Math.max(0, orderTotal + minimumTopUp - discount - refunded)),
     card,
     cash,
     mixed,

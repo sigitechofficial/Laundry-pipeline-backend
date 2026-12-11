@@ -81,6 +81,8 @@ function hideShopFinanceOnBooking(plain, options = {}) {
 
     plain.servicesSubtotal = 0;
     plain.orderAmount = 0;
+    // The new-shop ramp step is a money split: owner / invoice access only.
+    if ('revenueRampStep' in plain) plain.revenueRampStep = null;
     plain.subTotal = 0;
     plain.invoiceStatus = null;
     plain.invoiceDraftSavedAt = null;

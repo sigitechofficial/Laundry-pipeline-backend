@@ -1,6 +1,11 @@
 "use strict";
 
 const { refundJoinSql, billGrossSql } = require("./refundKinds");
+const { keptMinimumSql } = require("./keptMinimum");
+
+const KEPT_MINIMUM = keptMinimumSql(
+  "COALESCE(NULLIF(bd.categoryCharge, 0), GREATEST(0, COALESCE(b.orderAmount, bd.total, 0) - COALESCE(bd.serviceCharge, 0)))"
+);
 const { COLLECTED_SQL } = require("../constants/bookingStatusIds");
 
 /**
@@ -13,7 +18,7 @@ function shopCollectedNetRevenueSql(addressIdExpr) {
   const shopId = addressIdExpr || "addressDb.id";
   return `(
     SELECT ROUND(COALESCE(SUM(GREATEST(0,
-      ${billGrossSql()} - COALESCE(rf.refunded, 0)
+      ${billGrossSql()} + ${KEPT_MINIMUM} - COALESCE(rf.refunded, 0)
     )), 0), 2)
     FROM bookings AS b
     LEFT JOIN billingDetails AS bd ON bd.bookingId = b.id
@@ -21,7 +26,7 @@ function shopCollectedNetRevenueSql(addressIdExpr) {
     WHERE b.laundryShopId = ${shopId}
       AND b.deletedAt IS NULL
       AND b.bookingStatusId IN (${COLLECTED_SQL})
-      AND GREATEST(0, ${billGrossSql()} - COALESCE(rf.refunded, 0)) > 0.02
+      AND GREATEST(0, ${billGrossSql()} + ${KEPT_MINIMUM} - COALESCE(rf.refunded, 0)) > 0.02
   )`;
 }
 

@@ -1,6 +1,7 @@
 "use strict";
 
 const { refundJoinSql, billGrossSql } = require("../../utils/refundKinds");
+const { keptMinimumSql } = require("../../utils/keptMinimum");
 const sequelize = require("../../models").sequelize;
 const { booking, billingDetails, bookingRefund, tip } = require("../../models");
 const {
@@ -29,9 +30,6 @@ const TIP_JOIN = `
       GROUP BY bookingId
     ) tp ON tp.bookingId = b.id
 `;
-const NET_GROSS =
-  `GREATEST(0, ${billGrossSql()} - COALESCE(rf.refunded, 0))`;
-const STILL = `${NET_GROSS} > 0.02`;
 const BOOKING_TIP = "COALESCE(tp.bookingTip, 0)";
 // Full invoice value (laundry + service fee + booking tip) before discount /
 // upfront credit — `bd.total` is only the balance due at invoice time.
@@ -42,11 +40,17 @@ const LAUNDRY = `COALESCE(
   NULLIF(bd.categoryCharge, 0),
   GREATEST(0, ${ORDER_TOTAL} - COALESCE(bd.serviceCharge, 0) - ${BOOKING_TIP})
 )`;
+// Card minimum kept when the laundry came to less (platform money, see utils/keptMinimum).
+const KEPT_MINIMUM = keptMinimumSql(LAUNDRY);
+// What the customer paid for the order: bill + kept minimum − refunds taken off the bill.
+const NET_GROSS =
+  `GREATEST(0, ${billGrossSql()} + ${KEPT_MINIMUM} - COALESCE(rf.refunded, 0))`;
+const STILL = `${NET_GROSS} > 0.02`;
 // Card bookings pay minimum + fee + booking tip at pickup (upfront capture).
 // Cash bookings pay nothing at booking. (The old formula used bd.total, which
 // holds the full order value once the invoice is paid, so it was always £0.)
 const PAID_AT_BOOKING = `(CASE WHEN COALESCE(b.paymentType, 'card') = 'cash' THEN 0
-  ELSE LEAST(${ORDER_TOTAL},
+  ELSE LEAST(${ORDER_TOTAL} + ${KEPT_MINIMUM},
     COALESCE(bd.upfrontAmount, 0) + COALESCE(bd.serviceCharge, 0) + COALESCE(bd.prepaidTipAmount, 0))
   END)`;
 const DRIVER_PAY =
@@ -58,11 +62,12 @@ const SHOP_NET = `(CASE
     ${NET_GROSS}
       - COALESCE(bd.zoneAdminCommission, 0)
       - COALESCE(bd.serviceCharge, 0)
+      - ${KEPT_MINIMUM}
       - ${DRIVER_PAY}
   ELSE 0
 END)`;
 const PLATFORM_TAKE =
-  "COALESCE(bd.zoneAdminCommission, 0) + COALESCE(bd.serviceCharge, 0)";
+  `COALESCE(bd.zoneAdminCommission, 0) + COALESCE(bd.serviceCharge, 0) + ${KEPT_MINIMUM}`;
 
 /**
  * Lifetime paid-order money + card/cash customer report for one shop address.
@@ -97,6 +102,7 @@ async function loadShopSettlementReport(laundryShopId) {
       COALESCE(SUM(CASE WHEN ${STILL} THEN bd.discount ELSE 0 END), 0) AS discount,
 
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${ORDER_TOTAL} ELSE 0 END), 0) AS orderTotal,
+      COALESCE(SUM(CASE WHEN ${STILL} THEN ${KEPT_MINIMUM} ELSE 0 END), 0) AS minimumTopUp,
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${BOOKING_TIP} ELSE 0 END), 0) AS bookingTips,
       COALESCE(SUM(CASE WHEN ${STILL} THEN COALESCE(rf.refunded, 0) ELSE 0 END), 0) AS refunded,
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${PAID_AT_BOOKING} ELSE 0 END), 0) AS paidAtBooking,

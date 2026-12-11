@@ -3,6 +3,7 @@
 const { money } = require('../services/Admin/shopRevenuePeriod');
 const { classifySlotTiming } = require('./bookingPunctuality');
 const { bookingTipAmountFromTips } = require('./bookingTips');
+const { keptMinimumTopUp } = require('./keptMinimum');
 
 /**
  * Shop/admin money split for one booking.
@@ -25,24 +26,7 @@ function presentShopOrderFinance(plain, refundedAmount = 0) {
     ? money(Math.max(money(bill.total), money(plain.orderAmount)))
     : money(bill.total != null ? bill.total : plain.orderAmount);
   const refunded = money(split.refunded);
-  const gross = money(Math.max(0, billedGross - refunded));
-  const fullyRefunded = gross <= 0.02;
   const serviceCharge = money(bill.serviceCharge);
-  const platformCommission = fullyRefunded ? 0 : money(bill.zoneAdminCommission);
-  const billedShopNet =
-    bill.agentEarning != null && bill.agentEarning !== ''
-      ? money(bill.agentEarning)
-      : null;
-  const derivedShopNet = money(
-    Math.max(
-      0,
-      gross -
-        platformCommission -
-        serviceCharge -
-        drivers
-    )
-  );
-  const hasRefund = refunded > 0.02;
 
   // Agent-built invoices historically never stored categoryCharge; derive the
   // laundry line from the invoice value (laundry + fee + booking tip) instead
@@ -60,6 +44,31 @@ function presentShopOrderFinance(plain, refundedAmount = 0) {
       ? storedLaundry
       : money(Math.max(0, invoiceValue - serviceCharge - bookingTip));
 
+  // Card minimum kept when the laundry came to less: the customer paid it, the platform keeps it.
+  const minimumTopUp = keptMinimumTopUp({
+    paymentType: plain.paymentType,
+    upfrontAmount: bill.upfrontAmount,
+    laundry,
+  });
+  const gross = money(Math.max(0, billedGross + minimumTopUp - refunded));
+  const fullyRefunded = gross <= 0.02;
+  const platformCommission = fullyRefunded ? 0 : money(bill.zoneAdminCommission);
+  const billedShopNet =
+    bill.agentEarning != null && bill.agentEarning !== ''
+      ? money(bill.agentEarning)
+      : null;
+  const derivedShopNet = money(
+    Math.max(
+      0,
+      gross -
+        platformCommission -
+        serviceCharge -
+        minimumTopUp -
+        drivers
+    )
+  );
+  const hasRefund = refunded > 0.02;
+
   // Billed agentEarning is the source of truth until a customer refund lands.
   // After that, remaining gross drives the split so shop net cannot stay at
   // the pre-refund invoice share.
@@ -68,6 +77,7 @@ function presentShopOrderFinance(plain, refundedAmount = 0) {
     : billedShopNet != null && !hasRefund
       ? billedShopNet
       : derivedShopNet;
+  const rampStep = Number(plain.revenueRampStep);
 
   return {
     gross,
@@ -75,7 +85,10 @@ function presentShopOrderFinance(plain, refundedAmount = 0) {
     serviceCharge,
     discount: money(bill.discount),
     platformCommission,
-    platformTake: fullyRefunded ? 0 : money(platformCommission + serviceCharge),
+    minimumTopUp: fullyRefunded ? 0 : minimumTopUp,
+    platformTake: fullyRefunded ? 0 : money(platformCommission + serviceCharge + minimumTopUp),
+    // New-shop ramp order number (1 = 100% admin, 2 = 50/50, 3 = 100% shop), else null.
+    revenueRampStep: [1, 2, 3].includes(rampStep) ? rampStep : null,
     shopNet,
     driverEarnings: fullyRefunded ? 0 : drivers,
     isFullyRefunded: fullyRefunded,
