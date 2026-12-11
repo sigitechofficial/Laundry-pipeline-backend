@@ -10,7 +10,9 @@
 
 const models = require("../../models");
 const { ValidationError } = require("../../middlewares/universalErrorHandler");
-const { COLLECTED_SQL } = require("../../constants/bookingStatusIds");
+const { Op } = require("sequelize");
+const { COLLECTED, COLLECTED_SQL } = require("../../constants/bookingStatusIds");
+const COLLECTED_IDS = COLLECTED;
 const { zoneCurrency } = require("../../utils/zoneCurrency");
 const {
   parsePeriodQuery,
@@ -42,6 +44,7 @@ function rampLabel(step) {
 /** Per shop, for the date range: orders, what customers paid, shop share, admin earning. */
 async function listByShop(rawQuery = {}, { zoneId = null } = {}) {
   const { filters, range } = periodFilters(rawQuery);
+  const search = searchText(rawQuery);
   const { addressDb, bussinessInformation, zone, booking, billingDetails, sequelize } = models;
   const replacements = {};
   let dateSql = "1=1";
@@ -150,16 +153,119 @@ async function listByShop(rawQuery = {}, { zoneId = null } = {}) {
       rampOrders: shops.reduce((t, s) => t + s.rampOrders, 0),
     },
     shops,
+    search,
+    // Order-number search across all shops and dates (null when not searching).
+    orders: search ? await searchOrders(search, { zoneId }) : null,
   };
 }
 
-/** One shop: what admin earned on each order in the range (with ramp badges). */
+/** Per-order admin earning row, from a shopRevenueService.loadOrders row. */
+function orderRow(o) {
+  return {
+    id: o.id,
+    orderTrackId: o.orderTrackId,
+    collectionDate: o.collectionDate,
+    status: o.status,
+    statusId: o.statusId,
+    isFullyRefunded: o.isFullyRefunded,
+    customer: o.customer,
+    paymentType: o.paymentType,
+    customerPaid: o.gross,
+    shopNet: o.shopNet,
+    commission: o.platformCommission,
+    serviceFee: o.serviceCharge,
+    minimumTopUp: o.minimumTopUp || 0,
+    adminTotal: o.platformTake,
+    revenueRampStep: o.revenueRampStep || null,
+    rampLabel: rampLabel(o.revenueRampStep),
+  };
+}
+
+function searchText(rawQuery) {
+  const text = String(rawQuery?.search ?? "").trim();
+  return text ? text.slice(0, 40) : null;
+}
+
+/**
+ * Collected orders whose order number matches, across all shops and all dates
+ * (optionally one zone), with the shop they belong to. At most 50.
+ */
+async function searchOrders(search, { zoneId = null } = {}) {
+  const { booking, addressDb, bussinessInformation } = models;
+  const where = shopRevenueService.orderSearchWhere(search);
+  if (!where) return [];
+  const hits = await booking.findAll({
+    where: { ...where, bookingStatusId: { [Op.in]: COLLECTED_IDS } },
+    attributes: ["id", "laundryShopId"],
+    order: [["id", "DESC"]],
+    limit: 50,
+    raw: true,
+  });
+  const shopIds = [...new Set(hits.map((h) => Number(h.laundryShopId)).filter(Boolean))];
+  if (!shopIds.length) return [];
+  const [addresses, infos] = await Promise.all([
+    addressDb.findAll({ where: { id: shopIds }, attributes: ["id", "zoneId"], raw: true }),
+    bussinessInformation.findAll({
+      where: { shopAddressId: shopIds },
+      attributes: ["id", "shopAddressId", "shopName"],
+      order: [["id", "ASC"]],
+      raw: true,
+    }),
+  ]);
+  const zoneOf = new Map(addresses.map((a) => [Number(a.id), a.zoneId != null ? Number(a.zoneId) : null]));
+  const infoOf = new Map();
+  for (const info of infos) {
+    const key = Number(info.shopAddressId);
+    if (!infoOf.has(key)) infoOf.set(key, info);
+  }
+  const zone_ = Number(zoneId);
+  const wanted = shopIds.filter(
+    (id) => !(Number.isInteger(zone_) && zone_ > 0) || zoneOf.get(id) === zone_
+  );
+  const perShop = await Promise.all(
+    wanted.map((id) => shopRevenueService.loadOrders(id, null, 1, 50, search))
+  );
+  const rows = [];
+  wanted.forEach((id, i) => {
+    const info = infoOf.get(id) || {};
+    for (const o of perShop[i].rows) {
+      rows.push({
+        ...orderRow(o),
+        shopAddressId: id,
+        businessInfoId: info.id || null,
+        shopName: info.shopName || null,
+      });
+    }
+  });
+  // The order whose number starts with what was typed ("2253" → 2253-848786) first.
+  const text = String(search).trim().replace(/^#/, "").toLowerCase();
+  const rank = (r) => {
+    const track = String(r.orderTrackId || "").toLowerCase();
+    if (String(r.id) === text || track === text) return 0;
+    if (track.startsWith(`${text}-`)) return 1;
+    if (track.startsWith(text)) return 2;
+    return 3;
+  };
+  return rows.sort((a, b) => rank(a) - rank(b) || Number(b.id) - Number(a.id)).slice(0, 50);
+}
+
+/**
+ * One shop: what admin earned on each order in the range (with ramp badges).
+ * With `search` (order number) the list looks across all dates; totals stay for the range.
+ */
 async function forShop(shopId, rawQuery = {}) {
   const { filters, range } = periodFilters(rawQuery);
+  const search = searchText(rawQuery);
   const shop = await shopRevenueService.resolveShop(shopId);
   const [totals, orders] = await Promise.all([
     shopRevenueService.loadPeriodTotals(shop.addressId, range),
-    shopRevenueService.loadOrders(shop.addressId, range, filters.page, filters.limit),
+    shopRevenueService.loadOrders(
+      shop.addressId,
+      search ? null : range,
+      filters.page,
+      filters.limit,
+      search
+    ),
   ]);
   return {
     shop: {
@@ -179,26 +285,10 @@ async function forShop(shopId, rawQuery = {}) {
       minimumTopUp: totals.minimumTopUp,
       adminTotal: totals.platformTake,
     },
-    orders: orders.rows.map((o) => ({
-      id: o.id,
-      orderTrackId: o.orderTrackId,
-      collectionDate: o.collectionDate,
-      status: o.status,
-      statusId: o.statusId,
-      isFullyRefunded: o.isFullyRefunded,
-      customer: o.customer,
-      paymentType: o.paymentType,
-      customerPaid: o.gross,
-      shopNet: o.shopNet,
-      commission: o.platformCommission,
-      serviceFee: o.serviceCharge,
-      minimumTopUp: o.minimumTopUp || 0,
-      adminTotal: o.platformTake,
-      revenueRampStep: o.revenueRampStep || null,
-      rampLabel: rampLabel(o.revenueRampStep),
-    })),
+    search,
+    orders: orders.rows.map(orderRow),
     pagination: orders.pagination,
   };
 }
 
-module.exports = { listByShop, forShop, rampLabel };
+module.exports = { listByShop, forShop, searchOrders, rampLabel };

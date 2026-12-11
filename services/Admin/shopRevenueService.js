@@ -312,11 +312,26 @@ async function loadSeries(addressId, range) {
     }));
 }
 
-async function loadOrders(addressId, range, page, limit) {
+/**
+ * Order-number search: "2253", "#2253-848786" or a part of it. Matches the order track id
+ * (LIKE, wildcards escaped) or the booking id. Null when there is nothing to search for.
+ */
+function orderSearchWhere(search) {
+  const text = String(search ?? "").trim().replace(/^#/, "").slice(0, 40);
+  if (!text) return null;
+  const like = `%${text.replace(/[\\%_]/g, (c) => `\\${c}`)}%`;
+  const or = [{ orderTrackId: { [Op.like]: like } }];
+  if (/^\d+$/.test(text)) or.push({ id: Number(text) });
+  return { [Op.or]: or };
+}
+
+async function loadOrders(addressId, range, page, limit, search = null) {
   const where = {
     laundryShopId: addressId,
     bookingStatusId: { [Op.in]: COLLECTED_STATUSES },
   };
+  const searchWhere = orderSearchWhere(search);
+  if (searchWhere) Object.assign(where, searchWhere);
   if (range) {
     where.collectionDate = { [Op.between]: [range.start, range.end] };
   }
@@ -750,6 +765,7 @@ module.exports = {
   getShopRevenue,
   resolveShop,
   loadOrders,
+  orderSearchWhere,
   loadPeriodTotals,
   // Shared money SQL (aliases b, bd, rf) for the admin earnings page.
   sql: { T, REFUND_JOIN, KEPT_MINIMUM, NET_GROSS, STILL_COLLECTED, SHOP_NET_EXPR, DRIVER_PAY },
