@@ -553,7 +553,13 @@ async function assertCodesAvailable(codes, promotionId, transaction) {
     attributes: ['code'],
     transaction,
   });
-  if (taken.length) throw new ValidationError(`Coupon code "${taken[0].code}" is already used by another promotion`);
+  if (taken.length) {
+    // All of them at once, so an admin adding many codes fixes them in one go.
+    const list = [...new Set(taken.map((c) => c.code))];
+    throw new ValidationError(list.length === 1
+      ? `Coupon code "${list[0]}" is already used by another promotion`
+      : `These coupon codes are already used by another promotion: ${list.join(', ')}`);
+  }
   // Only codes new to this promotion, so an old overlap does not block unrelated edits.
   const own = promotionId
     ? (await CouponCode.findAll({ where: { promotionId }, attributes: ['code'], transaction })).map((c) => c.code)
@@ -564,9 +570,12 @@ async function assertCodesAvailable(codes, promotionId, transaction) {
 
 /** Legacy coupons (coupons table) share the customer's code box, so a code may live in only one system. */
 async function assertNotLegacyCoupon(codes, transaction) {
-  const legacy = await LegacyCoupon.findOne({ where: { code: codes }, attributes: ['code'], transaction });
-  if (legacy) {
-    throw new ValidationError(`Code "${legacy.code}" is already used in Coupons (Legacy). Please use a different code.`);
+  const legacy = await LegacyCoupon.findAll({ where: { code: codes }, attributes: ['code'], transaction });
+  if (legacy.length) {
+    const list = [...new Set(legacy.map((c) => c.code))];
+    throw new ValidationError(list.length === 1
+      ? `Code "${list[0]}" is already used in Coupons (Legacy). Please use a different code.`
+      : `These codes are already used in Coupons (Legacy): ${list.join(', ')}. Please use different codes.`);
   }
 }
 
