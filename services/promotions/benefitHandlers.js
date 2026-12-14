@@ -11,7 +11,8 @@
  *
  * discountValue meaning (see resolveDiscountMode):
  *   percent → % of the remaining amount (capped by maxDiscountCap for the whole promotion)
- *   amount  → basket scope: £ off the basket; item scope: £ off each matching unit
+ *   amount  → basket scope: £ off the basket; item scope: £ off each matching piece, or
+ *             (benefitConfig.amountApplies 'once') £ off once, shared by the matching lines
  *   fixed_price → discountValue is the price the remaining basket is sold for
  *   bundle (Bulk price) → discountValue is the price of benefitConfig.bundleQuantity pieces
  */
@@ -82,6 +83,8 @@ function createPricingState(context = {}) {
       index,
       subCategoryId: li.subCategoryId != null ? Number(li.subCategoryId) : null,
       addonId: li.addonId != null ? Number(li.addonId) : null,
+      // An add-on's garment (invoice rows only), so "add-ons included" can follow it.
+      parentSubCategoryId: li.parentSubCategoryId != null ? Number(li.parentSubCategoryId) : null,
       categoryId: li.categoryId != null ? Number(li.categoryId) : null,
       serviceId: li.serviceId != null ? Number(li.serviceId) : null,
       qty,
@@ -94,7 +97,7 @@ function createPricingState(context = {}) {
   if (!lines.length && toMinor(basket.subtotal) > 0) {
     const amountMinor = toMinor(basket.subtotal);
     lines = [{
-      index: 0, subCategoryId: null, addonId: null, categoryId: null, serviceId: null, qty: 1,
+      index: 0, subCategoryId: null, addonId: null, parentSubCategoryId: null, categoryId: null, serviceId: null, qty: 1,
       originalMinor: amountMinor, balanceMinor: amountMinor, itemPromotionIds: [], exclusive: false,
     }];
   }
@@ -112,14 +115,57 @@ function remainingSubtotalMinor(state) {
  * An add-on on the same invoice row keeps the parent ids for display, but it is
  * not part of the category or service unless the promotion targets add-ons.
  */
-/** benefitConfig.onlyServiceIds: the chosen items count only when cleaned in these services. */
-function onlyServiceIdsOf(promotion) {
+function configOf(promotion) {
   let config = promotion.benefitConfig;
   if (typeof config === 'string') {
     try { config = JSON.parse(config); } catch { config = null; }
   }
-  const ids = Array.isArray(config?.onlyServiceIds) ? config.onlyServiceIds.map(Number).filter((n) => n > 0) : [];
+  return config && typeof config === 'object' ? config : {};
+}
+
+/** benefitConfig.onlyServiceIds: the chosen items count only when cleaned in these services. */
+function onlyServiceIdsOf(promotion) {
+  const config = configOf(promotion);
+  const ids = Array.isArray(config.onlyServiceIds) ? config.onlyServiceIds.map(Number).filter((n) => n > 0) : [];
   return ids.length ? ids : null;
+}
+
+const ADDON_FOLLOW_TYPES = ['item_discount', 'category_discount', 'service_discount'];
+
+/**
+ * benefitConfig.addOns 'include': the add-ons on a discounted garment are discounted too
+ * (stain removal on a Dry Clean suit, for a Dry Clean offer). Not for Bulk price, and not
+ * when the offer is for chosen add-ons. Default (older offers): add-ons are not included,
+ * except "All items" offers, which always covered them.
+ */
+function includesAddOns(promotion) {
+  if (!ADDON_FOLLOW_TYPES.includes(promotion.benefitType) || promotion.targetType === 'addon') return false;
+  const choice = configOf(promotion).addOns;
+  // "All items" offers always covered add-ons; they keep doing so unless told 'exclude'.
+  if (promotion.targetType === 'all' && promotion.benefitType === 'item_discount') return choice !== 'exclude';
+  return choice === 'include';
+}
+
+/**
+ * Item-scope £ offers: 'once' = the amount is taken off once, shared by the matching
+ * pieces (£20 off Dry Clean = £20 in total); 'each' = off every matching piece (£2 off each
+ * shirt). Offers saved before this choice existed are 'each'.
+ */
+function amountAppliesOf(promotion) {
+  return configOf(promotion).amountApplies === 'once' ? 'once' : 'each';
+}
+
+/** Does the garment line (or, for an add-on, the garment it is on) match the targets? */
+function garmentMatches(promotion, ids, g) {
+  if (promotion.benefitType === 'category_discount') return g.categoryId != null && ids.includes(Number(g.categoryId));
+  if (promotion.benefitType === 'service_discount') return g.serviceId != null && ids.includes(Number(g.serviceId));
+  switch (promotion.targetType) {
+    case 'all': return true;
+    case 'subCategory': return g.subCategoryId != null && ids.includes(Number(g.subCategoryId));
+    case 'category': return g.categoryId != null && ids.includes(Number(g.categoryId));
+    case 'service': return g.serviceId != null && ids.includes(Number(g.serviceId));
+    default: return false;
+  }
 }
 
 function lineMatchesTarget(promotion, line) {
@@ -127,20 +173,18 @@ function lineMatchesTarget(promotion, line) {
   if (only && !(line.serviceId != null && only.includes(Number(line.serviceId)))) return false;
   const ids = Array.isArray(promotion.targetIds) ? promotion.targetIds.map(Number) : [];
   const isAddon = line.addonId != null;
-  if (promotion.benefitType === 'category_discount') {
-    return !isAddon && line.categoryId != null && ids.includes(line.categoryId);
+  if (promotion.targetType === 'addon' && !['category_discount', 'service_discount'].includes(promotion.benefitType)) {
+    return isAddon && ids.includes(Number(line.addonId));
   }
-  if (promotion.benefitType === 'service_discount') {
-    return !isAddon && line.serviceId != null && ids.includes(line.serviceId);
-  }
-  switch (promotion.targetType) {
-    case 'all': return true;
-    case 'subCategory': return !isAddon && line.subCategoryId != null && ids.includes(line.subCategoryId);
-    case 'addon': return isAddon && ids.includes(line.addonId);
-    case 'category': return !isAddon && line.categoryId != null && ids.includes(line.categoryId);
-    case 'service': return !isAddon && line.serviceId != null && ids.includes(line.serviceId);
-    default: return false;
-  }
+  if (!isAddon) return garmentMatches(promotion, ids, line);
+  // An add-on counts only when the offer includes add-ons and its garment matches. Invoice
+  // add-on rows carry the garment's service and category, and its item as parentSubCategoryId.
+  if (!includesAddOns(promotion)) return false;
+  return garmentMatches(promotion, ids, {
+    serviceId: line.serviceId,
+    categoryId: line.categoryId,
+    subCategoryId: line.parentSubCategoryId,
+  });
 }
 
 /** Pieces in one Bulk price group ("10 for £25" → 10). 0 when not set. */
@@ -268,15 +312,27 @@ function computeBenefit(promotion, state, options = {}) {
 
   if (scope === 'item') {
     const isBundle = promotion.benefitType === 'bundle';
-    const raw = isBundle
-      ? bundleLineSavings(promotion, state, options.zoneOverride)
-      : state.lines.map((line) => {
+    const once = !isBundle && mode === 'amount' && amountAppliesOf(promotion) === 'once';
+    let raw;
+    if (isBundle) {
+      raw = bundleLineSavings(promotion, state, options.zoneOverride);
+    } else if (once) {
+      // £X once: shared by the matching lines in proportion to what is left on them,
+      // never more than those lines cost.
+      const open = state.lines.map((line) => (
+        lineMatchesTarget(promotion, line) && lineOpenForItemPromotion(promotion, line) ? line.balanceMinor : 0
+      ));
+      const room = open.reduce((s, v) => s + v, 0);
+      raw = allocateMinor(Math.min(toMinor(discountValue), room), open);
+    } else {
+      raw = state.lines.map((line) => {
         if (!lineMatchesTarget(promotion, line) || !lineOpenForItemPromotion(promotion, line)) return 0;
         const want = mode === 'percent'
           ? percentOfMinor(line.balanceMinor, discountValue)
           : toMinor(discountValue) * line.qty;
         return Math.max(0, Math.min(want, line.balanceMinor));
       });
+    }
     const total = raw.reduce((s, v) => s + v, 0);
     const lineMinor = capMinor != null && total > capMinor ? allocateMinor(capMinor, raw) : raw;
     const saving = lineMinor.reduce((s, v) => s + v, 0);
@@ -286,7 +342,8 @@ function computeBenefit(promotion, state, options = {}) {
       ...empty,
       lineMinor,
       totalSavingMinor: saving,
-      label: isBundle ? bulkLabel(promotion, sym, options.zoneOverride) : mode === 'percent' ? `${valueLabel} OFF` : `${valueLabel} OFF each`,
+      label: isBundle ? bulkLabel(promotion, sym, options.zoneOverride)
+        : mode === 'percent' || once ? `${valueLabel} OFF` : `${valueLabel} OFF each`,
       description: `${kind}${capMinor != null ? ` (max ${sym}${money(maxDiscountCap)})` : ''}`,
     };
   }
@@ -459,6 +516,8 @@ module.exports = {
   effectiveValues,
   currencySymbol,
   lineMatchesTarget,
+  includesAddOns,
+  amountAppliesOf,
   limitBasket,
   bundleQuantity,
   bulkDeals,

@@ -27,7 +27,7 @@ const {
 } = require('../../models');
 
 const { evaluateConditions } = require('./conditionEvaluator');
-const { benefitScope, effectiveValues, resolveDiscountMode, currencySymbol, limitBasket, bundleQuantity, holdEstimateMinor, bulkDeals, lineInDeal } = require('./benefitHandlers');
+const { benefitScope, effectiveValues, resolveDiscountMode, currencySymbol, limitBasket, bundleQuantity, holdEstimateMinor, bulkDeals, lineInDeal, includesAddOns, amountAppliesOf } = require('./benefitHandlers');
 const { resolveAndApply } = require('./stackingResolver');
 const { toDecimal, toMinor, fromMinor, money } = require('./moneyUtils');
 const { localClock, isWithinWindow } = require('./promotionTime');
@@ -773,11 +773,18 @@ function offerLabelCore(promo, zoneOverride = null, targetNames = null) {
       return `${value} OFF your first ${Number(promo.benefitConfig?.firstOrders) || 1} orders${cap}`;
     case 'item_discount':
     case 'category_discount':
-    case 'service_discount':
-      if (mode === 'percent') return `${value} OFF ${subject}${cap}`;
-      if (onCategoryOrService) return `${value} OFF each item in ${subject}${amountCap}`;
+    case 'service_discount': {
+      // "(add-ons included)" when the garments' add-ons are discounted too ("all items" says nothing).
+      const addOns = includesAddOns(promo) && promo.targetType !== 'all' ? ' (add-ons included)' : '';
+      if (mode === 'percent') return `${value} OFF ${subject}${addOns}${cap}`;
+      // £X once, shared by the matching items: "£20 OFF Dry Clean items".
+      if (amountAppliesOf(promo) === 'once') {
+        return `${value} OFF ${promo.targetType === 'all' ? 'your items' : subject}${addOns}${amountCap}`;
+      }
+      if (onCategoryOrService) return `${value} OFF each item in ${subject}${addOns}${amountCap}`;
       if (promo.targetType === 'all') return `${value} OFF each item${amountCap}`;
-      return targetNames?.length ? `${value} OFF each ${subject}${amountCap}` : `${value} OFF each selected item${amountCap}`;
+      return targetNames?.length ? `${value} OFF each ${subject}${addOns}${amountCap}` : `${value} OFF each selected item${addOns}${amountCap}`;
+    }
     case 'bundle': {
       const capText = maxDiscountCap ? ` (up to ${sym}${money(maxDiscountCap)} off in total)` : '';
       const deals = bulkDeals(promo, zoneOverride);

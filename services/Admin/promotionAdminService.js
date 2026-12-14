@@ -225,6 +225,14 @@ function normalizeBenefitConfig(value) {
     if (ids.length) out.onlyServiceIds = ids;
     else delete out.onlyServiceIds;
   }
+  // Item, category and service offers: add-ons on the garments 'include' | 'exclude', and
+  // a £ amount 'once' (shared) | 'each' (every piece). Empty = the older default.
+  for (const key of ['addOns', 'amountApplies']) {
+    if (!(key in out)) continue;
+    const v = out[key] == null ? '' : String(out[key]).trim().toLowerCase();
+    if (v) out[key] = v;
+    else delete out[key];
+  }
   return out;
 }
 
@@ -332,6 +340,12 @@ function validatePromotion(p) {
   if (p.benefitType === 'first_x_orders_discount') {
     const n = Number(p.benefitConfig?.firstOrders);
     if (!Number.isInteger(n) || n < 1) throw new ValidationError('first_x_orders_discount needs benefitConfig.firstOrders ≥ 1');
+  }
+  if (p.benefitConfig?.addOns != null && !['include', 'exclude'].includes(p.benefitConfig.addOns)) {
+    throw new ValidationError('Add-ons must be "include" or "exclude"');
+  }
+  if (p.benefitConfig?.amountApplies != null && !['once', 'each'].includes(p.benefitConfig.amountApplies)) {
+    throw new ValidationError('How the amount applies must be "once" (shared by the items) or "each" (every piece)');
   }
   if (p.benefitType === 'bundle' && Array.isArray(p.benefitConfig?.deals)) {
     const deals = p.benefitConfig.deals;

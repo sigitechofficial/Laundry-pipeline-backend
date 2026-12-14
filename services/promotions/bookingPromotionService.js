@@ -258,7 +258,15 @@ async function invoiceLineItems(bookingId) {
     };
     lines.push({ ...ids, subCategoryId: row.subCategoryId != null ? Number(row.subCategoryId) : null, addonId: null, price: priceOf(row.categoryPrice), qty: qtyOf(row.items) });
     for (const addOn of row.addOns || []) {
-      lines.push({ ...ids, subCategoryId: null, addonId: Number(addOn.addOnServiceId) || null, price: priceOf(addOn.price), qty: qtyOf(addOn.items) });
+      lines.push({
+        ...ids,
+        subCategoryId: null,
+        addonId: Number(addOn.addOnServiceId) || null,
+        // The garment this add-on is on, for offers that include add-ons.
+        parentSubCategoryId: row.subCategoryId != null ? Number(row.subCategoryId) : null,
+        price: priceOf(addOn.price),
+        qty: qtyOf(addOn.items),
+      });
     }
   }
   return lines;

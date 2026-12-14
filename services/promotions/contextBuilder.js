@@ -144,6 +144,7 @@ async function buildPromotionContext(input = {}) {
     lineItems = (input.basket.lineItems || []).map((li) => ({
       subCategoryId: li.subCategoryId ?? null,
       addonId: li.addonId ?? null,
+      parentSubCategoryId: li.parentSubCategoryId ?? null,
       categoryId: li.categoryId ?? null,
       serviceId: li.serviceId ?? null,
       price: toDecimal(li.price),
