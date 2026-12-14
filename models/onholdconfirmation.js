@@ -62,6 +62,10 @@ module.exports = (sequelize, DataTypes) => {
     removeAddOnIds: { type: DataTypes.TEXT, allowNull: true },
     // Which piece of that line, 1-based (migration 20261208100000-addon-pieces).
     targetPieceNo: { type: DataTypes.INTEGER, allowNull: true },
+    // What a "don't clean" answer took off the bill (migration 20261209120000-onhold-removal-record).
+    removedPieces: { type: DataTypes.INTEGER, allowNull: true },
+    removedAmount: { type: DataTypes.DECIMAL(10, 2), allowNull: true },
+    removedDetail: { type: DataTypes.TEXT, allowNull: true },
     resolvedAt: {
       type: DataTypes.DATE,
       allowNull: true,

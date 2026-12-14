@@ -222,6 +222,9 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
     const removedHoldIds = [];
     // What each piece took off the bill, for the refund email / Stripe metadata.
     const removedLines = [];
+    // Saved on each hold for the admin payment breakdown (utils/onHoldRemovalRecord.js).
+    const recordRules = require("../../utils/onHoldRemovalRecord");
+    const records = new Map();
     for (const [key, group] of groups) {
         // Holds that name their line first, each against the invoice as it is now.
         const legacy = [];
@@ -239,13 +242,17 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
                 // The piece, when the shop said which one and the add-ons say which pieces.
                 const pieceNo = pieceRules.effectivePieceNo(hold, option);
                 const off = lineTargets.describeHold(plain(hold), options);
+                const removeIds = lineTargets.parseAddOnIds(hold.removeAddOnIds);
                 const removed = await removePiecesFromTarget(option, onHoldPieces(hold), {
-                    removeAddOnIds: lineTargets.parseAddOnIds(hold.removeAddOnIds),
+                    removeAddOnIds: removeIds,
                     repairItemId: hold.targetRepairItemId,
                     pieceNo,
                 });
                 removedPieces += removed;
                 done.push(hold.id);
+                if (removed > 0) {
+                    records.set(hold.id, recordRules.buildRemovalRecord(option, removed, pieceNo, removeIds, lineTargets));
+                }
                 if (removed > 0 && off?.amountOff != null) {
                     const name = option.itemName || "Item";
                     const seen = firstLook.get(hold.id) || off;
@@ -295,6 +302,8 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
                 garments.forEach((g) => withRepairs.add(Number(g.customerSelectedServiceId)));
             }
             lines.sort((a, b) => (withRepairs.has(a.id) ? 1 : 0) - (withRepairs.has(b.id) ? 1 : 0));
+            // Pieces taken, at their line's price, in order (shared out to the holds below).
+            const taken = [];
             for (const line of lines) {
                 if (remaining <= 0) break;
                 const removed = await removePiecesFromLine(
@@ -303,12 +312,36 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
                 );
                 remaining -= removed;
                 removedPieces += removed;
+                for (let k = 0; k < removed; k++) taken.push(Number(line.categoryPrice) || 0);
+            }
+            let at = 0;
+            for (const row of legacy) {
+                const prices = taken.slice(at, at + onHoldPieces(row));
+                at += prices.length;
+                if (!prices.length) continue;
+                const rec = recordRules.legacyRemovalRecord({
+                    itemName: null,
+                    unitPrice: prices[0],
+                    pieces: prices.length,
+                });
+                rec.itemAmount = recordRules.round2(prices.reduce((x, y) => x + y, 0));
+                rec.amount = rec.itemAmount;
+                records.set(row.id, rec);
             }
             done.push(...legacy.map((row) => row.id));
         }
 
         if (done.length) {
             await OnHoldConfirmation.update({ deleted: true }, { where: { id: done } });
+            for (const id of done) {
+                if (!records.has(id)) continue;
+                try {
+                    await OnHoldConfirmation.update(recordRules.removalColumns(records.get(id)), { where: { id } });
+                } catch (err) {
+                    // Only the breakdown is lost; the removal itself stands.
+                    console.warn(`[onHold] removal record not saved for hold ${id}:`, err?.message || err);
+                }
+            }
             removedHoldIds.push(...done);
         }
     }

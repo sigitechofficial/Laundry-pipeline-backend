@@ -1403,6 +1403,14 @@ class OrderService {
                 order: [['id', 'ASC']],
             });
             enriched.onHoldItems = held.map(toAdminOnHoldItem);
+            // The office can take a hold off while the shop has not dealt with it yet
+            // (services/Agent/onHoldWithdrawService.js, byAdmin) and put more on.
+            const statusNow = Number(enriched.bookingStatusId ?? enriched.bookingStatus?.id);
+            const holdOpen = [18, 22].includes(statusNow);
+            enriched.onHoldItems.forEach((item) => {
+                item.canWithdraw = holdOpen && !item.handledByShop && !item.resolvedAt;
+            });
+            enriched.onHoldCanAdd = require('../Agent/onHoldCreateService').ADMIN_STATUSES.includes(statusNow);
             enriched.onHoldSummary = summarizeOnHold(held);
             // Which invoice line each hold is about (admin can change it until the shop
             // has dealt with the item).

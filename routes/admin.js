@@ -76,6 +76,21 @@ const uploadFlagImg = multer({
     limits: { fileSize: UPLOAD_FILE_SIZE_BYTES },
 })
 
+//On-hold photos added by the office (same folder as the shop's)
+const uploadAdminOnHoldImages = multer({
+    storage: multer.diskStorage({
+        destination: (req, file, cb) => createDestinationDirectory('./Public/onHoldImages', cb),
+        filename: (req, file, cb) => {
+            cb(null, `onHoldImg-admin-${req?.user?.id || 0}-${Date.now()}-${Math.round(Math.random() * 1e6)}${path.extname(file.originalname)}`);
+        },
+    }),
+    limits: { fileSize: UPLOAD_FILE_SIZE_BYTES },
+    fileFilter: (req, file, cb) => {
+        if (/^image\//.test(file.mimetype || '')) return cb(null, true);
+        return cb(new ValidationError('On-hold photos must be images'));
+    },
+});
+
 //Category Image Multer
 const uploadCategoryPic = multer.diskStorage({
     destination: (req, file, cb) => {
@@ -524,6 +539,10 @@ router.get('/getOnHoldOptions', asyncMiddleware(adminController.getOnHoldOptions
 //Get All On Hold Bookings
 router.get('/getOnHoldBookings', asyncMiddleware(adminController.getOnHoldBookings))
 router.patch('/onHoldLine/:onHoldId', asyncMiddleware(adminController.setOnHoldLine))
+// Office: what can go on hold, put more items on hold, take an item off hold
+router.get('/onHoldCandidates/:bookingId', asyncMiddleware(adminController.onHoldCandidates))
+router.post('/onHoldAdd', uploadAdminOnHoldImages.fields([{ name: 'onHoldImg', maxCount: 20 }]), asyncMiddleware(adminController.addOnHoldItems))
+router.post('/onHoldWithdraw', asyncMiddleware(adminController.withdrawOnHold))
 //!-------------------------------Customer Management---------------------------------//
 //Get All Customers
 router.get('/getAllCustomers', asyncMiddleware(adminController.getAllCustomers))

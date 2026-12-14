@@ -455,6 +455,14 @@ router.patch(
     requireBookingInShop.from(requireBookingInShop.onHoldRecordsBookingId),
     asyncMiddleware(agentController.onHoldConformation)
 );
+//Agent takes back an on-hold item put on hold by mistake (customer hasn't answered it)
+router.post(
+    "/onHoldWithdraw",
+    validateAccessToken,
+    checkPermissions,
+    requireBookingInShop.from((req) => req.body?.bookingId),
+    asyncMiddleware(agentController.withdrawOnHold)
+);
 //Agent Set onHold Order issue to resolved
 router.patch(
     "/agentIssueResolved/:bookingId",

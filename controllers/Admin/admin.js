@@ -2719,6 +2719,115 @@ async function setOnHoldLine(req, res) {
     return ResponseHelper.success(res, 'On-hold line updated', { onHold: row });
 }
 
+/*
+ * Office: what can still go on hold on an order (every invoice line, its pieces and how
+ * many are already on hold). GET /admin/onHoldCandidates/:bookingId
+ */
+async function onHoldCandidates(req, res) {
+    const bookingId = Number(req.params.bookingId);
+    if (!Number.isInteger(bookingId) || bookingId <= 0) throw new ValidationError('bookingId is required');
+    const order = await booking.findByPk(bookingId, { attributes: ['id', 'bookingStatusId'] });
+    if (!order) throw new NotFoundError('Order not found');
+    const { ADMIN_STATUSES } = require('../../services/Agent/onHoldCreateService');
+    const lineTargets = require('../../services/Agent/onHoldLineTargetService');
+    const byKey = await lineTargets.loadLineOptions(bookingId);
+    const holds = await OnHoldConfirmation.findAll({ where: { bookingId, deleted: false } });
+    const claimed = lineTargets.claimedByOption(holds);
+    const heldPieces = lineTargets.heldPiecesByOption(holds);
+    // Holds from older apps name no line: they still take pieces of the item.
+    const unlinked = new Map();
+    holds.forEach((h) => {
+        if (h.targetServiceRowId) return;
+        const key = `${Number(h.serviceId)}:${Number(h.subCategoryId)}`;
+        unlinked.set(key, (unlinked.get(key) || 0) + (Number(h.noOfItems) || 1));
+    });
+    const serviceIds = [...new Set([...byKey.values()].flat().map((o) => o.serviceId))];
+    const names = new Map(
+        (serviceIds.length
+            ? await service.findAll({ where: { id: serviceIds }, attributes: ['id', 'name'], paranoid: false })
+            : []
+        ).map((s) => [Number(s.id), s.name])
+    );
+    const items = [];
+    for (const [key, options] of byKey) {
+        const first = options[0];
+        const total = options.reduce((s, o) => s + (Number(o.items) || 0), 0);
+        const onHold = options.reduce((s, o) => s + (claimed.get(o.optionId) || 0), 0) + (unlinked.get(key) || 0);
+        items.push({
+            key,
+            serviceId: first.serviceId,
+            subCategoryId: first.subCategoryId,
+            serviceName: names.get(first.serviceId) || null,
+            itemName: first.itemName,
+            pieces: total,
+            onHold,
+            free: Math.max(0, total - onHold),
+            lines: options.map((o) => ({
+                optionId: o.optionId,
+                label: o.label,
+                targetServiceRowId: o.targetServiceRowId,
+                targetLineNum: o.targetLineNum,
+                items: o.items,
+                unitPrice: o.unitPrice,
+                addOns: o.addOns,
+                repairItems: o.repairItems,
+                pieces: o.pieces,
+                piecesKnown: o.piecesKnown,
+                pieceAddressable: o.pieceAddressable,
+                itemPieceFrom: o.itemPieceFrom,
+                onHold: claimed.get(o.optionId) || 0,
+                heldPieceNos: [...(heldPieces.get(o.optionId) || [])].sort((x, y) => x - y),
+            })),
+        });
+    }
+    return ResponseHelper.success(res, 'On-hold candidates', {
+        bookingStatusId: Number(order.bookingStatusId),
+        canAdd: ADMIN_STATUSES.includes(Number(order.bookingStatusId)),
+        items,
+    });
+}
+
+/*
+ * Office puts more items on hold (multipart). records: JSON array like the shop app's,
+ * each may carry photoIndex (index into the onHoldImg files); a photo is optional here.
+ */
+async function addOnHoldItems(req, res) {
+    let records;
+    try {
+        records = JSON.parse(req.body?.records || '[]');
+    } catch (e) {
+        throw new ValidationError('records must be valid JSON');
+    }
+    const files = req.files?.onHoldImg || [];
+    const photos = (Array.isArray(records) ? records : []).map((r) => {
+        const i = r?.photoIndex;
+        if (i == null || i === '') return null;
+        const f = files[Number(i)];
+        if (!f) throw new ValidationError('A photo is missing for an on-hold item');
+        return f.path.replace(/\\/g, '/');
+    });
+    const { createHolds } = require('../../services/Agent/onHoldCreateService');
+    const out = await createHolds({ records, photos, chosenBy: 'admin' });
+    return ResponseHelper.success(res, `${out.createdIds.length} item(s) put on hold`, {
+        bookingId: out.bookingId,
+        onHoldIds: out.createdIds,
+    });
+}
+
+/*
+ * Office takes an item off hold (put on by mistake, or no longer needed) while the shop
+ * has not dealt with it yet. Body: { bookingId, onHoldId }.
+ */
+async function withdrawOnHold(req, res) {
+    const result = await require('../../services/Agent/onHoldWithdrawService').withdraw({
+        bookingId: req.body?.bookingId,
+        onHoldId: req.body?.onHoldId,
+        actorUserId: req.user?.id ?? null,
+        byAdmin: true,
+    });
+    return ResponseHelper.success(res, 'Item taken off hold', result);
+}
+
 async function getOnHoldBookings(req, res) {
     const page = clampPage(req.query.page);
     const limit = clampListLimit(req.query.limit, 25);
@@ -3235,6 +3344,9 @@ module.exports = {
     getOnHoldOptions,
     getOnHoldBookings,
     setOnHoldLine,
+    onHoldCandidates,
+    addOnHoldItems,
+    withdrawOnHold,
     //!------------Customer Management-------//
     getAllCustomers,
     customerCount,
