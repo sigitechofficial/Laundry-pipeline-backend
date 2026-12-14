@@ -22,6 +22,10 @@ const {
   sortAssignableShops,
 } = require('../../utils/shopOrderDistanceRank');
 const customerShopExclusionService = require('./customerShopExclusionService');
+const {
+  shopOwnerBlockReason,
+  SHOP_OWNER_ELIGIBILITY_ATTRIBUTES,
+} = require('../../utils/shopOwnerEligibility');
 
 const ACTIONS = Object.freeze({
   ASSIGN: 'assign',
@@ -363,6 +367,15 @@ async function getAssignableShopsForCustomer(customerId) {
   const nameByShop = new Map(
     bizRows.map((b) => [Number(b.shopAddressId), b.shopName || null])
   );
+  // Not approved yet (onboarding request), rejected or blocked: listed, but a
+  // customer cannot be linked to it.
+  const ownerRows = shops.length
+    ? await users.findAll({
+        where: { id: { [Op.in]: shops.map((s) => s.userId) } },
+        attributes: SHOP_OWNER_ELIGIBILITY_ATTRIBUTES,
+      })
+    : [];
+  const ownerById = new Map(ownerRows.map((u) => [Number(u.id), u]));
 
   const shopList = [];
   const returningMin = await getReturningCustomerMinCompleted();
@@ -377,6 +390,9 @@ async function getAssignableShopsForCustomer(customerId) {
     );
     const isAssignedShop =
       active != null && Number(active.shopAddressId) === Number(shop.id);
+    const ownerBlockReason = shopOwnerBlockReason(
+      ownerById.get(Number(shop.userId))
+    );
     shopList.push({
       laundryShopId: shop.id,
       shopAddressId: shop.id,
@@ -392,7 +408,12 @@ async function getAssignableShopsForCustomer(customerId) {
       isExcluded: excludedIds.has(Number(shop.id)),
       isAssignedShop,
       isCurrentShop: isAssignedShop,
-      canAssign: !isAssignedShop,
+      ownerApproved: !ownerBlockReason,
+      ownerBlockReason,
+      canAssign: !isAssignedShop && !ownerBlockReason,
+      cannotAssignReason: isAssignedShop
+        ? 'Already linked to this shop'
+        : ownerBlockReason,
     });
   }
 
@@ -421,6 +442,18 @@ async function assignCustomerToShop({
   const cid = await assertCustomer(customerId);
   const { shopAddressId, shopUserId } =
     await customerShopExclusionService.resolveShopAddress(shopId);
+
+  const owner = await users.findOne({
+    where: { id: shopUserId },
+    attributes: SHOP_OWNER_ELIGIBILITY_ATTRIBUTES,
+  });
+  const ownerBlockReason = shopOwnerBlockReason(owner);
+  if (ownerBlockReason) {
+    const names = await shopNameByAddressIds([shopAddressId]);
+    throw new ValidationError(
+      `${names.get(Number(shopAddressId))} cannot take customers yet: ${ownerBlockReason}.`
+    );
+  }
 
   let sourceShopAddressId = null;
   if (sourceShopId != null && String(sourceShopId).trim() !== '') {

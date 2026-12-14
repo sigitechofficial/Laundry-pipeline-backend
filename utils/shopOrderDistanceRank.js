@@ -132,9 +132,10 @@ function sortAssignableShops(shops) {
     if (Boolean(a.isCurrentShop) !== Boolean(b.isCurrentShop)) {
       return a.isCurrentShop ? -1 : 1;
     }
-    // Shops that can't take the order (a service they don't offer) go last.
-    const aOk = a.offersAllServices !== false;
-    const bOk = b.offersAllServices !== false;
+    // Shops that can't take the order (a service they don't offer, or not
+    // approved / blocked) go last.
+    const aOk = a.offersAllServices !== false && a.ownerApproved !== false;
+    const bOk = b.offersAllServices !== false && b.ownerApproved !== false;
     if (aOk !== bOk) return aOk ? -1 : 1;
     const ad = a.distanceKm == null ? Number.POSITIVE_INFINITY : Number(a.distanceKm);
     const bd = b.distanceKm == null ? Number.POSITIVE_INFINITY : Number(b.distanceKm);

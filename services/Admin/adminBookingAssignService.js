@@ -6,7 +6,12 @@ const {
     proofOfDeliveries,
     zone,
     sequelize,
+    users,
 } = require("../../models");
+const {
+    shopOwnerBlockReason,
+    SHOP_OWNER_ELIGIBILITY_ATTRIBUTES,
+} = require("../../utils/shopOwnerEligibility");
 const { ValidationError, NotFoundError, ConflictError } = require("../../middlewares/universalErrorHandler");
 const { Op } = require("sequelize");
 const { COMPLETED } = require("../../constants/bookingStatusIds");
@@ -189,6 +194,17 @@ class AdminBookingAssignService {
             shops.map((s) => s.userId)
         );
 
+        // Owner approval / blocked state: a shop still in onboarding (pending),
+        // rejected or blocked is listed but cannot be given the order — the
+        // same rule as the broadcast.
+        const ownerRows = shops.length
+            ? await users.findAll({
+                  where: { id: { [Op.in]: shops.map((s) => s.userId) } },
+                  attributes: SHOP_OWNER_ELIGIBILITY_ATTRIBUTES,
+              })
+            : [];
+        const ownerById = new Map(ownerRows.map((u) => [Number(u.id), u]));
+
         const shopList = [];
         const returningMin = await getReturningCustomerMinCompleted();
         for (const shop of shops) {
@@ -237,6 +253,16 @@ class AdminBookingAssignService {
             const missingServices =
                 coverage.missingByOwner.get(Number(ownerId)) || [];
             const offersAllServices = missingServices.length === 0;
+            const ownerBlockReason = shopOwnerBlockReason(
+                ownerById.get(Number(ownerId))
+            );
+            const cannotAssignReason = isCurrentShop
+                ? "Already assigned to this shop"
+                : ownerBlockReason
+                  ? ownerBlockReason
+                  : offersAllServices
+                    ? null
+                    : `Doesn't offer ${joinNames(missingServices)}`;
             shopList.push({
                 laundryShopId: shop.id,
                 userId: ownerId,
@@ -255,12 +281,10 @@ class AdminBookingAssignService {
                     : null,
                 shopName: biz?.shopName || `Shop #${shop.id}`,
                 isOpenNow: openNow,
-                canAssign: !isCurrentShop && offersAllServices,
-                cannotAssignReason: isCurrentShop
-                    ? "Already assigned to this shop"
-                    : offersAllServices
-                      ? null
-                      : `Doesn't offer ${joinNames(missingServices)}`,
+                ownerApproved: !ownerBlockReason,
+                ownerBlockReason,
+                canAssign: !isCurrentShop && offersAllServices && !ownerBlockReason,
+                cannotAssignReason,
                 isCurrentShop,
                 customerOrdersAtShop,
                 customerTotalOrdersAtShop,
@@ -352,6 +376,23 @@ class AdminBookingAssignService {
         }
 
         const ownerId = shop.userId;
+
+        // Not approved yet (onboarding request), rejected or blocked: refuse,
+        // as the broadcast never offers such a shop an order.
+        const owner = await users.findOne({
+            where: { id: ownerId },
+            attributes: SHOP_OWNER_ELIGIBILITY_ATTRIBUTES,
+        });
+        const ownerBlockReason = shopOwnerBlockReason(owner);
+        if (ownerBlockReason) {
+            const biz = await bussinessInformation.findOne({
+                where: { shopAddressId: shop.id },
+                attributes: ["shopName"],
+            });
+            throw new ValidationError(
+                `${biz?.shopName || `Shop #${shop.id}`} cannot be given orders: ${ownerBlockReason}.`
+            );
+        }
 
         // The shop must offer every service on the order (the broadcast never
         // showed it to a shop that doesn't, and it couldn't do the work).

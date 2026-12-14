@@ -14,6 +14,7 @@
  * Shared by createBooking and the recurring cycle generator so both paths honour
  * the same eligibility rules.
  */
+const { shopOwnerBlockReason } = require('../utils/shopOwnerEligibility');
 const { Op } = require('sequelize');
 const {
     booking,
@@ -127,7 +128,7 @@ async function loadCandidateShops(shopAddressIds, zoneId, requiredServiceIds) {
         include: [
             {
                 model: users,
-                attributes: ['id', 'firstName', 'lastName', 'email', 'status'],
+                attributes: ['id', 'firstName', 'lastName', 'email', 'status', 'agentApprovalStatus'],
                 required: true,
                 include: [
                     {
@@ -304,8 +305,9 @@ async function resolvePreferredShop({
             // Shop address deactivated by admin.
             if (shop.status === false) continue;
 
-            // Account blocked (users.status false) — cannot work the order.
-            if (shop.user?.status === false) continue;
+            // Account blocked, or registration not approved (pending onboarding
+            // request / rejected) — cannot work the order.
+            if (shopOwnerBlockReason(shop.user)) continue;
 
             if (!offersAllServices(shop, requiredServiceIds)) continue;
 
