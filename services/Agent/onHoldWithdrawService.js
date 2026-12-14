@@ -22,16 +22,19 @@ const BEFORE_HOLD = [9, 10, 11];
 
 const isTrue = (v) => v === true || v === 1 || v === '1';
 
-function defaultDeps() {
-    const models = require('../../models');
-    const { sendNotification } = require('../../utils/notification');
-    const { bookingWallClockNow } = require('../../utils/countryTimeZone');
-    return {
-        models,
-        sendNotification,
-        bookingWallClockNow,
-        log: (...args) => console.log(...args),
-    };
+// Loads only what the caller did not pass in, so tests with in-memory models
+// never open the real database config.
+function defaultDeps(given = {}) {
+    const deps = {};
+    if (!given.models) deps.models = require('../../models');
+    if (!given.sendNotification) {
+        deps.sendNotification = require('../../utils/notification').sendNotification;
+    }
+    if (!given.bookingWallClockNow) {
+        deps.bookingWallClockNow = require('../../utils/countryTimeZone').bookingWallClockNow;
+    }
+    if (!given.log) deps.log = (...args) => console.log(...args);
+    return deps;
 }
 
 /** "Silk Dress", "Dry Clean · Silk Dress", or "the item". */
@@ -65,7 +68,7 @@ function customerMessage({ name, orderNo, waitingLeft, byAdmin = false }) {
 }
 
 function createOnHoldWithdrawService(overrides = {}) {
-    const deps = { ...defaultDeps(), ...overrides };
+    const deps = { ...defaultDeps(overrides), ...overrides };
 
     /**
      * The office (byAdmin) may also take off a hold the customer has already answered,
