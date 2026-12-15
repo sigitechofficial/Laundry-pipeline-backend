@@ -4054,6 +4054,7 @@ exports.driverAddSerivces = async (req, res) => {
             ...repriceSettlement.billingFields(reprice),
             zoneAdminCommission: finalZoneAdminCommissionAmount,
             agentEarning: finalAgentEarningAmount,
+            promotionShopShare: totals.promotionShopShare,
         },
         { where: { bookingId: bookingId } }
     );
@@ -6418,6 +6419,7 @@ exports.updateInvoice = async (req, res) => {
             ...repriceSettlement.billingFields(reprice),
             zoneAdminCommission: finalZoneAdminCommissionAmount,
             agentEarning: finalAgentEarningAmount,
+            promotionShopShare: totals.promotionShopShare,
         },
         { where: { bookingId: bookingId } }
     );

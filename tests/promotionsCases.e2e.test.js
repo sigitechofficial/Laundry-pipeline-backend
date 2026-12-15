@@ -378,8 +378,19 @@ async function main() {
       const earn1 = Number((await billingOf(s1.booking.id)).agentEarning);
       check('funding', 'customer gets the same 20% of £39 = £7.80 either way', discountOf(d) === 7.8, `£${discountOf(d)}`);
       check('funding', 'shop earns 30% of the discount (£2.34) less, as fixed at accept', Math.round((earn0 - earn1) * 100) === 234, `£${earn0} → £${earn1}`);
+      check('funding', 'the shop\'s part is stored on the bill: £2.34, and £0 when the platform pays', Number((await billingOf(s1.booking.id)).promotionShopShare) === 2.34 && Number((await billingOf(s0.booking.id)).promotionShopShare ?? NaN) === 0);
       const c2 = await attemptInvoiceCardCharge(s1.booking.id);
       check('funding', 'card charged and committed', Boolean(c2?.ok) && (await holdOf(s1.booking.id, p.id)).status === 'COMMITTED', JSON.stringify({ ok: c2?.ok, amount: c2?.amount }));
+      const walletOf = async (bookingId) => (await models.wallet.findAll({ where: { bookingId, userId: AGENT_ID }, raw: true })).map((w) => `${w.type} ${w.referenceType} ${Number(w.amount)}`).sort().join(', ');
+      check('wallet', 'card order: only the shop\'s earning after its part (£28.86) is credited', (await walletOf(s1.booking.id)) === 'credit booking_commission 28.86', await walletOf(s1.booking.id));
+      await setShare(30);
+      const s2 = await book('shop share 30 cash', { code: code('SHARE') });
+      await agent('POST', '/acceptOrder', { bookingId: s2.booking.id });
+      await setShare(0);
+      await shopAdds(s2.booking.id, { standard: 4, wool: 1 });
+      await payCash(s2.booking.id);
+      const bill2 = await billingOf(s2.booking.id);
+      check('wallet', 'cash order: earning £28.86 credited, cash collected is the bill after the discount', (await walletOf(s2.booking.id)) === `credit booking_commission 28.86, debit cash_collected ${Math.round((Number(bill2.total) - 7.8) * 100) / 100}`, await walletOf(s2.booking.id));
     } finally {
       await setShare(before);
       await archiveAll();
