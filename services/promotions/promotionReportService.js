@@ -8,7 +8,8 @@
  * Zone staff only ever see their own zone's rows (restrictedZoneId).
  */
 
-const { QueryTypes } = require('sequelize');
+const { QueryTypes } = require('sequelize');
+
 const { BOOKED_HOLD_SQL } = require('./bookedHold');
 const {
   sequelize,
@@ -143,18 +144,58 @@ async function byDay(promotionIds, restrictedZoneId, range) {
   return days;
 }
 
+/**
+ * Each code's record: paid uses and discount (in the period, or all time), booked orders
+ * not paid yet, its limit and what is left. Codes never used are listed too.
+ */
 async function byCode(promotionIds, restrictedZoneId, period = null) {
-  const rep = { ids: promotionIds };
+  const rep = { ids: promotionIds, now: new Date() };
   const zone = scopeSql('r', restrictedZoneId, rep) + periodSql(period, 'r.committedAt', rep);
-  const rows = await q(
-    `SELECT r.couponCode AS code, COUNT(*) AS uses, COALESCE(SUM(r.discountAmount), 0) AS discount,
-            COALESCE(SUM(r.cashbackAmount), 0) AS cashback
-     FROM promotion_redemptions r
-     WHERE r.promotionId IN (:ids) AND r.status = 'COMMITTED' AND r.couponCode IS NOT NULL${zone}
-     GROUP BY r.couponCode ORDER BY uses DESC LIMIT 50`,
-    rep
-  );
-  return rows.map((r) => ({ code: r.code, uses: Number(r.uses), discount: money(r.discount), cashback: money(r.cashback) }));
+  const [used, codes, held] = await Promise.all([
+    q(
+      `SELECT r.couponCode AS code, COUNT(*) AS uses, COALESCE(SUM(r.discountAmount), 0) AS discount,
+              COALESCE(SUM(r.cashbackAmount), 0) AS cashback
+       FROM promotion_redemptions r
+       WHERE r.promotionId IN (:ids) AND r.status = 'COMMITTED' AND r.couponCode IS NOT NULL${zone}
+       GROUP BY r.couponCode`,
+      rep
+    ),
+    q(
+      `SELECT cc.code, cc.usedCount, cc.usageLimit, cc.isActive FROM coupon_codes cc WHERE cc.promotionId IN (:ids)`,
+      rep
+    ),
+    q(
+      `SELECT r.couponCode AS code, COUNT(*) AS n FROM promotion_redemptions r
+       WHERE r.promotionId IN (:ids) AND r.couponCode IS NOT NULL
+         AND r.status = 'RESERVED' AND r.reservationExpiresAt > :now${scopeSql('r', restrictedZoneId, rep)}
+       GROUP BY r.couponCode`,
+      rep
+    ),
+  ]);
+  const usedBy = new Map(used.map((r) => [r.code, r]));
+  const heldBy = new Map(held.map((r) => [r.code, Number(r.n)]));
+  const out = codes.map((c) => {
+    const u = usedBy.get(c.code);
+    const booked = heldBy.get(c.code) || 0;
+    const limit = c.usageLimit != null ? Number(c.usageLimit) : null;
+    return {
+      code: c.code,
+      uses: u ? Number(u.uses) : 0,
+      discount: u ? money(u.discount) : 0,
+      cashback: u ? money(u.cashback) : 0,
+      booked,
+      limit,
+      left: limit != null ? Math.max(0, limit - Number(c.usedCount || 0) - booked) : null,
+      active: Boolean(c.isActive),
+    };
+  });
+  // Codes on redemptions no longer on the promotion (renamed / removed) still count.
+  for (const [code, u] of usedBy) {
+    if (!out.some((c) => c.code === code)) {
+      out.push({ code, uses: Number(u.uses), discount: money(u.discount), cashback: money(u.cashback), booked: heldBy.get(code) || 0, limit: null, left: null, active: false });
+    }
+  }
+  return out.sort((a, b) => b.uses - a.uses || b.booked - a.booked || a.code.localeCompare(b.code)).slice(0, 100);
 }
 
 async function recentUses(promotionIds, restrictedZoneId, limit = 20, period = null) {

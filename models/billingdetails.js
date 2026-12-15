@@ -76,6 +76,11 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false,
       defaultValue: 0,
     },
+    // £ of this bill's promotion discount the shop pays (off its earning); see utils/promotionFunding.js.
+    promotionShopShare: {
+      type: DataTypes.DECIMAL(10, 2),
+      allowNull: true,
+    },
   }, {
     sequelize,
     modelName: 'billingDetails',

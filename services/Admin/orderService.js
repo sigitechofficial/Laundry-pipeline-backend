@@ -60,7 +60,8 @@ const {
     resolveBookingOperationalTimeZone,
 } = require('../../utils/countryTimeZone');
 const zoneCatalogService = require('./zoneCatalogService');
-const { attachCommercialTerms } = require('../../utils/bookingRateSnapshot');
+const { attachCommercialTerms, livePromoShopSharePercent } = require('../../utils/bookingRateSnapshot');
+const { applyPromotionFunding } = require('../../utils/promotionFunding');
 const {
     resolveAgentCommissionBase,
     calculateAgentCommissionAmounts,
@@ -990,11 +991,28 @@ class OrderService {
                 plain.billingDetail?.discount,
                 plain.commercialTerms.revenueRampStep
             );
-            const commissionAmounts = calculateAgentCommissionAmounts(
-                commissionBase,
-                plain.commercialTerms.agentCommissionPercent,
-                tipAmount
+            // Promotion discount: the shop pays its % of it (utils/promotionFunding.js).
+            const { storedPromotionDiscount } = require('../promotions/bookingPromotionService');
+            const promotionDiscount = await storedPromotionDiscount(orderId);
+            const promoShopSharePercent = plain.commercialTerms.promoShopSharePercent != null
+                ? plain.commercialTerms.promoShopSharePercent
+                : await livePromoShopSharePercent();
+            const commissionAmounts = applyPromotionFunding(
+                calculateAgentCommissionAmounts(
+                    commissionBase,
+                    plain.commercialTerms.agentCommissionPercent,
+                    tipAmount
+                ),
+                {
+                    promotionDiscount,
+                    shopSharePercent: promoShopSharePercent,
+                    revenueRampStep: plain.commercialTerms.revenueRampStep,
+                }
             );
+            plain.commercialTerms.promotionDiscount = promotionDiscount;
+            plain.commercialTerms.promotionShopShare = commissionAmounts.promotionShopShare;
+            plain.commercialTerms.promotionPlatformShare = commissionAmounts.promotionPlatformShare;
+            plain.commercialTerms.promotionShopSharePercent = commissionAmounts.promotionShopSharePercent;
             plain.commercialTerms.commissionBaseAmount = commissionBase;
             plain.commercialTerms.agentCommissionAmount = commissionAmounts.laundryAgentShare;
             plain.commercialTerms.platformCommissionAmount = commissionAmounts.platformCommissionAmount;
@@ -1917,6 +1935,7 @@ class OrderService {
                 upfrontAmount,
                 zoneAdminCommission: totals.finalZoneAdminCommissionAmount,
                 agentEarning: totals.finalAgentEarningAmount,
+                promotionShopShare: totals.promotionShopShare,
             };
             if (existingBilling?.prepaidTipAmount != null) {
                 billingPayload.prepaidTipAmount = existingBilling.prepaidTipAmount;
@@ -2378,6 +2397,7 @@ class OrderService {
                 ...repriceSettlement.billingFields(reprice),
                 zoneAdminCommission: finalZoneAdminCommissionAmount,
                 agentEarning: finalAgentEarningAmount,
+                promotionShopShare: totals.promotionShopShare,
                 serviceCharge: totals.parsedServiceCharge,
             },
             { where: { bookingId } }

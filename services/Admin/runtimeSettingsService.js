@@ -352,6 +352,17 @@ const DEFINITIONS = {
     min: 0,
     max: 100,
   },
+  promotionShopSharePercent: {
+    type: "integer",
+    label: "Promotions: shop pays %",
+    description:
+      "Who pays a promotion's discount. 0 = the platform (admin) pays all of it; 100 = the shop pays all of it (taken off its earning); e.g. 30 = shop 30%, platform 70%. Fixed on each order when the shop accepts it, so a change applies to orders accepted after it. The shop never pays more than its earning on the order. Cashback and customer credit stay the platform's.",
+    group: "promotions",
+    envKey: "PROMOTION_SHOP_SHARE_PERCENT",
+    defaultValue: 0,
+    min: 0,
+    max: 100,
+  },
   autoRefundRetryEnabled: {
     type: "boolean",
     label: "Automatic refunds: retry when Stripe fails",

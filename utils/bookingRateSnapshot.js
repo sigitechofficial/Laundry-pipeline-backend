@@ -10,6 +10,19 @@ const {
     resolveAgentCommissionPercent,
     clampPercent,
 } = require("./agentCommission");
+const { bookingPromoShopSharePercent } = require("./promotionFunding");
+
+/** Live runtime setting: the shop's % of promotion discounts (0 = the platform pays all). */
+async function livePromoShopSharePercent() {
+    try {
+        const runtimeSettings = require("../services/Admin/runtimeSettingsService");
+        const n = await runtimeSettings.getInteger("promotionShopSharePercent");
+        return bookingPromoShopSharePercent(null, n);
+    } catch (err) {
+        console.warn("[promotionFunding] shop share setting unavailable:", err?.message || err);
+        return 0;
+    }
+}
 
 const RATE_SNAPSHOT_ATTRIBUTES = [
     "appliedZoneMinimum",
@@ -19,6 +32,7 @@ const RATE_SNAPSHOT_ATTRIBUTES = [
     "rateSnapshotLockedAt",
     "rateSnapshotSource",
     "revenueRampStep",
+    "appliedPromoShopSharePercent",
     "laundryShopId",
 ];
 
@@ -94,6 +108,8 @@ function resolveCommercialTerms(bookingPlain, liveZone) {
             platformCommissionPercent:
                 platformPct != null ? platformPct : live.platformCommissionPercent,
             revenueRampStep: rampStepFrom(bookingPlain),
+            // Shop's % of promotion discounts (null = accepted before the setting: platform paid).
+            promoShopSharePercent: bookingPromoShopSharePercent(bookingPlain, 0),
             live,
         };
     }
@@ -102,6 +118,8 @@ function resolveCommercialTerms(bookingPlain, liveZone) {
         source: "live",
         lockedAt: null,
         revenueRampStep: rampStepFrom(bookingPlain),
+        // Not frozen yet: the live runtime setting applies (read by the invoice).
+        promoShopSharePercent: null,
         ...live,
         live,
     };
@@ -131,6 +149,7 @@ function toCommercialTermsPayload(terms) {
         agentCommissionPercent: Number(terms?.agentCommissionPercent) || 0,
         platformCommissionPercent: Number(terms?.platformCommissionPercent) || 0,
         revenueRampStep: terms?.revenueRampStep ?? null,
+        promoShopSharePercent: terms?.promoShopSharePercent ?? null,
         liveZone: terms?.locked ? live : null,
         differsFromLiveZone,
     };
@@ -148,6 +167,7 @@ function applyTermsToBookingInstance(bookingRow, terms) {
         rateSnapshotLockedAt: terms.lockedAt,
         rateSnapshotSource: terms.source,
         revenueRampStep: terms.revenueRampStep ?? null,
+        appliedPromoShopSharePercent: terms.promoShopSharePercent ?? null,
     });
 }
 
@@ -193,6 +213,7 @@ async function lockBookingRateSnapshot(bookingId, { source = "accepted" } = {}) 
 
     const live = liveZoneTerms(row.zone);
     const lockedAt = new Date();
+    const promoShopShare = await livePromoShopSharePercent();
     const basePayload = {
         appliedZoneMinimum: live.zoneMinimumAmount,
         appliedServiceCharge: live.serviceCharge,
@@ -216,6 +237,7 @@ async function lockBookingRateSnapshot(bookingId, { source = "accepted" } = {}) 
                     appliedAgentCommissionPercent: split.agentCommissionPercent,
                     appliedPlatformCommissionPercent: split.platformCommissionPercent,
                     revenueRampStep: split.revenueRampStep,
+                    appliedPromoShopSharePercent: promoShopShare,
                 },
                 {
                     where: { id: bookingId, rateSnapshotLockedAt: null },
@@ -280,4 +302,5 @@ module.exports = {
     lockBookingRateSnapshot,
     ensureRateSnapshotOnBooking,
     attachCommercialTerms,
+    livePromoShopSharePercent,
 };

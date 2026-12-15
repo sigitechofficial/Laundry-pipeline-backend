@@ -57,9 +57,11 @@ const { rampCommissionBase } = require("../../utils/revenueRamp");
 const { bookingTipAmountFromTips, summarizeTips } = require("../../utils/bookingTips");
 const {
     ensureRateSnapshotOnBooking,
+    livePromoShopSharePercent,
     RATE_SNAPSHOT_ATTRIBUTES,
     ZONE_COMMERCIAL_ATTRIBUTES,
 } = require("../../utils/bookingRateSnapshot");
+const { applyPromotionFunding } = require("../../utils/promotionFunding");
 const {
     ensureCustomerDeclaredSnapshot,
     getCustomerDeclaredServices,
@@ -337,6 +339,7 @@ class AgentInvoiceManagementService {
                 discount: totals.existingDiscount,
                 zoneAdminCommission: totals.finalZoneAdminCommissionAmount,
                 agentEarning: totals.finalAgentEarningAmount,
+                promotionShopShare: totals.promotionShopShare,
                 serviceCharge: totals.parsedServiceCharge,
                 // Laundry / services subtotal. Admin settlement + order finance
                 // read this as the "laundry" line; without it every agent-built
@@ -727,10 +730,18 @@ class AgentInvoiceManagementService {
             existingDiscount,
             terms.revenueRampStep
         );
-        const commissionAmounts = calculateAgentCommissionAmounts(
-            commissionBase,
-            agentCommissionPercent,
-            tipAmount
+        // Who pays the promotion discount: the shop's % (frozen when it accepted, else the
+        // live setting) moves from its earning to the platform (utils/promotionFunding.js).
+        const promoShopSharePercent = terms.promoShopSharePercent != null
+            ? terms.promoShopSharePercent
+            : await livePromoShopSharePercent();
+        const commissionAmounts = applyPromotionFunding(
+            calculateAgentCommissionAmounts(commissionBase, agentCommissionPercent, tipAmount),
+            {
+                promotionDiscount: resolved.promotionDiscount,
+                shopSharePercent: promoShopSharePercent,
+                revenueRampStep: terms.revenueRampStep,
+            }
         );
 
         if (Number.isNaN(amountDueNow)) {
@@ -749,6 +760,9 @@ class AgentInvoiceManagementService {
             agentCommissionPercent,
             finalAgentEarningAmount: commissionAmounts.agentEarning,
             finalZoneAdminCommissionAmount: commissionAmounts.platformCommissionAmount,
+            promotionShopShare: commissionAmounts.promotionShopShare,
+            promotionPlatformShare: commissionAmounts.promotionPlatformShare,
+            promotionShopSharePercent: commissionAmounts.promotionShopSharePercent,
             parsedServiceCharge,
             parsedZoneMinimum,
         };

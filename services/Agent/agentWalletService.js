@@ -537,6 +537,7 @@ async function healAgentEarningIfMissing(bookingRow, billing) {
                 {
                     agentEarning: healed,
                     zoneAdminCommission: totals.finalZoneAdminCommissionAmount,
+                    promotionShopShare: totals.promotionShopShare,
                 },
                 { where: { bookingId: bookingRow.id } }
             );

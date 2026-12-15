@@ -244,6 +244,10 @@ assert.strictEqual(
   assert.throws(() => validatePromotion({ ...payload, perCustomerLimit: 3, globalUsageLimit: 2 }), /Uses per customer \(3\).*total orders \(2\)/);
   assert.doesNotThrow(() => validatePromotion({ ...payload, perCustomerLimit: 2, globalUsageLimit: 2 }));
   assert.doesNotThrow(() => validatePromotion({ ...payload, perCustomerLimit: 5, globalUsageLimit: null }));
+  // A code: uses per customer can't be more than the code's own limit.
+  const coded = { ...payload, activationType: 'coupon_required', visibility: 'private_code' };
+  assert.throws(() => validatePromotion({ ...coded, couponCodes: [{ code: 'XMAS1', usageLimit: 2, perCustomerLimit: 3 }] }), /XMAS1.*\(3\).*limit \(2\)/);
+  assert.doesNotThrow(() => validatePromotion({ ...coded, couponCodes: [{ code: 'XMAS1', usageLimit: 20 }, { code: 'XMAS2', usageLimit: 20 }] }));
 }
 
 console.log('promotionItemScope tests passed');

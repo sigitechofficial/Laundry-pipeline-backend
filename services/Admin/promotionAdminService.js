@@ -449,6 +449,9 @@ function validatePromotion(p) {
     if (!isPositiveIntOrNull(cc.usageLimit) || !isPositiveIntOrNull(cc.perCustomerLimit)) {
       throw new ValidationError(`Coupon "${cc.code}" limits must be whole numbers ≥ 1`);
     }
+    if (cc.usageLimit != null && cc.perCustomerLimit != null && Number(cc.perCustomerLimit) > Number(cc.usageLimit)) {
+      throw new ValidationError(`Coupon "${cc.code}": uses per customer (${cc.perCustomerLimit}) can't be more than its limit (${cc.usageLimit})`);
+    }
   }
   if (p.activationType === 'coupon_required' && p.couponCodes && !p.couponCodes.length) {
     throw new ValidationError('A coupon-required promotion needs at least one coupon code');
@@ -656,9 +659,17 @@ async function writeChildren(promotionId, data, adminUserId, t, { replace }) {
     await assertCodesAvailable(data.couponCodes.map((c) => c.code), promotionId, t);
     const existing = replace ? await CouponCode.findAll({ where: { promotionId }, transaction: t }) : [];
     const wanted = new Map(data.couponCodes.map((c) => [c.code, c]));
+    const held = existing.length ? await codeHolds(existing.map((r) => r.id), t) : new Map();
     for (const row of existing) {
       const next = wanted.get(row.code);
       if (next) {
+        // A code's limit can't go below the orders that already have it (paid + booked).
+        const taken = Number(row.usedCount || 0) + (held.get(Number(row.id)) || 0);
+        if (next.usageLimit != null && Number(next.usageLimit) < taken) {
+          throw new ValidationError(
+            `Coupon "${row.code}" is already on ${taken} order${taken === 1 ? '' : 's'}, so its limit can't be lower than ${taken}`
+          );
+        }
         await row.update({ ...next, isActive: true }, { transaction: t });
         wanted.delete(row.code);
       } else if (row.usedCount > 0) {
@@ -776,6 +787,32 @@ async function createPromotion(payload, adminUserId, scope) {
 }
 
 /** bookedCount: orders holding the promotion that get money off (or are not priced yet). */
+/** Live holds (booked orders, not paid yet) per coupon code id: they count towards the code's limit. */
+async function codeHolds(codeIds, transaction) {
+  const ids = [...new Set((codeIds || []).map(Number).filter(Boolean))];
+  if (!ids.length) return new Map();
+  const [rows] = await sequelize.query(
+    `SELECT r.couponCodeId AS id, COUNT(*) AS n FROM promotion_redemptions r
+      WHERE r.couponCodeId IN (:ids) AND r.status = 'RESERVED' AND r.reservationExpiresAt > :now
+      GROUP BY r.couponCodeId`,
+    { replacements: { ids, now: new Date() }, transaction }
+  );
+  return new Map(rows.map((r) => [Number(r.id), Number(r.n)]));
+}
+
+/** Each code's record: paid uses, booked (held) uses and, with a limit, how many are left. */
+async function withCodeUsage(rows) {
+  const codes = rows.flatMap((row) => row.couponCodes || []);
+  if (!codes.length) return;
+  const held = await codeHolds(codes.map((c) => c.id));
+  for (const c of codes) {
+    const booked = held.get(Number(c.id)) || 0;
+    const used = Number(c.usedCount || 0);
+    c.setDataValue('bookedCount', booked);
+    c.setDataValue('usesLeft', c.usageLimit != null ? Math.max(0, Number(c.usageLimit) - used - booked) : null);
+  }
+}
+
 async function withBookedCount(rows) {
   if (!rows.length) return;
   const [counts] = await sequelize.query(
@@ -808,7 +845,7 @@ async function listPromotions({ page = 1, limit = 50, status, campaignId, benefi
     offset: (safePage - 1) * safeLimit,
     distinct: true,
     include: [
-      { model: CouponCode, as: 'couponCodes', attributes: ['id', 'code', 'usedCount', 'isActive'] },
+      { model: CouponCode, as: 'couponCodes', attributes: ['id', 'code', 'usedCount', 'usageLimit', 'perCustomerLimit', 'isActive'] },
       { model: Campaign, as: 'campaign', attributes: CAMPAIGN_SUMMARY },
       // The list says who an offer is for ("First order"), so it needs the rule types.
       { model: PromotionCondition, as: 'conditions', attributes: ['id', 'promotionId', 'conditionType'], separate: true },
@@ -817,6 +854,7 @@ async function listPromotions({ page = 1, limit = 50, status, campaignId, benefi
 
   await withCampaignStop(rows);
   await withBookedCount(rows);
+  await withCodeUsage(rows);
   return { count, rows, page: safePage, limit: safeLimit };
 }
 
@@ -827,6 +865,7 @@ async function getPromotionById(id, scope) {
   // Same budget and booked figures as the list, so View / Edit can show and check them.
   await withCampaignStop([row]);
   await withBookedCount([row]);
+  await withCodeUsage([row]);
   return row;
 }
 

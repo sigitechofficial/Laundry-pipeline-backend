@@ -505,6 +505,11 @@ module.exports = (sequelize, DataTypes) => {
     allowNull: true,
     comment: "New-shop ramp step frozen at accept. Null means normal commission.",
   },
+  appliedPromoShopSharePercent: {
+    type: DataTypes.DECIMAL(5, 2),
+    allowNull: true,
+    comment: "Shop's % of promotion discounts, frozen at accept. Null = platform pays all (older orders).",
+  },
   }, {
     sequelize,
     modelName: 'booking',
