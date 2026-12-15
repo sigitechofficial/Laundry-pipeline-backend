@@ -416,6 +416,7 @@ class CustomerAuthService {
             firstName,
             lastName,
             phoneNum,
+            countryCode,
             lat,
             lng,
         } = data;
@@ -540,7 +541,9 @@ class CustomerAuthService {
                 signedFrom: signedFrom,
                 firstName: typeof firstName === 'string' ? firstName.trim() : firstName,
                 lastName: typeof lastName === 'string' ? lastName.trim() : lastName,
-                phoneNum: typeof phoneNum === 'string' ? phoneNum.trim() : phoneNum
+                phoneNum: typeof phoneNum === 'string' ? phoneNum.trim() : phoneNum,
+                // Only with a number of its own; '' from the first call of the two-step sign-up is not a code.
+                ...(String(countryCode || '').trim() ? { countryCode: String(countryCode).trim() } : {})
             });
 
             // Send welcome email for social signup
@@ -639,15 +642,32 @@ class CustomerAuthService {
             if (!socialUserFind) {
                 // The email exists but was registered with email/password — give a helpful message
                 if (userFind && !userFind.signedFrom) {
-                    throw new ValidationError(
+                    throw new ConflictError(
                         `This email is registered with email and password. Please log in using your email and password instead of ${signedFrom}.`
                     );
                 }
-                throw new NotFoundError("User not found. Please ensure the correct email and sign-in method.");
+                throw new ConflictError(
+                    this._socialSignInRequiredMessage(userFind.signedFrom) ||
+                        'This email is already registered with another sign-in method.'
+                );
             }
 
             if (!socialUserFind.status) {
                 throw new UnauthorizedError(ACCOUNT_BLOCKED_MESSAGE, { code: ACCOUNT_BLOCKED_CODE });
+            }
+
+            // An account saved without some details (Apple shares no phone number): what the customer
+            // sends now fills the empty fields only. Saved details are never overwritten at sign-in.
+            const supplied = { firstName, lastName, phoneNum };
+            const fill = {};
+            for (const field of collectMissingFields(socialUserFind)) {
+                const value = typeof supplied[field] === 'string' ? supplied[field].trim() : '';
+                if (value) fill[field] = value;
+            }
+            if (fill.phoneNum && String(countryCode || '').trim()) fill.countryCode = String(countryCode).trim();
+            if (Object.keys(fill).length) {
+                await users.update(fill, { where: { id: socialUserFind.id } });
+                Object.assign(socialUserFind, fill);
             }
 
             const profileMissingFields = collectMissingFields(socialUserFind);
