@@ -176,6 +176,8 @@ class CustomerService {
                     'phoneNum',
                     'countryCode',
                     'status',
+                    // How the account was created: google | apple | facebook, else email + password.
+                    'signedFrom',
                     'createdAt',
                     'updatedAt',
                     [sequelize.literal(BOOKING_COUNT), 'bookingCount'],
@@ -396,7 +398,7 @@ class CustomerService {
             }
             const customer = await users.findOne({
                 where: { id: normalizedCustomerId, userTypeId: 2 },
-                attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum', 'countryCode', 'status', 'createdAt'],
+                attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum', 'countryCode', 'status', 'signedFrom', 'createdAt'],
             });
             if (!customer) {
                 throw new NotFoundError('Customer not found');

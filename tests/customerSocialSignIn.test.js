@@ -197,6 +197,7 @@ Module._load = ((originalLoad) => function load(request, parent, isMain) {
 })(Module._load);
 
 const customer = require('../services/Customer/authService');
+const customerController = require('../controllers/Customer/customerAuth');
 const agent = require('../services/Agent/authService');
 const driver = require('../controllers/Driver/driverAuth');
 customer.socialIdentity = verifier;
@@ -225,6 +226,13 @@ const nothingWritten = () => {
 
 function socialLogin(body) {
     return customer.loginUser({ password: '', deviceId: 'install-1', ...body });
+}
+
+async function callCustomerLogin(body) {
+    let sent;
+    const res = { cookie() {}, status() { return this; }, json: (b) => { sent = b; return b; } };
+    await customerController.loginUser({ body: { password: '', deviceId: 'install-1', ...body } }, res);
+    return sent;
 }
 
 async function callDriver(handler, body) {
@@ -337,6 +345,54 @@ async function run() {
         assert.equal(record.created[0].userTypeId, 2);
         assert.equal(record.created[0].signedFrom, 'google');
         assert.deepEqual(record.sessions.map((s) => s.userId), [record.created[0].id]);
+    }
+    {
+        // Through the real route handler: the ID token and the country code of the request reach the
+        // service. (The handler once picked its fields without firebaseIdToken, so every Google /
+        // Apple sign-in was refused with 401 SOCIAL_TOKEN_REQUIRED.)
+        resetDb([CUSTOMER_ME]);
+        const signedIn = await callCustomerLogin({ email: 'me@x.test', signedFrom: 'google', firebaseIdToken: idToken(), firebaseProjectId: PRIMARY });
+        assert.equal(signedIn.data.userId, '20');
+        assert.equal(signedIn.data.accessToken, 'token-for-20');
+
+        for (const [signedFrom, provider] of [['google', 'google.com'], ['apple', 'apple.com']]) {
+            resetDb([]);
+            const body = await callCustomerLogin({
+                email: 'new@x.test', signedFrom, firebaseIdToken: idToken({ provider, email: 'new@x.test' }), firebaseProjectId: PRIMARY,
+                firstName: 'New', lastName: 'Person', phoneNum: '7400000055', countryCode: '+44',
+            });
+            assert.equal(body.status, '1');
+            const row = record.created[0];
+            assert.deepEqual(
+                [row.email, row.firstName, row.lastName, row.phoneNum, row.countryCode, row.signedFrom],
+                ['new@x.test', 'New', 'Person', '7400000055', '+44', signedFrom]
+            );
+        }
+    }
+    {
+        // The address is registered another way: 409 naming that way, no session, nothing changed.
+        resetDb([CUSTOMER_ME]);
+        const other = await rejectsHttp(socialLogin({ signedFrom: 'apple', firebaseIdToken: idToken({ provider: 'apple.com' }) }), 409);
+        assert.equal(other.message, 'This email is already registered with Google. Please sign in with Google.');
+        nothingWritten();
+        resetDb([{ ...CUSTOMER_ME, signedFrom: null }]);
+        const byPassword = await rejectsHttp(socialLogin({ signedFrom: 'google', firebaseIdToken: idToken() }), 409);
+        assert.match(byPassword.message, /registered with email and password/);
+        nothingWritten();
+    }
+    {
+        // An account without a phone number: the number sent now is saved; saved names stay.
+        resetDb([{ ...CUSTOMER_ME, phoneNum: '', signedFrom: 'apple' }]);
+        const done = await socialLogin({
+            signedFrom: 'apple', firebaseIdToken: idToken({ provider: 'apple.com' }),
+            firstName: 'Other', lastName: 'Name', phoneNum: ' 7400000066 ', countryCode: '+44',
+        });
+        assert.deepEqual(record.updated, [{ values: { phoneNum: '7400000066', countryCode: '+44' }, where: { id: 20 } }]);
+        assert.equal(done.userData.phoneNum, '7400000066');
+        // Complete account: nothing is written at sign-in.
+        resetDb([CUSTOMER_ME]);
+        await socialLogin({ signedFrom: 'google', firebaseIdToken: idToken(), firstName: 'Other', lastName: 'X', phoneNum: '1', countryCode: '+1' });
+        assert.deepEqual(record.updated, []);
     }
     {
         // A shop owner's email through customer social sign-in: 409, no customer row (was a 500).
