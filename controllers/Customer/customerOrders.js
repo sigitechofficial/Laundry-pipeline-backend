@@ -1068,7 +1068,8 @@ async function getHomeConfig(req, res) {
 /*
  * Apply / validate a coupon code before checkout.
  * POST /customer/applyCoupon
- * Body: { code, zoneId?, laundryCartAmount? }
+ * Body: { code, zoneId?, laundryCartAmount?, serviceIds? }
+ * serviceIds (optional): the services chosen so far; a code for other services is turned away.
  *
  * Enterprise: reserves the promo only. Discount money applies at invoice.
  * Pay Now / prepaid is never reduced. Legacy orderAmount is ignored.
@@ -1097,6 +1098,7 @@ async function applyCoupon(req, res) {
               customerId: userId,
               zoneId: resolvedZoneId,
               laundryCartAmount: laundry,
+              serviceIds: Array.isArray(req.body?.serviceIds) ? req.body.serviceIds : undefined,
           })
         : await couponService.validateCoupon(code, laundry, userId, {
               zoneId: resolvedZoneId,

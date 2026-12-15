@@ -23,6 +23,8 @@ const {
   cancelBooking: CancelBooking,
   customerSelectedService: CustomerSelectedService,
   customerSelectedServiceAddOn: CustomerSelectedServiceAddOn,
+  service: Service,
+  categories: Categories,
 } = require('../../models');
 const { ValidationError, NotFoundError } = require('../../middlewares/universalErrorHandler');
 const { CUSTOMER_RESERVE_MESSAGE, CASHBACK_RESERVE_MESSAGE } = require('../../utils/couponDiscount');
@@ -37,6 +39,7 @@ const credit = require('./customerCreditService');
 const { COMPLETED, CANCELLED, REFUNDED } = require('../../constants/bookingStatusIds');
 const { lineItemNames, displayLineName } = require('./promotionReportService');
 const { bookingCurrency, bookingCurrencyCode } = require('../../utils/zoneCurrency');
+const { categoryIdsToLookUp, missingService, missingServiceMessage } = require('./serviceFit');
 
 const normalizeCode = (code) => String(code ?? '').trim().toUpperCase();
 
@@ -122,11 +125,31 @@ function customerReason(reason, promo) {
 }
 
 /**
+ * A code for some services only (e.g. Dry Clean) on an order without them would give
+ * £0 at invoice, so it is turned away now. Only when we know the order's services.
+ */
+async function assertOrderHasOfferService(promo, serviceIds) {
+  const chosen = (Array.isArray(serviceIds) ? serviceIds : []).map(Number).filter((n) => n > 0);
+  if (!chosen.length) return;
+  const categoryIds = categoryIdsToLookUp(promo);
+  const categoryServiceIds = new Map();
+  if (categoryIds.length) {
+    const rows = await Categories.findAll({ where: { id: categoryIds }, attributes: ['id', 'serviceId'] });
+    for (const r of rows) categoryServiceIds.set(Number(r.id), Number(r.serviceId));
+  }
+  const missing = missingService(promo, chosen, categoryServiceIds);
+  if (!missing) return;
+  const rows = await Service.findAll({ where: { id: missing.serviceIds }, attributes: ['id', 'name'] });
+  const names = new Map(rows.map((r) => [Number(r.id), r.name]));
+  throw new ValidationError(missingServiceMessage(missing, (id) => names.get(id)));
+}
+
+/**
  * Checkout code check for a Promotions code. Returns the same shape as the legacy
  * couponService.validateCoupon, so POST /customer/applyCoupon and installed apps keep
  * working. Throws ValidationError with a customer-facing message, like legacy.
  */
-async function validateCodeForCheckout({ code, customerId, zoneId, laundryCartAmount = 0, paymentType, collectionDate, deliveryDate }) {
+async function validateCodeForCheckout({ code, customerId, zoneId, laundryCartAmount = 0, paymentType, collectionDate, deliveryDate, serviceIds }) {
   if (zoneId == null || zoneId === '') {
     throw new ValidationError('Choose a collection address in a valid zone to use this code.');
   }
@@ -142,6 +165,7 @@ async function validateCodeForCheckout({ code, customerId, zoneId, laundryCartAm
   }
 
   const promo = hit.promotion;
+  await assertOrderHasOfferService(promo, serviceIds);
   const zoneOverride = zoneOverrideOf(promo, zoneId);
   const values = effectiveValues(promo, zoneOverride);
   const ids = zoneIdsOf(promo);

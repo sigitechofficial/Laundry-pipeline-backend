@@ -1848,6 +1848,7 @@ class CustomerOrderService {
                 paymentType,
                 collectionDate: normalizedCollectionDate,
                 deliveryDate: normalizedDeliveryDate,
+                serviceIds: bookingServiceIds,
             });
         }
 
