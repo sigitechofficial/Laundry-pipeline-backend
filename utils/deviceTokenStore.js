@@ -70,6 +70,16 @@ async function removeInstallTokens(userId, deviceId) {
   return deviceToken.destroy({ where: { userId, deviceId } });
 }
 
+/** Every other install was signed out: keep only this one's push tokens. */
+async function removeOtherInstallTokens(userId, { deviceId = null, tokenId = null } = {}) {
+  if (!userId || (!deviceId && !tokenId)) return 0;
+  const rows = await deviceToken.findAll({ where: { userId }, attributes: ['id', 'deviceId', 'tokenId'] });
+  const ids = rows
+    .filter((r) => (deviceId ? r.deviceId !== deviceId : r.tokenId !== tokenId))
+    .map((r) => r.id);
+  return ids.length ? deviceToken.destroy({ where: { id: ids } }) : 0;
+}
+
 /** Sign-out (legacy installs without a deviceId): forget the given token(s) for this user. */
 async function removeUserTokens(userId, tokenIds) {
   const ids = (Array.isArray(tokenIds) ? tokenIds : [tokenIds]).filter(Boolean);
@@ -88,6 +98,7 @@ module.exports = {
   saveCurrentToken,
   replaceUserToken,
   removeInstallTokens,
+  removeOtherInstallTokens,
   removeUserTokens,
   removeAllUserTokens,
 };

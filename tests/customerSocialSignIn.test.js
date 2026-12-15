@@ -30,6 +30,7 @@
 
 const assert = require('assert/strict');
 const Module = require('module');
+const bcrypt = require('bcryptjs');
 const { Op } = require('sequelize');
 
 const {
@@ -95,7 +96,7 @@ const verifier = createSocialIdentityVerifier({ projects });
 
 // ── Database stand-in (the users table; MySQL compares emails case-insensitively) ────────────
 let rows;
-const record = { created: [], updated: [], sessions: [], codes: [], mails: [] };
+const record = { created: [], updated: [], sessions: [], codes: [], mails: [], othersEnded: [], allEnded: [] };
 
 function resetDb(users) {
     rows = users.map((u) => ({ deletedAt: null, verifiedAt: new Date(), status: true, ...u }));
@@ -104,6 +105,8 @@ function resetDb(users) {
     record.sessions = [];
     record.codes = [];
     record.mails = [];
+    record.othersEnded = [];
+    record.allEnded = [];
     verifyCalls.length = 0;
 }
 
@@ -188,6 +191,8 @@ Module._load = ((originalLoad) => function load(request, parent, isMain) {
                 return `token-for-${userId}`;
             },
             async endAppSession() {},
+            async endAllAppSessions(userId) { record.allEnded.push(userId); },
+            async endOtherAppSessions(user) { record.othersEnded.push(user); },
             signupPushToken: () => ({}),
         };
     }
@@ -375,10 +380,81 @@ async function run() {
         const other = await rejectsHttp(socialLogin({ signedFrom: 'apple', firebaseIdToken: idToken({ provider: 'apple.com' }) }), 409);
         assert.equal(other.message, 'This email is already registered with Google. Please sign in with Google.');
         nothingWritten();
-        resetDb([{ ...CUSTOMER_ME, signedFrom: null }]);
-        const byPassword = await rejectsHttp(socialLogin({ signedFrom: 'google', firebaseIdToken: idToken() }), 409);
-        assert.match(byPassword.message, /registered with email and password/);
+    }
+    {
+        // An email + password account opens with Google and with Apple: the same account, no new
+        // row, nothing changed, so its password keeps working.
+        for (const [signedFrom, provider] of [['google', 'google.com'], ['apple', 'apple.com']]) {
+            resetDb([{ ...CUSTOMER_ME, signedFrom: null, password: 'hash-me' }]);
+            const linked = await socialLogin({ signedFrom, firebaseIdToken: idToken({ provider }), firstName: 'Other', lastName: 'X', phoneNum: '1' });
+            assert.equal(linked.userData.id, 20);
+            assert.deepEqual(record.sessions.map((x) => x.userId), [20]);
+            assert.deepEqual(record.created, []);
+            assert.deepEqual(record.updated, []);
+            assert.deepEqual(record.allEnded, []);
+        }
+        // Blocked stays blocked.
+        resetDb([{ ...CUSTOMER_ME, signedFrom: null, password: 'hash-me', status: false }]);
+        await rejectsHttp(socialLogin({ signedFrom: 'google', firebaseIdToken: idToken() }), 401);
         nothingWritten();
+        // Never confirmed by email: the password someone chose for this address is dropped.
+        resetDb([{ ...CUSTOMER_ME, signedFrom: null, password: 'hash-of-a-stranger', verifiedAt: null }]);
+        await socialLogin({ signedFrom: 'google', firebaseIdToken: idToken() });
+        assert.equal(record.updated.length, 1);
+        assert.equal(record.updated[0].values.password, null);
+        assert.equal(record.updated[0].values.signedFrom, 'google');
+        assert.ok(record.updated[0].values.verifiedAt);
+        assert.deepEqual(record.allEnded, [20]);
+        assert.deepEqual(record.sessions.map((x) => x.userId), [20]);
+    }
+    {
+        // Made with Google / Apple: no password sign-in, no reset code, no password change.
+        for (const [signedFrom, label] of [['google', 'Google'], ['apple', 'Apple']]) {
+            resetDb([{ ...CUSTOMER_ME, signedFrom }]);
+            const login = await rejectsHttp(customer.loginUser({ email: 'me@x.test', password: 'anything', signedFrom: '', deviceId: 'install-1' }), 400);
+            assert.equal(login.message, `This account was created with ${label}. Please tap Continue with ${label} to sign in.`);
+            const noPassword = `This account was created with ${label}, so it has no password. Please tap Continue with ${label} to sign in.`;
+            const forgot = await rejectsHttp(customer.forgetPasswordRequest({ email: 'me@x.test' }), 400);
+            assert.equal(forgot.message, noPassword);
+            const change = await rejectsHttp(customer.changePassword({ user: { id: 20 }, currentPassword: 'a', newPassword: 'abcdef' }), 400);
+            assert.equal(change.message, noPassword);
+            nothingWritten();
+            assert.deepEqual(record.othersEnded, []);
+        }
+    }
+    {
+        // Change password: the current one is asked for; every other session ends.
+        const account = { ...CUSTOMER_ME, signedFrom: null, password: bcrypt.hashSync('old-pass', 4) };
+        const user = { id: 20, deviceId: 'install-1' };
+        for (const [body, message] of [
+            [{ currentPassword: '', newPassword: 'new-pass' }, /enter your current password/],
+            [{ currentPassword: 'wrong', newPassword: 'new-pass' }, /current password is not correct/],
+            [{ currentPassword: 'old-pass', newPassword: 'short' }, /at least 6 characters/],
+            [{ currentPassword: 'old-pass', newPassword: undefined }, /at least 6 characters/],
+            [{ currentPassword: 'old-pass', newPassword: 'old-pass' }, /must be different/],
+        ]) {
+            resetDb([account]);
+            const refused = await rejectsHttp(customer.changePassword({ user, ...body }), 400);
+            assert.match(refused.message, message);
+            nothingWritten();
+            assert.deepEqual(record.othersEnded, []);
+        }
+        resetDb([account]);
+        await customer.changePassword({ user, currentPassword: 'old-pass', newPassword: 'new-pass' });
+        assert.equal(record.updated.length, 1);
+        assert.deepEqual(record.updated[0].where, { id: 20 });
+        assert.equal(bcrypt.compareSync('new-pass', record.updated[0].values.password), true);
+        assert.deepEqual(record.othersEnded, [user]);
+        // The profile never moves an account to another address: Google sign-in finds it by email.
+        resetDb([account]);
+        await rejectsHttp(customer.updateUserProfile({ userId: 20, firstName: 'Me', email: 'victim@x.test' }), 400);
+        nothingWritten();
+        await customer.updateUserProfile({ userId: 20, firstName: 'New', email: 'ME@x.test ' });
+        assert.equal(record.updated[0].values.firstName, 'New');
+        assert.equal('email' in record.updated[0].values, false);
+        // Not a customer account.
+        resetDb([{ ...account, userTypeId: 4 }]);
+        await rejectsHttp(customer.changePassword({ user, currentPassword: 'old-pass', newPassword: 'new-pass' }), 404);
     }
     {
         // An account without a phone number: the number sent now is saved; saved names stay.

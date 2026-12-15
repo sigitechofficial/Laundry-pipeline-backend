@@ -55,6 +55,7 @@ const {
     defaultPasswordReset,
     toId,
     toHttpError: passwordResetHttpError,
+    PASSWORD_HASH_ROUNDS,
 } = require('../shared/passwordReset');
 const { CODE_PURPOSES } = require('../shared/otpCode');
 
@@ -77,7 +78,10 @@ const {
     UnauthorizedError,
     UnprocessableEntityError,
 } = require('../../middlewares/universalErrorHandler');
-const { resolveSessionIdentity, openAppSession, signupPushToken } = require('../../utils/appSession');
+const { resolveSessionIdentity, openAppSession, endOtherAppSessions, endAllAppSessions, signupPushToken } = require('../../utils/appSession');
+
+/** Shortest password the sign-up forms accept. */
+const MIN_PASSWORD_LENGTH = 6;
 const { customerLoginVerification } = require('../../utils/customerLoginVerification');
 const {
     createUnverifiedAccount,
@@ -127,6 +131,16 @@ class CustomerAuthService {
         if (!signedFrom || !labels[signedFrom]) return null;
         const label = labels[signedFrom];
         return `This email is already registered with ${label}. Please sign in with ${label}.`;
+    }
+
+    /** An account made with a provider has no password: what to tell someone who tries one. */
+    _noPasswordMessage(signedFrom, { reset = false } = {}) {
+        const labels = { google: 'Google', facebook: 'Facebook', apple: 'Apple' };
+        const label = labels[String(signedFrom || '').toLowerCase()];
+        if (!label) return null;
+        return reset
+            ? `This account was created with ${label}, so it has no password. Please tap Continue with ${label} to sign in.`
+            : `This account was created with ${label}. Please tap Continue with ${label} to sign in.`;
     }
 
     /**
@@ -604,16 +618,15 @@ class CustomerAuthService {
 
         // Handle existing user with different social login method
         if (userFind && ["google", "apple", "facebook"].includes(userFind.signedFrom) && !signedFrom) {
-            const socialSignInMessage = this._socialSignInRequiredMessage(userFind.signedFrom);
-            throw new ValidationError(
-                socialSignInMessage ||
-                    `You have previously signed up using ${userFind.signedFrom}. Please log in using ${userFind.signedFrom}.`
-            );
+            throw new ValidationError(this._noPasswordMessage(userFind.signedFrom));
         }
 
         // Handle social login for existing user
         if (socialSignIn) {
-            const socialUserFind = await users.findOne({
+            // An email + password account opens with Google / Apple too: the verified token proves
+            // the address is theirs. It stays the same account and its password keeps working.
+            const emailAccount = userFind && !userFind.signedFrom ? userFind : null;
+            const socialUserFind = emailAccount || await users.findOne({
                 where: {
                     email: email,
                     userTypeId: 2,
@@ -640,12 +653,6 @@ class CustomerAuthService {
 
 
             if (!socialUserFind) {
-                // The email exists but was registered with email/password — give a helpful message
-                if (userFind && !userFind.signedFrom) {
-                    throw new ConflictError(
-                        `This email is registered with email and password. Please log in using your email and password instead of ${signedFrom}.`
-                    );
-                }
                 throw new ConflictError(
                     this._socialSignInRequiredMessage(userFind.signedFrom) ||
                         'This email is already registered with another sign-in method.'
@@ -654,6 +661,17 @@ class CustomerAuthService {
 
             if (!socialUserFind.status) {
                 throw new UnauthorizedError(ACCOUNT_BLOCKED_MESSAGE, { code: ACCOUNT_BLOCKED_CODE });
+            }
+
+            // Never confirmed by email: whoever chose its password has not shown the address is
+            // theirs, this sign-in has. It becomes a Google / Apple account, without that password
+            // and without the sessions opened with it.
+            if (emailAccount && !emailAccount.verifiedAt) {
+                await endAllAppSessions(emailAccount.id);
+                await users.update(
+                    { verifiedAt: Date.now(), signedFrom, password: null },
+                    { where: { id: emailAccount.id } }
+                );
             }
 
             // An account saved without some details (Apple shares no phone number): what the customer
@@ -797,14 +815,10 @@ class CustomerAuthService {
             throw new NotFoundError("No user exists against this email");
         }
 
-        // Check if user signed in via social login (Google, Facebook, Apple)
-        const socialProviders = ['google', 'facebook', 'apple'];
-        if (userData.signedFrom && socialProviders.includes(userData.signedFrom.toLowerCase())) {
-            const providerName = userData.signedFrom.charAt(0).toUpperCase() + userData.signedFrom.slice(1);
-            throw new ValidationError(
-                `This account is linked to ${providerName} login`,
-                `You cannot reset password for social login accounts. Please sign in using ${providerName} instead.`
-            );
+        // Made with Google / Apple / Facebook: there is no password to reset, so no code is sent.
+        const noPassword = this._noPasswordMessage(userData.signedFrom, { reset: true });
+        if (noPassword) {
+            throw new ValidationError(noPassword);
         }
 
         // A new code ends any earlier code and verified reset (services/shared/passwordReset.js).
@@ -1018,7 +1032,7 @@ class CustomerAuthService {
                 attributes: [
                     'id', 'firstName', 'lastName', 'image', 'email',
                     'phoneNum', 'userTypeId', 'stripeCustomerId', 'countryCode',
-                    'status', 'createdAt'
+                    'status', 'createdAt', 'signedFrom', 'password'
                 ]
             }),
             booking.count({ where: { customerId: userId } })
@@ -1028,9 +1042,13 @@ class CustomerAuthService {
             throw new NotFoundError('No User Exists with this email');
         }
 
+        const { password, ...profile } = userData.toJSON();
+
         return {
             userData: {
-                ...userData.toJSON(),
+                ...profile,
+                // Whether "Change password" applies: an account made with Google / Apple has none.
+                hasPassword: Boolean(password) && !this._noPasswordMessage(profile.signedFrom),
                 totalOrders,
                 registeredAt: userData.createdAt,
                 isActive: userData.status
@@ -1066,6 +1084,13 @@ class CustomerAuthService {
             throw new NotFoundError("user Not Exists with this ID");
         }
 
+        // The email is how the account is found at sign-in, with Google / Apple too, and a new one
+        // typed here is not proven: someone could put another person's address on their account.
+        const sameEmail = (value) => String(value || '').trim().toLowerCase();
+        if (email && sameEmail(email) !== sameEmail(userFind.email)) {
+            throw new ValidationError('Your email address cannot be changed here. Please contact support.');
+        }
+
         // Handle profile image
         if (isProfileImgChanged === "true") {
             if (!profileImage) {
@@ -1077,7 +1102,6 @@ class CustomerAuthService {
             firstName,
             lastName,
             phoneNum,
-            email,
             countryCode,
             image: isProfileImgChanged === "true" ? profileImage : undefined,
         }, { where: { id: userId } });
@@ -1085,6 +1109,48 @@ class CustomerAuthService {
         return {
             message: "User Profile Updated Successfully"
         };
+    }
+
+    /**
+     * Change the password of the signed-in customer. The current one is asked for, so a phone or
+     * browser left open is not enough to take the account. Every other sign-in of it ends.
+     * @param {Object} params
+     * @param {Object} params.user - req.user (the session claims)
+     * @param {string} params.currentPassword
+     * @param {string} params.newPassword
+     */
+    async changePassword({ user, currentPassword, newPassword }) {
+        const account = await users.findOne({
+            where: { id: user.id, userTypeId: 2, deletedAt: { [Op.is]: null } },
+            attributes: ['id', 'password', 'signedFrom'],
+        });
+        if (!account) {
+            throw new NotFoundError('Customer account not found');
+        }
+        const noPassword = this._noPasswordMessage(account.signedFrom, { reset: true });
+        if (noPassword) {
+            throw new ValidationError(noPassword);
+        }
+        if (typeof currentPassword !== 'string' || !currentPassword) {
+            throw new ValidationError('Please enter your current password');
+        }
+        if (typeof newPassword !== 'string' || newPassword.length < MIN_PASSWORD_LENGTH) {
+            throw new ValidationError(`Your new password must be at least ${MIN_PASSWORD_LENGTH} characters`);
+        }
+        if (!account.password || !(await bcrypt.compare(currentPassword, account.password))) {
+            throw new ValidationError('Your current password is not correct');
+        }
+        if (currentPassword === newPassword) {
+            throw new ValidationError('Your new password must be different from the current one');
+        }
+
+        await users.update(
+            { password: await bcrypt.hash(newPassword, PASSWORD_HASH_ROUNDS) },
+            { where: { id: account.id } }
+        );
+        await endOtherAppSessions(user);
+
+        return { message: 'Password changed successfully' };
     }
 
     /**

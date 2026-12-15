@@ -134,6 +134,8 @@ router.post('/resendOTP',otpIssueIpLimit,asyncMiddleware(customerAuthControllers
 router.get('/getUserProfile',validateAccessToken,asyncMiddleware(customerAuthControllers.getUserProfile));
 //Update Customer Profile
 router.patch("/updateUserProfile",validateAccessToken,uploadProfile.single('profileImage'),asyncMiddleware(customerAuthControllers.updateUserProfile))
+//Change password from the profile (asks for the current one)
+router.patch("/changePassword",passwordResetIpLimit,validateAccessToken,asyncMiddleware(customerAuthControllers.changePassword))
 //Customer Addresses
 router.get('/customerAddresses',validateAccessToken,asyncMiddleware(customerOtherController.customerAddresses))
 //!------------------------------Customer Booking--------------------------//

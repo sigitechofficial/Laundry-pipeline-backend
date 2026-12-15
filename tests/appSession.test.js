@@ -19,7 +19,12 @@ const redis = new Map(); // key -> { field: value }
 const fakeRedis = {
     async hSet(key, obj) { redis.set(key, { ...(redis.get(key) || {}), ...obj }); return 1; },
     async hGetAll(key) { return { ...(redis.get(key) || {}) }; },
-    async hDel(key, field) { const h = redis.get(key) || {}; const had = field in h; delete h[field]; return had ? 1 : 0; },
+    async hDel(key, field) {
+        const h = redis.get(key) || {};
+        let n = 0;
+        for (const f of [].concat(field)) { if (f in h) n += 1; delete h[f]; }
+        return n;
+    },
     async del(key) { return redis.delete(key) ? 1 : 0; },
 };
 
@@ -40,6 +45,7 @@ const deviceToken = {
         return n;
     },
     async create(values) { const r = { id: nextId++, deviceId: null, ...values }; rows.push(r); return r; },
+    async findAll({ where }) { return rows.filter((x) => matches(x, where)).map((r) => ({ ...r })); },
     async findOne({ where }) {
         const r = rows.find((x) => matches(x, where));
         return r ? { ...r, update: async (v) => Object.assign(r, v) } : null;
@@ -61,6 +67,7 @@ const {
     sessionFieldOf,
     openAppSession,
     endAppSession,
+    endOtherAppSessions,
 } = require('../utils/appSession');
 const { saveCurrentToken } = require('../utils/deviceTokenStore');
 const validateAccessToken = require('../middlewares/accessToken');
@@ -193,6 +200,17 @@ async function run() {
     assert.equal(jwt.decode(newToken).deviceId, IPAD);
     // An install-id session never moves: the body's deviceId is ignored.
     assert.equal(identityOfSession(jwt.decode(newToken), { deviceId: PHONE }).replacesField, undefined);
+
+    // ── Password changed on the phone: it stays signed in, the other installs do not ─
+    const keep = await openAppSession({ userId: 12, claims: { id: 12 }, identity: resolveSessionIdentity({ deviceId: PHONE, dvToken: FCM('phone12') }) });
+    const ended = await openAppSession({ userId: 12, claims: { id: 12 }, identity: resolveSessionIdentity({ deviceId: IPAD }) });
+    await saveCurrentToken(12, FCM('ipad12'), IPAD);
+    await endOtherAppSessions(jwt.decode(keep));
+    assert.equal((await callValidator(validateAccessToken, keep)).status, 200);
+    assert.equal((await callValidator(validateAccessToken, ended)).status, 403);
+    assert.deepEqual(tokensOf(12), [`phone12@${PHONE_ID}`], 'the other install gets no more pushes');
+    await endOtherAppSessions(jwt.decode(keep)); // nothing else left: no error
+    assert.equal((await callValidator(validateAccessToken, keep)).status, 200);
 
     // A sign-in without an identity is a programming error, not a silent token-less session.
     await assert.rejects(openAppSession({ userId: 1, claims: { id: 1 }, identity: null }), /identity is required/);

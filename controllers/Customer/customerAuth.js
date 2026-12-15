@@ -381,6 +381,15 @@ async function updateUserProfile(req, res) {
 }
 
 /*
+ * Change password (signed in, current password asked for)
+ */
+async function changePassword(req, res) {
+    const { currentPassword, newPassword } = req.body || {};
+    const result = await customerAuthService.changePassword({ user: req.user, currentPassword, newPassword });
+    return ResponseHelper.success(res, result.message, {});
+}
+
+/*
  * Delete customer account (self-service)
  */
 async function deleteAccount(req, res) {
@@ -504,6 +513,7 @@ module.exports = {
     updateDeviceToken,
     getUserProfile,
     updateUserProfile,
+    changePassword,
     deleteAccount,
     session,
     resendOTP,

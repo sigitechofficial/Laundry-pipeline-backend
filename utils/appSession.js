@@ -27,7 +27,7 @@
 const jwt = require('jsonwebtoken');
 const redisCli = require('../redis/redis');
 const { appSessionKey } = require('./sessionKeys');
-const { replaceUserToken, removeUserTokens, removeInstallTokens, removeAllUserTokens } = require('./deviceTokenStore');
+const { replaceUserToken, removeUserTokens, removeInstallTokens, removeOtherInstallTokens, removeAllUserTokens } = require('./deviceTokenStore');
 const {
     DEVICE_ID_ERROR,
     normalizeDeviceId,
@@ -114,6 +114,20 @@ async function endAppSession(user, { currentPushToken } = {}) {
 }
 
 /**
+ * Sign out everywhere else (password changed by the signed-in customer): this install stays
+ * signed in, every other session of the account is revoked and gets no more pushes.
+ * @param {object} user req.user (the verified session claims)
+ */
+async function endOtherAppSessions(user) {
+    const userId = user && user.id;
+    const field = sessionFieldOf(user);
+    if (!userId || !field) return;
+    const others = Object.keys((await redisCli.hGetAll(appSessionKey(userId))) || {}).filter((f) => f !== field);
+    if (others.length) await redisCli.hDel(appSessionKey(userId), others);
+    await removeOtherInstallTokens(userId, { deviceId: normalizeDeviceId(user.deviceId), tokenId: user.dvToken });
+}
+
+/**
  * Sign out everywhere (password reset): revoke every session of the account and stop pushes to
  * all of its installs. With `transaction`, the push tokens are removed in it, so a caller that
  * rolls back keeps them; the sessions are revoked at once (Redis has no transaction here), and
@@ -135,5 +149,6 @@ module.exports = {
     signupPushToken,
     openAppSession,
     endAppSession,
+    endOtherAppSessions,
     endAllAppSessions,
 };
