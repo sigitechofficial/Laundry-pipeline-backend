@@ -240,6 +240,10 @@ assert.strictEqual(
   assert.throws(() => validatePromotion({ ...payload, benefitConfig: { amountApplies: 'sometimes' } }), /once.*each/);
   assert.throws(() => validatePromotion({ ...payload, benefitConfig: { addOns: 'maybe' } }), /Add-ons/);
   assert.deepStrictEqual(normalizePayload({ ...base, benefitConfig: { amountApplies: '' } }).benefitConfig, {});
+  // One customer can't be allowed more uses than the offer has in total.
+  assert.throws(() => validatePromotion({ ...payload, perCustomerLimit: 3, globalUsageLimit: 2 }), /Uses per customer \(3\).*total orders \(2\)/);
+  assert.doesNotThrow(() => validatePromotion({ ...payload, perCustomerLimit: 2, globalUsageLimit: 2 }));
+  assert.doesNotThrow(() => validatePromotion({ ...payload, perCustomerLimit: 5, globalUsageLimit: null }));
 }
 
 console.log('promotionItemScope tests passed');

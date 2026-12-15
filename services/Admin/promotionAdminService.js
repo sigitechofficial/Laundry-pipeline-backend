@@ -19,7 +19,8 @@ const { normalizeHHMM, businessDayBound, businessDay, businessClock } = require(
 const { getZoneTimeZones, getOperationalTimeZones } = require('../../utils/countryTimeZone');
 const { requireOperationalTimeZone } = require('../../utils/bookingTimeZone');
 const { CLOSED_STATUSES, campaignBlock } = require('../promotions/campaignRules');
-const { attachHeldBudget } = require('../promotions/campaignBudget');
+const { attachHeldBudget, heldBudgetByCampaign } = require('../promotions/campaignBudget');
+const { currencySymbolOf } = require('../../utils/currencySymbols');
 const { BOOKED_HOLD_SQL } = require('../promotions/bookedHold');
 const { zoneCurrencyCode } = require('../../utils/zoneCurrency');
 const { resolveDisplayCurrency, sharedCurrencyOfZones } = require('../../utils/resolveDisplayCurrency');
@@ -303,6 +304,13 @@ const isPositiveIntOrNull = (v) => v == null || (Number.isInteger(v) && v >= 1);
 const isMoneyOrNull = (v) => v == null || (Number.isFinite(v) && v >= 0);
 
 /** Validate the merged (stored + incoming) promotion. Throws ValidationError. */
+/** One customer can't be allowed more uses than the offer has in total. */
+function assertPerCustomerWithinTotal(perCustomer, total) {
+  if (perCustomer != null && total != null && Number(perCustomer) > Number(total)) {
+    throw new ValidationError(`Uses per customer (${perCustomer}) can't be more than the total orders (${total})`);
+  }
+}
+
 function validatePromotion(p) {
   if (!p.name) throw new ValidationError('Promotion name is required');
   if (String(p.name).length > 200) throw new ValidationError('Promotion name is too long (max 200)');
@@ -333,6 +341,7 @@ function validatePromotion(p) {
   for (const key of ['globalUsageLimit', 'perCustomerLimit', 'perDayLimit', 'perWeekLimit', 'minQuantity']) {
     if (!isPositiveIntOrNull(p[key])) throw new ValidationError(`${key} must be a whole number ≥ 1, or empty for no limit`);
   }
+  assertPerCustomerWithinTotal(p.perCustomerLimit, p.globalUsageLimit);
   if (p.priority != null && (!Number.isInteger(p.priority) || p.priority < 0 || p.priority > 1000)) {
     throw new ValidationError('Priority must be a whole number between 0 and 1000');
   }
@@ -487,6 +496,16 @@ async function syncOwnBudget(promo, budgetMinor, adminUserId, t) {
     return;
   }
   if (own) {
+    if (own.budgetMinor !== budgetMinor) {
+      // Not below what is already given away (paid orders) plus held by booked orders.
+      const held = (await heldBudgetByCampaign([own.id], { transaction: t })).get(Number(own.id)) || 0;
+      const taken = Number(own.usedBudgetMinor || 0) + held;
+      if (budgetMinor < taken) {
+        throw new ValidationError(
+          `${currencySymbolOf(promo.currency)}${(taken / 100).toFixed(2)} of the budget is already given away or held by booked orders, so the budget can't be lower than that`
+        );
+      }
+    }
     if (own.budgetMinor !== budgetMinor || own.currency !== promo.currency) {
       await own.update({ budgetMinor, currency: promo.currency, updatedBy: adminUserId }, { transaction: t });
     }
@@ -805,6 +824,9 @@ async function getPromotionById(id, scope) {
   const row = await Promotion.findByPk(id, { include: FULL_INCLUDE });
   if (!row) throw new NotFoundError('Promotion not found');
   assertInScope(row, scope);
+  // Same budget and booked figures as the list, so View / Edit can show and check them.
+  await withCampaignStop([row]);
+  await withBookedCount([row]);
   return row;
 }
 
@@ -928,6 +950,10 @@ async function updateLiveOffer(promo, payload, adminUserId) {
   if ('perCustomerLimit' in incoming && !isPositiveIntOrNull(incoming.perCustomerLimit)) {
     throw new ValidationError('Uses per customer must be a whole number of 1 or more');
   }
+  assertPerCustomerWithinTotal(
+    'perCustomerLimit' in incoming ? incoming.perCustomerLimit : promo.perCustomerLimit,
+    'globalUsageLimit' in incoming ? incoming.globalUsageLimit : promo.globalUsageLimit,
+  );
   const budgetMinor = budgetMinorOf(payload);
 
   const oldValue = promo.toJSON();
@@ -1168,6 +1194,7 @@ module.exports = {
   applyDateBounds,
   promotionTimeZone,
   validatePromotion,
+  assertPerCustomerWithinTotal,
   defaultPromotionCurrency,
   typeRuleFields,
   assertNoOrderHistoryCondition,
