@@ -28,6 +28,8 @@ const BASE = process.env.PROMO_TEST_BASE_URL || 'http://localhost:3010';
 const ADMIN_ID = Number(process.env.PROMO_TEST_ADMIN_ID || 1);
 const CUST_ID = Number(process.env.PROMO_E2E_CUSTOMER_ID || 3);
 const ADDRESS_ID = Number(process.env.PROMO_E2E_ADDRESS_ID || 17);
+/** The shop (its owner's user id) the orders are assigned to: only it may bill them. */
+const AGENT_ID = Number(process.env.PROMO_E2E_AGENT_ID || 44);
 const PREFIX = 'QA-PROMO-E2E';
 const CODE = `QAE2E${Date.now() % 100000}`;
 
@@ -65,6 +67,12 @@ async function session(r, kind, id) {
 
 const dayPlus = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
 
+/** The app takes the same order within 2 minutes as a duplicate: age this customer's recent ones. */
+const ageRecentBookings = () => models.sequelize.query(
+  'UPDATE bookings SET createdAt = DATE_SUB(createdAt, INTERVAL 10 MINUTE) WHERE customerId = :id AND createdAt > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE)',
+  { replacements: { id: CUST_ID } }
+);
+
 async function cleanup() {
   const promos = await models.promotion.findAll({ where: { name: { [Op.like]: `${PREFIX}%` } }, attributes: ['id'] });
   const ids = promos.map((p) => p.id);
@@ -101,7 +109,7 @@ async function main() {
 
   // Promotions: automatic 10% basket + a code for £1 off each Standard Trousers (sub 1)
   const mk = async (body) => {
-    const c = await admin('POST', '/promotions', { visibility: 'public', perCustomerLimit: null, zoneScopeMode: 'all', ...body });
+    const c = await admin('POST', '/promotions', { visibility: 'public', currency: 'GBP', stackable: true, perCustomerLimit: null, zoneScopeMode: 'all', ...body });
     assert.strictEqual(c.status, 201, `create promotion: ${c.json?.message}`);
     const p = await admin('POST', `/promotions/${c.json.data.id}/publish`, {});
     assert.strictEqual(p.status, 200, `publish: ${p.json?.message}`);
@@ -126,6 +134,7 @@ async function main() {
   }
 
   // 3. Booking (cash)
+  await ageRecentBookings();
   const create = await cust('POST', '/createBooking', {
     collectionDate: dayPlus(3), collectionTimeFrom: '09:00', collectionTimeTo: '11:00',
     deliveryDate: dayPlus(6), deliveryTimeFrom: '17:00', deliveryTimeTo: '19:00',
@@ -160,9 +169,10 @@ async function main() {
   check('customer booking detail: "holding" + message', s0?.state === 'holding' && /finalises your invoice/.test(s0.message || ''), JSON.stringify(s0 && { state: s0.state }));
 
   // 4. Laundry reaches the shop (pickup steps are outside promotions)
-  const shopUserId = (await models.addressDb.findByPk((await models.booking.findByPk(bookingId)).laundryShopId || 0))?.userId;
-  await models.booking.update({ bookingStatusId: 8 }, { where: { id: bookingId } });
-  await session(r, 'agent', shopUserId || ADMIN_ID);
+  const shopId = (await models.addressDb.findOne({ where: { userId: AGENT_ID }, attributes: ['id'] }))?.id;
+  assert.ok(shopId, `agent ${AGENT_ID} has no shop address`);
+  await models.booking.update({ bookingStatusId: 8, laundryShopId: shopId }, { where: { id: bookingId } });
+  await session(r, 'agent', AGENT_ID);
 
   // 5. Shop adds what it found: 2 × Standard Trousers (£7.50) + 1 × Wool Trousers (£9) = £24
   const add = await agent('POST', '/AgentAddSerivces', {

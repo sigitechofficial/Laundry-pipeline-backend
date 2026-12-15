@@ -28,6 +28,8 @@ const ADMIN_ID = Number(process.env.PROMO_TEST_ADMIN_ID || 1);
 const CUST_ID = Number(process.env.PROMO_E2E_CUSTOMER_ID || 3);
 const OTHER_CUST_ID = Number(process.env.PROMO_E2E_OTHER_CUSTOMER_ID || 2);
 const ADDRESS_ID = Number(process.env.PROMO_E2E_ADDRESS_ID || 17);
+/** The shop (its owner's user id) the orders are assigned to: only it may bill them. */
+const AGENT_ID = Number(process.env.PROMO_E2E_AGENT_ID || 44);
 const PREFIX = 'QA-PROMO-CASES';
 const RUN = Date.now() % 100000;
 
@@ -68,7 +70,7 @@ let seq = 0;
 async function promo(body, { publish = true } = {}) {
   seq += 1;
   const c = await admin('POST', '/promotions', {
-    visibility: 'public', perCustomerLimit: null, zoneScopeMode: 'all', benefitType: 'basket_discount', discountMode: 'percent', discountValue: 10,
+    visibility: 'public', currency: 'GBP', perCustomerLimit: null, zoneScopeMode: 'all', benefitType: 'basket_discount', discountMode: 'percent', discountValue: 10,
     ...body,
     name: `${PREFIX} ${seq} ${body.name || ''}`.trim(),
   });
@@ -88,10 +90,18 @@ async function archiveAll() {
 const dayPlus = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
 let address;
 let zoneId;
+let shopId;
 const bookingCount = () => models.booking.count({ where: { customerId: CUST_ID } });
+
+/** The app takes the same order within 2 minutes as a duplicate: age this customer's recent ones. */
+const ageRecentBookings = () => models.sequelize.query(
+  'UPDATE bookings SET createdAt = DATE_SUB(createdAt, INTERVAL 10 MINUTE) WHERE customerId = :id AND createdAt > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE)',
+  { replacements: { id: CUST_ID } }
+);
 
 async function book(tag, { code, paymentType = 'cash', paymentMethodId, stripeCustomerId } = {}) {
   const marker = `${PREFIX} ${RUN} ${tag}`;
+  await ageRecentBookings();
   const res = await cust('POST', '/createBooking', {
     collectionDate: dayPlus(3), collectionTimeFrom: '09:00', collectionTimeTo: '11:00',
     deliveryDate: dayPlus(6), deliveryTimeFrom: '17:00', deliveryTimeTo: '19:00',
@@ -118,7 +128,7 @@ async function book(tag, { code, paymentType = 'cash', paymentMethodId, stripeCu
 
 /** Laundry reaches the shop, which adds what it found (Standard Trousers £7.50 each, Wool £9). */
 async function shopAdds(bookingId, { standard = 2, wool = 1 } = {}) {
-  await models.booking.update({ bookingStatusId: 8 }, { where: { id: bookingId } });
+  await models.booking.update({ bookingStatusId: 8, laundryShopId: shopId }, { where: { id: bookingId } });
   const services = [];
   if (standard) services.push({ serviceId: 2, categoryId: 1, subCategoryId: 1, items: standard });
   if (wool) services.push({ serviceId: 2, categoryId: 1, subCategoryId: 2, items: wool });
@@ -146,7 +156,9 @@ async function main() {
   await redis.connect();
   await session('admin', ADMIN_ID);
   await session('cust', CUST_ID);
-  await session('agent', ADMIN_ID);
+  await session('agent', AGENT_ID);
+  shopId = (await models.addressDb.findOne({ where: { userId: AGENT_ID }, attributes: ['id'] }))?.id;
+  assert.ok(shopId, `agent ${AGENT_ID} has no shop address`);
   for (const k of await redis.keys('rl:promo:*')) await redis.del(k);
 
   address = await models.addressDb.findByPk(ADDRESS_ID);
@@ -230,13 +242,13 @@ async function main() {
     check('invoice', 'minimum never reached: hold released at payment (not counted as a use)', discountOf(d) === 0 && (await holdOf(b2.booking.id, min30.id)).status === 'RELEASED');
     await archiveAll();
 
-    // Paused between booking and invoice → not applied, released at payment
+    // Paused between booking and invoice → still honoured
     const pauseLater = await promo({ name: 'paused after booking' });
     const b3 = await book('paused after booking');
     await admin('POST', `/promotions/${pauseLater.id}/pause`, {});
     d = await shopAdds(b3.booking.id);
     await payCash(b3.booking.id);
-    check('invoice', 'promotion paused after booking: not applied, hold released', discountOf(d) === 0 && (await holdOf(b3.booking.id, pauseLater.id)).status === 'RELEASED', `£${discountOf(d)}`);
+    check('invoice', 'promotion paused after booking: the order keeps it (pausing stops new orders only)', discountOf(d) === 2.4 && (await holdOf(b3.booking.id, pauseLater.id)).status === 'COMMITTED', `£${discountOf(d)}`);
     await archiveAll();
 
     // Two automatic basket promotions, not stackable: the higher priority one wins
@@ -318,6 +330,68 @@ async function main() {
 
     await archiveAll();
     await models.promotion.update({ campaignId: null }, { where: { campaignId: camp.id } });
+  }
+
+  // ── G. Bulk Price, the shop's share, budget, a service's own code (paid by card, Stripe TEST) ──
+  {
+    const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+    const sc = await stripe.customers.create({ email: `qa-promo-bulk-${RUN}@example.com`, name: 'QA Promo Bulk' });
+    const { attemptInvoiceCardCharge } = require('../services/Agent/invoiceAutoChargeService');
+    const { livePromoShopSharePercent } = require('../utils/bookingRateSnapshot');
+    const card = { paymentType: 'card', paymentMethodId: 'pm_card_visa', stripeCustomerId: sc.id };
+    const code = (s) => `QAC${RUN}${s}`;
+    const billingOf = (bookingId) => models.billingDetails.findOne({ where: { bookingId } });
+    const setShare = async (value) => {
+      const r = await admin('PUT', '/runtimeSettings', { promotionShopSharePercent: value });
+      assert.strictEqual(r.status, 200, `set shop share ${value}: ${r.message}`);
+    };
+    const before = await livePromoShopSharePercent();
+
+    // 3 Standard Trousers (£7.50 each, £22.50) for £18: £4.50 off; the 4th and the wool are full price
+    const bulk = await promo({
+      name: 'bulk 3 for £18', benefitType: 'bundle', discountMode: 'amount', discountValue: 18, targetType: 'subCategory', targetIds: [1],
+      benefitConfig: { deals: [{ itemIds: [1], serviceIds: [], quantity: 3, price: 18 }], bundleQuantity: 3 },
+      activationType: 'coupon_required', couponCodes: [{ code: code('BULK') }],
+    });
+    const b1 = await book('bulk card', { ...card, code: code('BULK') });
+    let d = await shopAdds(b1.booking.id, { standard: 2, wool: 1 });
+    check('bulk', 'two of the three pieces: no discount', discountOf(d) === 0, `£${discountOf(d)}`);
+    d = await shopAdds(b1.booking.id, { standard: 4, wool: 1 });
+    check('bulk', '4 trousers + wool (£39): 3 for £18 = £4.50 off', discountOf(d) === 4.5, `£${discountOf(d)}`);
+    const c1 = await attemptInvoiceCardCharge(b1.booking.id);
+    check('bulk', 'card charged, use committed at £4.50', Boolean(c1?.ok) && (await holdOf(b1.booking.id, bulk.id)).status === 'COMMITTED' && Number((await holdOf(b1.booking.id, bulk.id)).discountAmount) === 4.5, JSON.stringify({ ok: c1?.ok, amount: c1?.amount }));
+    await archiveAll();
+
+    // The shop pays 30% of the discount, fixed when it accepts (a later change does not touch the order)
+    try {
+      const p = await promo({ name: 'shop pays 30%', discountValue: 20, activationType: 'coupon_required', couponCodes: [{ code: code('SHARE') }] });
+      await setShare(0);
+      const s0 = await book('shop share 0', { ...card, code: code('SHARE') });
+      await shopAdds(s0.booking.id, { standard: 4, wool: 1 });
+      const earn0 = Number((await billingOf(s0.booking.id)).agentEarning);
+      await setShare(30);
+      const s1 = await book('shop share 30', { ...card, code: code('SHARE') });
+      const acc = await agent('POST', '/acceptOrder', { bookingId: s1.booking.id });
+      check('funding', 'shop accepts: 30% is fixed on the order', acc.status === 200 && Number((await models.booking.findByPk(s1.booking.id)).appliedPromoShopSharePercent) === 30, `${acc.status} ${acc.message}`);
+      await setShare(0);
+      d = await shopAdds(s1.booking.id, { standard: 4, wool: 1 });
+      const earn1 = Number((await billingOf(s1.booking.id)).agentEarning);
+      check('funding', 'customer gets the same 20% of £39 = £7.80 either way', discountOf(d) === 7.8, `£${discountOf(d)}`);
+      check('funding', 'shop earns 30% of the discount (£2.34) less, as fixed at accept', Math.round((earn0 - earn1) * 100) === 234, `£${earn0} → £${earn1}`);
+      const c2 = await attemptInvoiceCardCharge(s1.booking.id);
+      check('funding', 'card charged and committed', Boolean(c2?.ok) && (await holdOf(s1.booking.id, p.id)).status === 'COMMITTED', JSON.stringify({ ok: c2?.ok, amount: c2?.amount }));
+    } finally {
+      await setShare(before);
+      await archiveAll();
+    }
+
+    // Dry Clean's code on a Wash & Iron order is turned away before booking
+    await promo({ name: 'dry clean only', benefitType: 'service_discount', targetType: 'service', targetIds: [2], activationType: 'coupon_required', couponCodes: [{ code: code('DC') }] });
+    const wrong = await cust('POST', '/applyCoupon', { code: code('DC'), zoneId, laundryCartAmount: 0, serviceIds: [3] });
+    check('service', 'Dry Clean code, Wash & Iron order: refused in plain words', wrong.status === 400 && /only/i.test(wrong.message), `${wrong.status} ${wrong.message}`);
+    const right = await cust('POST', '/applyCoupon', { code: code('DC'), zoneId, laundryCartAmount: 0, serviceIds: [3, 2] });
+    check('service', 'the same code with Dry Clean in the order: accepted', right.status === 200, `${right.status} ${right.message}`);
+    await archiveAll();
   }
 }
 

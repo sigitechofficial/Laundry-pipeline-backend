@@ -25,6 +25,8 @@ const BASE = process.env.PROMO_TEST_BASE_URL || 'http://localhost:3010';
 const ADMIN_ID = Number(process.env.PROMO_TEST_ADMIN_ID || 1);
 const CUST_ID = Number(process.env.PROMO_E2E_CUSTOMER_ID || 3);
 const ADDRESS_ID = Number(process.env.PROMO_E2E_ADDRESS_ID || 17);
+/** The shop (its owner's user id) the orders are assigned to: only it may bill them. */
+const AGENT_ID = Number(process.env.PROMO_E2E_AGENT_ID || 44);
 const PREFIX = 'QA-CASHBACK';
 const RUN = Date.now() % 100000;
 
@@ -65,7 +67,7 @@ let seq = 0;
 async function promo(body) {
   seq += 1;
   const c = await admin('POST', '/promotions', {
-    visibility: 'public', perCustomerLimit: null, zoneScopeMode: 'all', benefitType: 'cashback', discountMode: 'percent', discountValue: 10,
+    visibility: 'public', currency: 'GBP', perCustomerLimit: null, zoneScopeMode: 'all', benefitType: 'cashback', discountMode: 'percent', discountValue: 10,
     ...body,
     name: `${PREFIX} ${seq} ${body.name || ''}`.trim(),
   });
@@ -83,9 +85,17 @@ async function archiveAll() {
 const dayPlus = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
 let address;
 let zoneId;
+let shopId;
+
+/** The app takes the same order within 2 minutes as a duplicate: age this customer's recent ones. */
+const ageRecentBookings = () => models.sequelize.query(
+  'UPDATE bookings SET createdAt = DATE_SUB(createdAt, INTERVAL 10 MINUTE) WHERE customerId = :id AND createdAt > DATE_SUB(UTC_TIMESTAMP(), INTERVAL 5 MINUTE)',
+  { replacements: { id: CUST_ID } }
+);
 
 async function book(tag, { paymentType = 'cash', paymentMethodId, stripeCustomerId } = {}) {
   const marker = `${PREFIX} ${RUN} ${tag}`;
+  await ageRecentBookings();
   const res = await cust('POST', '/createBooking', {
     collectionDate: dayPlus(3), collectionTimeFrom: '09:00', collectionTimeTo: '11:00',
     deliveryDate: dayPlus(6), deliveryTimeFrom: '17:00', deliveryTimeTo: '19:00',
@@ -112,7 +122,7 @@ async function book(tag, { paymentType = 'cash', paymentMethodId, stripeCustomer
 
 /** The shop adds Standard Trousers £7.50 ×2 + Wool £9 = £24. */
 async function shopAdds(bookingId, { standard = 2, wool = 1 } = {}) {
-  await models.booking.update({ bookingStatusId: 8 }, { where: { id: bookingId } });
+  await models.booking.update({ bookingStatusId: 8, laundryShopId: shopId }, { where: { id: bookingId } });
   const services = [];
   if (standard) services.push({ serviceId: 2, categoryId: 1, subCategoryId: 1, items: standard });
   if (wool) services.push({ serviceId: 2, categoryId: 1, subCategoryId: 2, items: wool });
@@ -153,7 +163,9 @@ async function main() {
   await redis.connect();
   await session('admin', ADMIN_ID);
   await session('cust', CUST_ID);
-  await session('agent', ADMIN_ID);
+  await session('agent', AGENT_ID);
+  shopId = (await models.addressDb.findOne({ where: { userId: AGENT_ID }, attributes: ['id'] }))?.id;
+  assert.ok(shopId, `agent ${AGENT_ID} has no shop address`);
   for (const k of await redis.keys('rl:promo:*')) await redis.del(k);
 
   address = await models.addressDb.findByPk(ADDRESS_ID);
