@@ -137,7 +137,10 @@ async function listShops() {
             COALESCE(a.revenueRampOrdersTaken, 0) AS ordersTaken, a.createdAt,
             (SELECT bi.shopName FROM \`${T.business}\` bi
               WHERE bi.shopAddressId = a.id AND bi.deletedAt IS NULL
-              ORDER BY bi.id ASC LIMIT 1) AS shopName
+              ORDER BY bi.id ASC LIMIT 1) AS shopName,
+            (SELECT bi.id FROM \`${T.business}\` bi
+              WHERE bi.shopAddressId = a.id AND bi.deletedAt IS NULL
+              ORDER BY bi.id ASC LIMIT 1) AS businessId
        FROM \`${T.address}\` a
        LEFT JOIN \`${T.zone}\` z ON z.id = a.zoneId
       WHERE a.revenueRampEligible = 1 AND a.deletedAt IS NULL
@@ -166,6 +169,8 @@ async function listShops() {
       return {
         shopAddressId: Number(s.shopAddressId),
         shopName: s.shopName || null,
+        // For the admin shop page link (/shop-management/details/:id looks up this id first).
+        shopId: s.businessId != null ? Number(s.businessId) : null,
         zoneId: s.zoneId != null ? Number(s.zoneId) : null,
         zoneName: s.zoneName || null,
         ordersTaken: Math.min(taken, 3),
