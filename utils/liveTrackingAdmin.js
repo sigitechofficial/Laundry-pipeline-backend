@@ -25,6 +25,13 @@ const {
   loadAgentDisplay,
 } = require('./liveTrackingRtdb');
 
+/** The driver's real number: this endpoint is admin-only (the customer app only gets a masked one). */
+async function loadDriverContact(id) {
+  if (!id) return { phoneNum: null, countryCode: null };
+  const u = await users.findByPk(id, { attributes: ['id', 'phoneNum', 'countryCode'] });
+  return { phoneNum: (u && u.phoneNum) || null, countryCode: (u && u.countryCode) || null };
+}
+
 const TRACKABLE_STATUSES = [
   PRE_TRIP_STATUS_PICKUP,
   ACTIVE_STATUS_PICKUP,
@@ -152,12 +159,13 @@ async function getBookingTracking(bookingId, { zoneId = null } = {}) {
   }
 
   const leg = legForStatus(statusId);
-  const [node, destination, agent] = await Promise.all([
+  const [node, destination, agent, contact] = await Promise.all([
     readBest(bookingId, { withRoute: true }),
     loadDestination(row, leg),
     loadAgentDisplay(driverIdFor(row)),
+    loadDriverContact(driverIdFor(row)),
   ]);
-  const out = shape(row, { node, destination, agent });
+  const out = shape(row, { node, destination, agent: { ...agent, ...contact } });
   out.enabled = true;
   out.route = node && node.route ? node.route : null;
   return out;
@@ -181,10 +189,17 @@ async function listActiveTracking({ zoneId = null } = {}) {
 
   const driverIds = [...new Set(page.map(driverIdFor).filter(Boolean))];
   const driverRows = driverIds.length
-    ? await users.findAll({ attributes: ['id', 'firstName', 'lastName'], where: { id: { [Op.in]: driverIds } } })
+    ? await users.findAll({ attributes: ['id', 'firstName', 'lastName', 'phoneNum', 'countryCode'], where: { id: { [Op.in]: driverIds } } })
     : [];
-  const names = new Map(
-    driverRows.map((d) => [d.id, [d.firstName, d.lastName].filter(Boolean).join(' ').trim() || null])
+  const drivers = new Map(
+    driverRows.map((d) => [
+      d.id,
+      {
+        name: [d.firstName, d.lastName].filter(Boolean).join(' ').trim() || null,
+        phoneNum: d.phoneNum || null,
+        countryCode: d.countryCode || null,
+      },
+    ])
   );
 
   const items = await Promise.all(
@@ -198,7 +213,7 @@ async function listActiveTracking({ zoneId = null } = {}) {
       return shape(row, {
         node,
         destination,
-        agent: { name: id ? names.get(id) || null : null },
+        agent: (id && drivers.get(id)) || { name: null, phoneNum: null, countryCode: null },
       });
     })
   );

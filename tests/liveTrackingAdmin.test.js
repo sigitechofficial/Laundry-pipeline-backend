@@ -26,7 +26,10 @@ inject('models', {
     findByPk: async (id) => bookings.find((b) => b.id === id) || null,
     findAll: async ({ where, limit }) => bookings.filter((b) => matches(b, where)).slice(0, limit),
   },
-  users: { findAll: async () => [{ id: 50, firstName: 'Ali', lastName: 'Khan' }, { id: 51, firstName: 'Sam', lastName: '' }] },
+  users: {
+    findAll: async () => [{ id: 50, firstName: 'Ali', lastName: 'Khan', phoneNum: '7000', countryCode: '+44' }, { id: 51, firstName: 'Sam', lastName: '' }],
+    findByPk: async (id) => ({ 50: { id: 50, phoneNum: '7000', countryCode: '+44' }, 51: { id: 51, phoneNum: null, countryCode: null } }[id] || null),
+  },
 });
 
 // Two projects; the newer fix wins. Booking 3 has no tracking node yet.
@@ -68,6 +71,8 @@ const { getBookingTracking, listActiveTracking } = require('../utils/liveTrackin
   assert.equal(r.started, true);
   assert.equal(r.leg, 'pickup');
   assert.equal(r.driver.id, 50);
+  assert.equal(r.driver.phoneNum, '7000');
+  assert.equal(r.driver.countryCode, '+44');
 
   // Delivery leg uses the delivery driver; an unusable fix is dropped, not shown at 0,0.
   r = await getBookingTracking(2);
@@ -95,6 +100,7 @@ const { getBookingTracking, listActiveTracking } = require('../utils/liveTrackin
   assert.deepEqual(list.items.map((i) => i.bookingId).sort(), [1, 2, 3]);
   assert.equal(list.items.find((i) => i.bookingId === 1).route, undefined);
   assert.equal(list.items.find((i) => i.bookingId === 2).driver.name, 'Sam');
+  assert.equal(list.items.find((i) => i.bookingId === 1).driver.phoneNum, '7000');
   list = await listActiveTracking({ zoneId: 7 });
   assert.deepEqual(list.items.map((i) => i.bookingId).sort(), [1, 3]);
 
