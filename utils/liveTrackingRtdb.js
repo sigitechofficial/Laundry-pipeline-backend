@@ -252,8 +252,10 @@ async function openLiveTrackingSession({
 
 /**
  * Close (deactivate) a live-tracking session.
+ * `clearPosition`: also drop the driver's position and road, when another driver or another
+ * day takes the trip over and this one must not be shown for it.
  */
-async function closeLiveTrackingSession(bookingId, { reason = 'ended' } = {}) {
+async function closeLiveTrackingSession(bookingId, { reason = 'ended', clearPosition = false } = {}) {
   liveTrackingBridge.stopBridge(bookingId);
   if (trackingDbs().length === 0) {
     return { ok: false, reason: 'RTDB_UNAVAILABLE' };
@@ -268,6 +270,7 @@ async function closeLiveTrackingSession(bookingId, { reason = 'ended' } = {}) {
       endedAt: now,
       closeReason: reason,
     });
+    if (clearPosition) await ref.update({ location: null, route: null });
     return true;
   });
   const closedIn = results.filter((r) => r.ok && r.value).map((r) => r.projectId);
@@ -282,7 +285,8 @@ async function closeLiveTrackingSession(bookingId, { reason = 'ended' } = {}) {
 /**
  * Auto-open session only once the driver is in transit (4 / 13).
  * Status 3 / 12 stay trackable for explicit demo / publisher start, but do not
- * auto-open on every accept / facility-complete. Close for arrived / cancel / hold.
+ * auto-open on every accept / facility-complete. Close for arrived / cancel / hold, and
+ * when an order goes back to 3.
  * Safe to call fire-and-forget (never throws to caller).
  */
 async function syncLiveTrackingForBookingStatus(bookingId, bookingStatusId, extras = {}) {
@@ -304,6 +308,14 @@ async function syncLiveTrackingForBookingStatus(bookingId, bookingStatusId, extr
         agentId: extras.agentId,
         customerId: extras.customerId,
         bookingRow: extras.bookingRow,
+      });
+    }
+    // Back to awaiting collection: the pickup failed or an admin moved the order to another
+    // shop. The driver who was on the way no longer is.
+    if (statusId === PRE_TRIP_STATUS_PICKUP) {
+      return await closeLiveTrackingSession(bookingId, {
+        reason: extras.reason || `status_${statusId}`,
+        clearPosition: true,
       });
     }
     if (CLOSE_STATUSES.has(statusId)) {
@@ -338,6 +350,8 @@ async function reassignLiveTrackingAgent(bookingId, newAgentId) {
       agent,
       publisherProjectId: null,
     });
+    // Not the previous driver's position under the new driver's name.
+    await ref.update({ location: null, route: null });
     return true;
   });
   if (!results.some((r) => r.ok && r.value)) {
