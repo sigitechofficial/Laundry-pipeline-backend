@@ -108,6 +108,7 @@ rollback_files() {
     --exclude=".htaccess" \
     --exclude=".well-known" \
     --exclude="uploads" \
+    --exclude="private_uploads" \
     --exclude="Public" \
     --exclude="node_modules" \
     --exclude="config/config.json" \
@@ -270,6 +271,7 @@ rsync -az --delete \
   --exclude=".htaccess" \
   --exclude=".well-known" \
   --exclude="uploads" \
+  --exclude="private_uploads" \
   --exclude="Public" \
   --exclude="node_modules" \
   --exclude="config/config.json" \
@@ -278,6 +280,30 @@ rsync -az --delete \
   --exclude="*.pem" \
   --exclude="*.key" \
   "$RELEASE_PATH/" "$LIVE_PATH/"
+
+# Ticket photos (private_uploads/) were wiped by every deploy before this sync kept them.
+# Once per environment: put back what the file backups still hold. Never overwrites a
+# live file and never fails the deploy.
+restore_support_photos_once() {
+  local marker="$DEPLOY_ROOT/support-photos-restored"
+  local tmp="$DEPLOY_ROOT/support-photos-temp"
+  local b
+  [ ! -f "$marker" ] || return 0
+  echo "Restoring ticket photos from file backups (one time)..."
+  for b in $(ls -1t "$DEPLOY_ROOT/backups"/file-before-*.tar.gz 2>/dev/null); do
+    rm -rf "$tmp"
+    mkdir -p "$tmp"
+    tar -xzf "$b" -C "$tmp" ./private_uploads 2>/dev/null || true
+    if [ -d "$tmp/private_uploads" ]; then
+      mkdir -p "$LIVE_PATH/private_uploads"
+      rsync -a --ignore-existing "$tmp/private_uploads/" "$LIVE_PATH/private_uploads/" || return 0
+    fi
+  done
+  rm -rf "$tmp"
+  echo "Ticket photos now on disk: $(find "$LIVE_PATH/private_uploads" -type f 2>/dev/null | wc -l | tr -d ' ')"
+  date -u +%Y-%m-%dT%H:%M:%SZ > "$marker"
+}
+restore_support_photos_once || true
 
 cd "$LIVE_PATH"
 ensure_node20

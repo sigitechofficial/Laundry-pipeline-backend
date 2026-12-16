@@ -59,6 +59,7 @@ Preserved on API deploy (never overwritten by rsync):
 - `firebase.json`
 - `uploads/`
 - `Public/`
+- `private_uploads/` (support ticket photos)
 - `.htaccess`
 
 ## Verify live version
