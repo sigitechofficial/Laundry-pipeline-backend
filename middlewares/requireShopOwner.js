@@ -6,6 +6,7 @@ const {
     attachEffectiveShopAgentContext,
     isShopOwner,
     isShopManager,
+    resolveCeilingRoleKey,
     SHOP_CAPABILITY_KEYS,
 } = require('../utils/shopAgentContext');
 
@@ -218,6 +219,20 @@ function requireShopManagerOrOwner(req, res, next) {
 }
 
 /**
+ * Anyone who works in a shop: owner, manager or driver (support tickets). What each one sees
+ * is decided by the service. Admin employees are not shop people.
+ */
+function requireShopStaff(req, res, next) {
+    attachShopAgentContext(req);
+    const role = resolveCeilingRoleKey(req.user);
+    if (!role) {
+        return next(new ForbiddenError('Only shop staff can perform this action'));
+    }
+    req.shopStaffRole = role;
+    return next();
+}
+
+/**
  * Shop owner only — wallet, settlement, bank-level actions.
  */
 function requireShopOwner(req, res, next) {
@@ -235,6 +250,7 @@ function requireShopOwner(req, res, next) {
 module.exports = requireShopOwner;
 module.exports.requireShopOwner = requireShopOwner;
 module.exports.requireShopManagerOrOwner = requireShopManagerOrOwner;
+module.exports.requireShopStaff = requireShopStaff;
 module.exports.requireCapability = requireCapability;
 module.exports.requireAnyCapability = requireAnyCapability;
 module.exports.requireBookingAssignee = requireBookingAssignee;

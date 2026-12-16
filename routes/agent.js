@@ -20,6 +20,7 @@ const accessTokenIfPresent = require("../middlewares/accessTokenIfPresent");
 const {
     requireShopOwner,
     requireShopManagerOrOwner,
+    requireShopStaff,
     requireCapability,
     requireAnyCapability,
     requireBookingAssignee,
@@ -1056,11 +1057,11 @@ router.post(
 //!----------------------------Support tickets (Issues)---------------------//
 const supportTicketController = require("../controllers/supportTicketController");
 const supportPhotos = require("../services/support/supportFiles").multerUpload(multer, 10);
-router.get("/support/categories", validateAccessToken, requireShopManagerOrOwner, asyncMiddleware(supportTicketController.shopCategories));
-router.get("/support/tickets", validateAccessToken, requireShopManagerOrOwner, asyncMiddleware(supportTicketController.shopList));
-router.post("/support/tickets", validateAccessToken, requireShopManagerOrOwner, supportPhotos.array("photos", 10), asyncMiddleware(supportTicketController.shopCreate));
-router.get("/support/tickets/:ticketId", validateAccessToken, requireShopManagerOrOwner, asyncMiddleware(supportTicketController.shopGet));
-router.post("/support/tickets/:ticketId/messages", validateAccessToken, requireShopManagerOrOwner, supportPhotos.array("photos", 10), asyncMiddleware(supportTicketController.shopReply));
+router.get("/support/categories", validateAccessToken, requireShopStaff, asyncMiddleware(supportTicketController.shopCategories));
+router.get("/support/tickets", validateAccessToken, requireShopStaff, asyncMiddleware(supportTicketController.shopList));
+router.post("/support/tickets", validateAccessToken, requireShopStaff, supportPhotos.array("photos", 10), asyncMiddleware(supportTicketController.shopCreate));
+router.get("/support/tickets/:ticketId", validateAccessToken, requireShopStaff, asyncMiddleware(supportTicketController.shopGet));
+router.post("/support/tickets/:ticketId/messages", validateAccessToken, requireShopStaff, supportPhotos.array("photos", 10), asyncMiddleware(supportTicketController.shopReply));
 
 //!----------------------------Shop Reviews Summary---------------------//
 router.get(

@@ -36,11 +36,11 @@ assert.ok(catalog.groupAllowedForStage('delivery', 'in_progress'));
 assert.ok(catalog.groupAllowedForStage('payment', 'cancelled'));
 assert.ok(!catalog.groupAllowedForStage('delivery', 'cancelled'));
 
-// Seed: unique codes, 20 customer (incl. Other) + 6 shop types, valid priorities, photos required for damage/stain
+// Seed: unique codes, 20 customer (incl. Other) + 37 staff types, valid priorities, photos required for damage/stain
 const codes = catalog.SEED_CATEGORIES.map((c) => c.code);
 assert.strictEqual(new Set(codes).size, codes.length);
 assert.strictEqual(catalog.SEED_CATEGORIES.filter((c) => (c.audience || 'customer') === 'customer').length, 20);
-assert.strictEqual(catalog.SEED_CATEGORIES.filter((c) => c.audience === 'shop').length, 6);
+assert.strictEqual(catalog.SEED_CATEGORIES.filter((c) => c.audience === 'shop').length, 37);
 for (const c of catalog.SEED_CATEGORIES) {
   assert.ok(catalog.PRIORITIES.includes(c.priority), c.code);
   assert.ok(c.code.length <= 40 && c.label.length <= 120, c.code);
@@ -85,7 +85,7 @@ assert.strictEqual(catalog.GROUP_LABELS.other, 'Other');
   // Shop: shop_other may carry an order; other shop types unchanged
   const shopOther = listFor(shopRows, null).find((c) => c.code === 'shop_other');
   assert.strictEqual(shopOther.orderOptional, true);
-  assert.strictEqual(listFor(shopRows, null).find((c) => c.code === 'shop_payout').orderOptional, false);
+  assert.strictEqual(listFor(shopRows, null).find((c) => c.code === 'shop_staff_problem').orderOptional, false);
   assert.strictEqual(listFor(shopRows, null).find((c) => c.code === 'shop_customer_not_home').orderOptional, false);
 }
 

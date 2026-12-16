@@ -108,32 +108,40 @@ const customerReply = withUploads(async (req, res) => {
 
 // ─── shop ───────────────────────────────────────────────────────────────────
 
-function shopIdOf(req) {
-  const id = req.shopAgentId ?? resolveShopAgentId(req.user);
-  if (!id) throw new ValidationError('Unable to resolve shop');
-  return id;
+/** The signed-in shop person (role from requireShopStaff) and the shop they act for. */
+async function viewerOf(req) {
+  const shopUserId = req.shopAgentId ?? resolveShopAgentId(req.user);
+  if (!shopUserId) throw new ValidationError('Unable to resolve shop');
+  const me = await users.findByPk(req.user.id, { attributes: ['id', 'firstName', 'lastName'] });
+  return {
+    id: Number(req.user.id),
+    role: req.shopStaffRole || 'driver', // the least access when the role is unknown
+    shopUserId: Number(shopUserId),
+    firstName: me?.firstName || null,
+    lastName: me?.lastName || null,
+  };
 }
 
 async function shopCategories(req, res) {
   const cfg = await service.settings();
-  const categories = await service.listCategories({ audience: 'shop' });
+  const viewer = await viewerOf(req);
+  const categories = await service.listStaffCategories(viewer.role);
   return ResponseHelper.success(res, 'Shop issue types', { enabled: cfg.enabled, maxPhotos: cfg.maxPhotos, replyHours: cfg.shopReplyHours, categories });
 }
 
 async function shopList(req, res) {
-  const data = await service.listShopTickets(shopIdOf(req), req.query);
+  const data = await service.listShopTickets(await viewerOf(req), req.query);
   return ResponseHelper.success(res, 'Issues', data);
 }
 
 async function shopGet(req, res) {
-  const data = await service.getShopTicket(shopIdOf(req), req.params.ticketId);
+  const data = await service.getShopTicket(await viewerOf(req), req.params.ticketId);
   return ResponseHelper.success(res, 'Issue', data);
 }
 
 const shopCreate = withUploads(async (req, res) => {
   const data = await service.createShopTicket({
-    shopUserId: shopIdOf(req),
-    actorUser: req.user,
+    viewer: await viewerOf(req),
     categoryCode: req.body.categoryCode,
     bookingId: req.body.bookingId || null,
     description: req.body.description,
@@ -145,8 +153,7 @@ const shopCreate = withUploads(async (req, res) => {
 });
 
 const shopReply = withUploads(async (req, res) => {
-  const actor = await users.findByPk(req.user.id, { attributes: ['id', 'firstName', 'lastName'] });
-  const data = await service.shopReply(shopIdOf(req), actor || req.user, req.params.ticketId, { body: req.body.body, uploaded: uploadedOf(req) });
+  const data = await service.shopReply(await viewerOf(req), req.params.ticketId, { body: req.body.body, uploaded: uploadedOf(req) });
   return ResponseHelper.success(res, 'Reply sent', data);
 });
 

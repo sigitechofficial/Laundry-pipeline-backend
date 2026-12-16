@@ -28,6 +28,7 @@ const STUBS = {
   '../middlewares/requireShopOwner': {
     requireShopOwner,
     requireShopManagerOrOwner: passThrough,
+    requireShopStaff: passThrough,
     requireCapability: () => passThrough,
     requireAnyCapability: () => passThrough,
     requireBookingAssignee: () => passThrough,

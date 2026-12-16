@@ -141,6 +141,10 @@ const BOOKING_ATTRS = [
   'laundryShopId',
   'zoneId',
   'deliveryCompletedAt',
+  'driverId',
+  'deliveryDriverId',
+  'pickupCompletedByUserId',
+  'deliveryCompletedByUserId',
   'deliveryDate',
   'collectionDate',
   'createdAt',
@@ -241,7 +245,7 @@ function categoryJson(c, stage = null) {
     priority: c.priority,
     needsOrder: Boolean(c.needsOrder),
     // The order may be chosen but is not required ("Other").
-    orderOptional: !c.needsOrder && catalog.isAnyOrderCategory(c),
+    orderOptional: !c.needsOrder && catalog.isOrderOptional(c),
     needsItems: Boolean(c.needsItems),
     minPhotos: Number(c.minPhotos) || 0,
     available: stage ? catalog.isAnyOrderCategory(c) || !c.needsOrder || catalog.groupAllowedForStage(c.groupCode, stage) : true,
@@ -265,6 +269,12 @@ async function listCategories({ audience = 'customer', bookingStage = null, incl
   return filterCategoriesForStage(rows.map((c) => categoryJson(c, bookingStage)), bookingStage);
 }
 
+/** Staff problem types this shop person may report (owner | manager | driver). */
+async function listStaffCategories(role) {
+  const all = await listCategories({ audience: 'shop' });
+  return all.filter((c) => catalog.staffRoleMayReport(c.code, role));
+}
+
 async function categoryByCode(code, audience) {
   const c = await supportTicketCategory.findOne({ where: { code: String(code || ''), audience, active: true } });
   if (!c) throw new ValidationError('Please choose what the problem is.');
@@ -285,8 +295,9 @@ function attachmentJson(a) {
   };
 }
 
-function messageJson(m, attachments = []) {
+function messageJson(m, attachments = [], viewer = null) {
   return {
+    ...(viewer ? { mine: m.senderType === 'shop' && Number(m.senderId) === Number(viewer.id) } : {}),
     id: m.id,
     channel: m.channel,
     from: m.senderType,
@@ -298,7 +309,7 @@ function messageJson(m, attachments = []) {
   };
 }
 
-function summaryJson(t, audience) {
+function summaryJson(t, audience, viewer = null) {
   const base = {
     id: t.id,
     ticketNumber: t.ticketNumber,
@@ -316,19 +327,22 @@ function summaryJson(t, audience) {
   };
   if (audience === 'customer') base.unread = t.customerUnread;
   if (audience === 'shop') {
-    base.unread = t.shopUnread;
+    base.unread = staffUnread(t, viewer);
     base.raisedBy = t.raisedBy;
+    base.mine = isRaiser(t, viewer);
+    base.raisedByName = t.raisedByName || null;
+    base.raisedByRole = t.raisedByRole || null;
     base.replyBy = t.shopAskedAt && !t.shopAnsweredAt ? t.shopReplyBy || null : null;
   }
   return base;
 }
 
-async function threadFor(ticketId, channels) {
+async function threadFor(ticketId, channels, viewer = null) {
   const [msgs, atts] = await Promise.all([
     supportTicketMessage.findAll({ where: { ticketId, channel: { [Op.in]: channels } }, order: [['id', 'ASC']] }),
     supportTicketAttachment.findAll({ where: { ticketId, channel: { [Op.in]: channels } }, order: [['id', 'ASC']] }),
   ]);
-  return { messages: msgs.map((m) => messageJson(m, atts)), attachments: atts.map(attachmentJson) };
+  return { messages: msgs.map((m) => messageJson(m, atts, viewer)), attachments: atts.map(attachmentJson) };
 }
 
 // ─── notifications (never block the request) ────────────────────────────────
@@ -558,11 +572,53 @@ async function createCustomerTicket({
   return { ticket: await getCustomerTicket(customerId, ticket.id), duplicate: false, promise: promiseFor(cfg, ticket.priority) };
 }
 
-/** Shop opens a ticket to the admin (shop app). */
-async function createShopTicket({ shopUserId, actorUser, categoryCode, bookingId = null, description, appVersion = null, deviceInfo = null, uploaded = [] }) {
+// ─── shop people (owner, manager, driver) ───────────────────────────────────
+// A viewer is { id, role, shopUserId, firstName, lastName }: the signed-in person and the shop
+// (owner id) they act for.
+
+function isRaiser(t, viewer) {
+  return Boolean(viewer) && t.raisedBy === 'shop' && t.raisedByUserId != null && Number(t.raisedByUserId) === Number(viewer.id);
+}
+
+/**
+ * Unread belongs to whoever is waiting for the answer: the person who wrote the ticket. Only
+ * tickets without one (support's questions to the shop) are shared by the owner and managers.
+ */
+function staffUnread(t, viewer) {
+  if (viewer && t.raisedBy === 'shop' && t.raisedByUserId != null && !isRaiser(t, viewer)) return 0;
+  return Number(t.shopUnread) || 0;
+}
+
+/** Whose phone an answer on the shop channel goes to. */
+function shopRecipientId(t) {
+  return (t.raisedBy === 'shop' && t.raisedByUserId) || t.shopUserId;
+}
+
+/** The name support sees on a message: the shop for its owner, the person for their staff. */
+function staffSenderName(viewer, shopName) {
+  const name = fullName(viewer);
+  if (viewer.role === catalog.STAFF_ROLES.OWNER) return clean(shopName || name || 'Shop', 120);
+  const role = catalog.STAFF_ROLE_LABELS[viewer.role] || 'Staff';
+  return clean(`${name || role} (${[name ? role.toLowerCase() : null, shopName].filter(Boolean).join(', ') || 'shop staff'})`, 120);
+}
+
+/** A driver may report an order they collect or deliver, or did (the same as their order history). */
+function driverOnOrder(b, userId) {
+  return [b.driverId, b.deliveryDriverId, b.pickupCompletedByUserId, b.deliveryCompletedByUserId].some(
+    (id) => id != null && Number(id) === Number(userId)
+  );
+}
+
+/** A second tap, or a resend after a lost answer on a weak signal, within this long is the same report. */
+const SAME_REPORT_MS = 10 * 60 * 1000;
+
+/** Someone in the shop opens a ticket to support (shop app). */
+async function createShopTicket({ viewer, categoryCode, bookingId = null, description, appVersion = null, deviceInfo = null, uploaded = [] }) {
+  const { shopUserId } = viewer;
   const cfg = await settings();
   if (!cfg.enabled) throw new ForbiddenError('Support tickets are not available right now.');
   const category = await categoryByCode(categoryCode, 'shop');
+  if (!catalog.staffRoleMayReport(category.code, viewer.role)) throw new ValidationError('Please choose what the problem is.');
   const text = clean(description, DESCRIPTION_MAX);
   if (text.length < DESCRIPTION_MIN) {
     throw new ValidationError(`Please describe the issue in at least ${DESCRIPTION_MIN} characters.`);
@@ -575,16 +631,37 @@ async function createShopTicket({ shopUserId, actorUser, categoryCode, bookingId
     const id = toId(bookingId);
     b = id ? await booking.findByPk(id, { attributes: BOOKING_ATTRS }) : null;
     if (!b || Number(await shopOwnerFor(b.laundryShopId)) !== Number(shopUserId)) throw new NotFoundError('Order not found');
+    if (viewer.role === catalog.STAFF_ROLES.DRIVER && !driverOnOrder(b, viewer.id)) throw new NotFoundError('Order not found');
   }
+  const same = await supportTicket.findOne({
+    where: {
+      raisedBy: 'shop',
+      raisedByUserId: viewer.id,
+      categoryCode: category.code,
+      bookingId: b?.id || null,
+      description: text,
+      createdAt: { [Op.gte]: new Date(Date.now() - SAME_REPORT_MS) },
+    },
+    order: [['id', 'DESC']],
+  });
+  if (same) {
+    files.discard(uploaded);
+    return getShopTicket(viewer, same.id);
+  }
+
+  const isPrivate = catalog.PRIVATE_STAFF_CODES.includes(category.code);
   const shopName = b ? await shopNameFor(b.laundryShopId) : await shopNameForOwner(shopUserId);
-  const senderName = shopName || fullName(actorUser) || 'Shop';
+  const senderName = staffSenderName(viewer, shopName);
   const now = new Date();
-  const actor = { type: 'shop', id: actorUser?.id || shopUserId, name: senderName };
+  const actor = { type: 'shop', id: viewer.id, name: senderName };
 
   const ticket = await models.sequelize.transaction(async (transaction) => {
     const t = await supportTicket.create(
       {
         raisedBy: 'shop',
+        raisedByUserId: viewer.id,
+        raisedByName: clean(fullName(viewer), 120) || null,
+        raisedByRole: viewer.role,
         source: 'shop_app',
         customerId: b?.customerId || null,
         bookingId: b?.id || null,
@@ -615,8 +692,22 @@ async function createShopTicket({ shopUserId, actorUser, categoryCode, bookingId
     await logEvent(t.id, 'created', actor, { to: t.status, note: `Shop app · ${category.label}` }, transaction);
     return t;
   });
-  alertAdmins(ticket, `Shop ticket ${ticket.ticketNumber}`, `${category.label}${shopName ? ` · ${shopName}` : ''}`);
-  return getShopTicket(shopUserId, ticket.id);
+  const who = viewer.role === catalog.STAFF_ROLES.OWNER ? 'Shop' : catalog.STAFF_ROLE_LABELS[viewer.role];
+  alertAdmins(
+    ticket,
+    `${ticket.priority === 'urgent' ? 'Urgent: ' : ''}${who} ticket ${ticket.ticketNumber}`,
+    [category.label, shopName, ticket.orderTrackId ? `Order ${ticket.orderTrackId}` : null].filter(Boolean).join(' · ')
+  );
+  // An accident, a theft or a threat: the shop owner hears about it at once as well.
+  if (ticket.priority === 'urgent' && !isPrivate && Number(viewer.id) !== Number(shopUserId)) {
+    pushTo(
+      shopUserId,
+      `${fullName(viewer) || who}: ${category.label}`,
+      `${ticket.orderTrackId ? `Order ${ticket.orderTrackId} · ` : ''}${text}`.slice(0, 140),
+      { ticketId: String(ticket.id), audience: 'shop' }
+    );
+  }
+  return getShopTicket(viewer, ticket.id);
 }
 
 /** Admin opens a ticket for a customer who phoned or emailed (or for a shop). */
@@ -785,18 +876,36 @@ async function customerReply(customerId, ticketId, { body, uploaded = [] }) {
 
 // ─── shop side ──────────────────────────────────────────────────────────────
 
-/** Tickets a shop sees: its own, and customer tickets an admin has asked it about. */
-function shopWhere(shopUserId) {
+/**
+ * Tickets a shop person sees.
+ * Driver: only what they wrote themselves. Owner and manager: everything their shop wrote, plus
+ * customer tickets an admin has asked the shop about, but not a colleague's private ticket.
+ */
+function shopWhere(viewer) {
+  if (viewer.role === catalog.STAFF_ROLES.DRIVER) {
+    return { shopUserId: viewer.shopUserId, raisedBy: 'shop', raisedByUserId: viewer.id };
+  }
   return {
-    shopUserId,
-    [Op.or]: [{ raisedBy: 'shop' }, { shopAskedAt: { [Op.ne]: null } }],
+    shopUserId: viewer.shopUserId,
+    [Op.or]: [
+      { raisedBy: 'shop', categoryCode: { [Op.notIn]: [...catalog.PRIVATE_STAFF_CODES] } },
+      { raisedBy: 'shop', raisedByUserId: viewer.id },
+      { raisedBy: { [Op.ne]: 'shop' }, shopAskedAt: { [Op.ne]: null } },
+    ],
   };
 }
 
-async function listShopTickets(shopUserId, { status = 'all', page = 1, limit = 20 } = {}) {
-  const where = shopWhere(shopUserId);
+/** Of those, the ones whose unread messages are this person's to read. */
+function shopUnreadWhere(viewer) {
+  return { [Op.and]: [shopWhere(viewer), { [Op.or]: [{ raisedBy: { [Op.ne]: 'shop' } }, { raisedByUserId: null }, { raisedByUserId: viewer.id }] }] };
+}
+
+async function listShopTickets(viewer, { status = 'all', page = 1, limit = 20, bookingId } = {}) {
+  const where = shopWhere(viewer);
   if (status === 'open') where.status = { [Op.in]: [...OPEN_STATUSES] };
   if (status === 'closed') where.status = { [Op.in]: [STATUS.RESOLVED, STATUS.CLOSED] };
+  // One order's tickets (the order screen).
+  if (bookingId !== undefined && bookingId !== '') where.bookingId = toId(bookingId) || 0;
   const lim = Math.min(Math.max(Number(limit) || 20, 1), 50);
   const pg = Math.max(Number(page) || 1, 1);
   const cfg = await settings();
@@ -806,28 +915,31 @@ async function listShopTickets(shopUserId, { status = 'all', page = 1, limit = 2
     limit: lim,
     offset: (pg - 1) * lim,
   });
-  const unread = await supportTicket.sum('shopUnread', { where: shopWhere(shopUserId) });
+  const unread = await supportTicket.sum('shopUnread', { where: shopUnreadWhere(viewer) });
   return {
     tickets: rows.map((t) => {
       t.shopReplyBy = t.shopAskedAt ? new Date(new Date(t.shopAskedAt).getTime() + cfg.shopReplyHours * 3600000) : null;
-      return summaryJson(t, 'shop');
+      return summaryJson(t, 'shop', viewer);
     }),
     unread: Number(unread) || 0,
     pagination: { page: pg, limit: lim, total: count, totalPages: Math.max(1, Math.ceil(count / lim)) },
   };
 }
 
-async function shopTicketRow(shopUserId, ticketId) {
-  const t = await supportTicket.findOne({ where: { id: toId(ticketId) || 0, ...shopWhere(shopUserId) } });
+async function shopTicketRow(viewer, ticketId) {
+  const t = await supportTicket.findOne({ where: { id: toId(ticketId) || 0, ...shopWhere(viewer) } });
   if (!t) throw new NotFoundError('Ticket not found');
   return t;
 }
 
-async function getShopTicket(shopUserId, ticketId, { markRead = true } = {}) {
-  const t = await shopTicketRow(shopUserId, ticketId);
-  if (markRead && t.shopUnread) await t.update({ shopUnread: 0 });
+async function getShopTicket(viewer, ticketId, { markRead = true } = {}) {
+  const t = await shopTicketRow(viewer, ticketId);
+  if (markRead && staffUnread(t, viewer)) await t.update({ shopUnread: 0 });
   const cfg = await settings();
-  const thread = await threadFor(t.id, [CHANNEL.SHOP]);
+  const thread = await threadFor(t.id, [CHANNEL.SHOP], viewer);
+  // Money given to the shop is written on the ticket by the system: the owner's business, not a driver's.
+  const messages =
+    viewer.role === catalog.STAFF_ROLES.DRIVER ? thread.messages.filter((m) => !(m.from === 'admin' && m.isAuto)) : thread.messages;
   // The customer's own photos (not their messages or contact details) so the shop can check the item.
   const customerPhotos =
     t.raisedBy === 'shop'
@@ -835,34 +947,39 @@ async function getShopTicket(shopUserId, ticketId, { markRead = true } = {}) {
       : (await supportTicketAttachment.findAll({ where: { ticketId: t.id, channel: CHANNEL.CUSTOMER, uploadedByType: 'customer' }, order: [['id', 'ASC']] })).map(attachmentJson);
   t.shopReplyBy = t.shopAskedAt ? new Date(new Date(t.shopAskedAt).getTime() + cfg.shopReplyHours * 3600000) : null;
   return {
-    ...summaryJson(t, 'shop'),
+    ...summaryJson(t, 'shop', viewer),
     raisedBy: t.raisedBy,
+    isPrivate: catalog.PRIVATE_STAFF_CODES.includes(t.categoryCode),
     problem: t.raisedBy === 'shop' ? t.description : null,
     items: t.items || [],
     customerPhotos,
     replyHours: cfg.shopReplyHours,
     maxPhotos: cfg.maxPhotos,
     canReply: t.status !== STATUS.CLOSED,
-    messages: thread.messages,
+    messages,
   };
 }
 
-async function shopReply(shopUserId, actorUser, ticketId, { body, uploaded = [] }) {
-  const t = await shopTicketRow(shopUserId, ticketId);
+async function shopReply(viewer, ticketId, { body, uploaded = [] }) {
+  const t = await shopTicketRow(viewer, ticketId);
   if (t.status === STATUS.CLOSED) throw new ConflictError('This ticket is closed.');
   const cfg = await settings();
   const text = clean(body, MESSAGE_MAX);
   if (!text && !(uploaded || []).length) throw new ValidationError('Write a message or add a photo.');
   checkPhotoCount(uploaded, cfg);
-  const shopName = (t.laundryShopId ? await shopNameFor(t.laundryShopId) : await shopNameForOwner(shopUserId)) || fullName(actorUser) || 'Shop';
-  const actor = { type: 'shop', id: actorUser?.id || shopUserId, name: shopName };
+  const shopName = t.laundryShopId ? await shopNameFor(t.laundryShopId) : await shopNameForOwner(viewer.shopUserId);
+  const senderName = staffSenderName(viewer, shopName);
+  const actor = { type: 'shop', id: viewer.id, name: senderName };
+  // The owner or a manager answering on a colleague's ticket: that colleague is told.
+  const colleagueId = t.raisedBy === 'shop' && t.raisedByUserId && !isRaiser(t, viewer) ? t.raisedByUserId : null;
   await models.sequelize.transaction(async (transaction) => {
     const m = await supportTicketMessage.create(
-      { ticketId: t.id, channel: CHANNEL.SHOP, senderType: 'shop', senderId: actor.id, senderName: shopName, body: text },
+      { ticketId: t.id, channel: CHANNEL.SHOP, senderType: 'shop', senderId: actor.id, senderName, body: text },
       { transaction }
     );
     await saveAttachments(t.id, m.id, CHANNEL.SHOP, { type: 'shop', id: actor.id }, uploaded, transaction);
     const patch = { lastMessageAt: new Date(), adminUnread: literal('adminUnread + 1') };
+    if (colleagueId) patch.shopUnread = literal('shopUnread + 1');
     if (t.shopAskedAt && !t.shopAnsweredAt) {
       patch.shopAnsweredAt = new Date();
       await logEvent(t.id, 'shop_answered', actor, {}, transaction);
@@ -879,7 +996,10 @@ async function shopReply(shopUserId, actorUser, ticketId, { body, uploaded = [] 
     await logEvent(t.id, 'message', actor, { to: CHANNEL.SHOP, note: (uploaded || []).length ? `${uploaded.length} photo(s)` : null }, transaction);
   });
   alertAdmins(t, `Shop replied on ${t.ticketNumber}`, text.slice(0, 120) || 'Photo added');
-  return getShopTicket(shopUserId, t.id);
+  if (colleagueId) {
+    pushTo(colleagueId, `Reply on ${t.ticketNumber}`, text.slice(0, 140) || 'Photo added', { ticketId: String(t.id), audience: 'shop' });
+  }
+  return getShopTicket(viewer, t.id);
 }
 
 // ─── admin side ─────────────────────────────────────────────────────────────
@@ -890,7 +1010,7 @@ function adminScope(authz = {}) {
   const where = {};
   if (!authz.isPlatformAdmin && authz.zoneId) where.zoneId = authz.zoneId;
   // Safety tickets (supervisor team) are for platform staff, not zone staff.
-  if (!authz.isPlatformAdmin && authz.roleScope === 'zone') where.categoryCode = { [Op.notIn]: ['driver_behaviour', 'shop_abusive_customer'] };
+  if (!authz.isPlatformAdmin && authz.roleScope === 'zone') where.categoryCode = { [Op.notIn]: [...catalog.PLATFORM_ONLY_CODES] };
   return where;
 }
 
@@ -961,6 +1081,7 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
         [Op.or]: [
           { ticketNumber: { [Op.like]: like } },
           { orderTrackId: { [Op.like]: like } },
+          { raisedByName: { [Op.like]: like } },
           ...(customerIds.length ? [{ customerId: { [Op.in]: customerIds } }] : []),
         ],
       },
@@ -998,6 +1119,8 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
       source: t.source,
       sourceLabel: catalog.SOURCE_LABELS[t.source],
       raisedBy: t.raisedBy,
+      raisedByName: t.raisedByName || null,
+      raisedByRole: t.raisedByRole || null,
       manualReview: Boolean(t.manualReview),
       orderTrackId: t.orderTrackId,
       bookingId: t.bookingId,
@@ -1185,6 +1308,20 @@ async function shopPanel(t) {
   };
 }
 
+/** The shop person who wrote the ticket, with the number to call them on (a driver at the roadside). */
+async function staffRaiserPanel(t) {
+  if (t.raisedBy !== 'shop' || !t.raisedByUserId) return null;
+  const u = await users.findByPk(t.raisedByUserId, { attributes: ['id', 'firstName', 'lastName', 'phoneNum', 'countryCode'] });
+  return {
+    id: t.raisedByUserId,
+    name: fullName(u) || t.raisedByName || null,
+    role: t.raisedByRole || null,
+    roleLabel: catalog.STAFF_ROLE_LABELS[t.raisedByRole] || null,
+    phone: u?.phoneNum ? `${u.countryCode || ''}${u.phoneNum}` : null,
+    isPrivate: catalog.PRIVATE_STAFF_CODES.includes(t.categoryCode),
+  };
+}
+
 async function adminGet(authz, admin, ticketId) {
   const t = await adminTicketRow(authz, ticketId);
   if (t.adminUnread) await t.update({ adminUnread: 0 });
@@ -1220,6 +1357,7 @@ async function adminGet(authz, admin, ticketId) {
     source: t.source,
     sourceLabel: catalog.SOURCE_LABELS[t.source],
     raisedBy: t.raisedBy,
+    raisedByStaff: await staffRaiserPanel(t),
     manualReview: Boolean(t.manualReview),
     manualReviewReason: t.manualReviewReason,
     contactPreference: t.contactPreference,
@@ -1300,7 +1438,7 @@ async function adminMessage(authz, admin, ticketId, { channel, body, uploaded = 
     emailCustomer(t, customer, 'reply', { message: text });
   } else if (channel === CHANNEL.SHOP) {
     pushTo(
-      t.shopUserId,
+      shopRecipientId(t),
       t.raisedBy === 'shop' ? `Reply on ${t.ticketNumber}` : `Issue on order ${t.orderTrackId || t.ticketNumber}`,
       text.slice(0, 140),
       { ticketId: String(t.id), audience: 'shop' }
@@ -1367,7 +1505,7 @@ async function adminSetStatus(authz, admin, ticketId, { status, note }) {
       pushTo(t.customerId, `${t.ticketNumber} resolved`, resolutionNote.slice(0, 140), { ticketId: String(t.id), audience: 'customer' });
       emailCustomer(t, customer, 'resolved', { message: resolutionNote, reopenDays: cfg.reopenDays });
     } else if (t.raisedBy === 'shop') {
-      pushTo(t.shopUserId, `${t.ticketNumber} resolved`, resolutionNote.slice(0, 140), { ticketId: String(t.id), audience: 'shop' });
+      pushTo(shopRecipientId(t), `${t.ticketNumber} resolved`, resolutionNote.slice(0, 140), { ticketId: String(t.id), audience: 'shop' });
     }
   }
   if (status === STATUS.WAITING_SHOP && !t.shopAskedAt) await t.update({ shopAskedAt: now });
@@ -1459,6 +1597,12 @@ module.exports = {
   listCustomerTickets,
   getCustomerTicket,
   customerReply,
+  listStaffCategories,
+  driverOnOrder,
+  staffSenderName,
+  staffUnread,
+  shopRecipientId,
+  shopWhere,
   listShopTickets,
   getShopTicket,
   shopReply,

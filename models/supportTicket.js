@@ -21,6 +21,10 @@ module.exports = (sequelize, DataTypes) => {
       ticketNumber: { type: DataTypes.STRING(20), allowNull: true, unique: true },
       raisedBy: { type: DataTypes.STRING(10), allowNull: false },
       source: { type: DataTypes.STRING(12), allowNull: false },
+      // The shop person who wrote it (raisedBy 'shop'): owner, manager or driver.
+      raisedByUserId: { type: DataTypes.INTEGER, allowNull: true },
+      raisedByName: { type: DataTypes.STRING(120), allowNull: true },
+      raisedByRole: { type: DataTypes.STRING(10), allowNull: true },
       customerId: { type: DataTypes.INTEGER, allowNull: true },
       bookingId: { type: DataTypes.INTEGER, allowNull: true },
       orderTrackId: { type: DataTypes.STRING(64), allowNull: true },

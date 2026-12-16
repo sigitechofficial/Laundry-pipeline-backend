@@ -21,7 +21,8 @@ const { ValidationError, ConflictError } = require('../../middlewares/universalE
 const tickets = require('./supportTicketService');
 const rules = require('./supportCompensationRules');
 const couponShare = require('./supportCouponShare');
-const { CHANNEL } = require('./supportCatalog');
+const catalog = require('./supportCatalog');
+const { CHANNEL } = catalog;
 
 const { supportTicketCompensation: Comp, supportTicketMessage, supportTicket, booking, users } = models;
 
@@ -145,7 +146,8 @@ function todayUtc() {
 function validated(ctx, body) {
   return rules.validateRequest(body, {
     hasCustomer: Boolean(ctx.customer),
-    hasShop: Boolean(ctx.shopUserId),
+    // A private staff ticket is hidden from the shop, so nothing on it may reach (or tell) the owner.
+    hasShop: Boolean(ctx.shopUserId) && !catalog.PRIVATE_STAFF_CODES.includes(ctx.t.categoryCode),
     hasOrder: Boolean(ctx.b),
     today: todayUtc(),
   });
@@ -475,15 +477,17 @@ async function afterGiven(ctx, comp, plan, admin) {
         ? 'platform pays'
         : `shop ${plan.currencySymbol}${Number(req.shopShare).toFixed(2)} · platform ${plan.currencySymbol}${Number(req.platformShare).toFixed(2)}`;
   const channel = req.recipient === 'shop' ? CHANNEL.SHOP : CHANNEL.CUSTOMER;
+  const forDriverTicket = channel === CHANNEL.SHOP && ctx.t.raisedBy === 'shop' && ctx.t.raisedByRole === 'driver';
   await models.sequelize.transaction(async (transaction) => {
     await supportTicketMessage.create(
-      { ticketId: ctx.t.id, channel, senderType: 'admin', senderId: admin.id, senderName: admin.name, body: text },
+      // isAuto on a driver's ticket: money for the shop, left out of the driver's view (getShopTicket).
+      { ticketId: ctx.t.id, channel, senderType: 'admin', senderId: admin.id, senderName: admin.name, body: text, isAuto: forDriverTicket },
       { transaction }
     );
     const { literal } = require('sequelize');
     const patch = { lastMessageAt: new Date() };
     if (channel === CHANNEL.CUSTOMER) patch.customerUnread = literal('customerUnread + 1');
-    else patch.shopUnread = literal('shopUnread + 1');
+    else if (!forDriverTicket) patch.shopUnread = literal('shopUnread + 1');
     if (!ctx.t.assignedAdminId) patch.assignedAdminId = admin.id;
     if (channel === CHANNEL.CUSTOMER && !ctx.t.firstRespondedAt) patch.firstRespondedAt = new Date();
     await supportTicket.update(patch, { where: { id: ctx.t.id }, transaction });

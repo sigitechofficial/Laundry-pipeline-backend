@@ -347,6 +347,7 @@ async function attachEffectiveShopAgentContext(req) {
 }
 
 module.exports = {
+    resolveCeilingRoleKey,
     LAUNDRY_SHOP_DRIVER_ROLE_ID,
     LAUNDRY_SHOP_MANAGER_ROLE_ID,
     SHOP_CAPABILITY_KEYS,
