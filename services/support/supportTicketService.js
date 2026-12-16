@@ -18,7 +18,9 @@ const { ValidationError, NotFoundError, ForbiddenError, ConflictError } = requir
 const catalog = require('./supportCatalog');
 const files = require('./supportFiles');
 const orderTiming = require('./supportOrderTiming');
+const orderDetails = require('./supportOrderDetails');
 const { resolveBookingOperationalTimeZone } = require('../../utils/countryTimeZone');
+const { isUserBlocked } = require('../../utils/accountBlocked');
 
 const {
   supportTicket,
@@ -682,8 +684,10 @@ async function createAdminTicket({ admin, source = 'phone', customerId = null, b
 
 // ─── customer side ──────────────────────────────────────────────────────────
 
-async function listCustomerTickets(customerId, { status = 'all', page = 1, limit = 20 } = {}) {
+/** `bookingId`: only the tickets about that order (the customer's order screen). */
+async function listCustomerTickets(customerId, { status = 'all', page = 1, limit = 20, bookingId } = {}) {
   const where = { customerId, raisedBy: { [Op.ne]: 'shop' } };
+  if (bookingId !== undefined) where.bookingId = toId(bookingId) || 0;
   if (status === 'open') where.status = { [Op.in]: [...OPEN_STATUSES] };
   if (status === 'closed') where.status = { [Op.in]: [STATUS.RESOLVED, STATUS.CLOSED] };
   const lim = Math.min(Math.max(Number(limit) || 20, 1), 50);
@@ -695,8 +699,9 @@ async function listCustomerTickets(customerId, { status = 'all', page = 1, limit
     offset: (pg - 1) * lim,
   });
   const unread = await supportTicket.sum('customerUnread', { where: { customerId, raisedBy: { [Op.ne]: 'shop' } } });
+  const last = await orderDetails.lastCustomerMessages(rows.map((t) => t.id));
   return {
-    tickets: rows.map((t) => summaryJson(t, 'customer')),
+    tickets: rows.map((t) => ({ ...summaryJson(t, 'customer'), lastMessage: last.get(t.id) || null })),
     unread: Number(unread) || 0,
     pagination: { page: pg, limit: lim, total: count, totalPages: Math.max(1, Math.ceil(count / lim)) },
   };
@@ -712,7 +717,11 @@ async function getCustomerTicket(customerId, ticketId, { markRead = true } = {})
   const t = await customerTicketRow(customerId, ticketId);
   if (markRead && t.customerUnread) await t.update({ customerUnread: 0 });
   const cfg = await settings();
-  const thread = await threadFor(t.id, [CHANNEL.CUSTOMER]);
+  const [thread, order, compensation] = await Promise.all([
+    threadFor(t.id, [CHANNEL.CUSTOMER]),
+    orderDetails.customerOrderSummary(t.bookingId, customerId, shopNameFor),
+    orderDetails.customerCompensation(t.id),
+  ]);
   const reopenUntil =
     t.status === STATUS.RESOLVED && t.resolvedAt ? new Date(new Date(t.resolvedAt).getTime() + cfg.reopenDays * 86400000) : null;
   return {
@@ -720,7 +729,12 @@ async function getCustomerTicket(customerId, ticketId, { markRead = true } = {})
     description: t.description,
     items: t.items || [],
     contactPreference: t.contactPreference,
+    contactTime: t.contactTime,
     promise: promiseFor(cfg, t.priority),
+    firstRespondedAt: t.firstRespondedAt,
+    closedAt: t.closedAt,
+    order,
+    compensation,
     canReply: t.status !== STATUS.CLOSED && !(reopenUntil && reopenUntil < new Date()),
     reopenUntil,
     resolutionNote: t.status === STATUS.RESOLVED || t.status === STATUS.CLOSED ? t.resolutionNote : null,
@@ -896,6 +910,9 @@ function queueWhere(queue, adminId) {
       return { status: STATUS.RESOLVED };
     case 'closed':
       return { status: STATUS.CLOSED };
+    // Every status: the tickets listed on one order's or one customer's page.
+    case 'any':
+      return {};
     default:
       return { status: { [Op.in]: [...OPEN_STATUSES] } };
   }
@@ -903,15 +920,17 @@ function queueWhere(queue, adminId) {
 
 const PRIORITY_ORDER = literal("FIELD(`supportTicket`.`priority`, 'urgent', 'high', 'normal', 'low')");
 
-async function adminList({ authz = {}, adminId, queue = 'all', status, priority, category, source, raisedBy, shopUserId, zoneId, q, from, to, page = 1, limit = 25 } = {}) {
+async function adminList({ authz = {}, adminId, queue = 'all', status, priority, category, source, raisedBy, shopUserId, zoneId, bookingId, customerId, q, from, to, page = 1, limit = 25 } = {}) {
   const scope = adminScope(authz);
-  const where = { ...scope, ...queueWhere(QUEUES.includes(queue) ? queue : 'all', adminId) };
+  const where = { ...scope, ...queueWhere(QUEUES.includes(queue) || queue === 'any' ? queue : 'all', adminId) };
   if (status && catalog.STATUS_LABELS[status]) where.status = status;
   if (priority && catalog.PRIORITIES.includes(priority)) where.priority = priority;
   if (category) where.categoryCode = String(category);
   if (source && catalog.SOURCES.includes(source)) where.source = source;
   if (raisedBy && ['customer', 'shop', 'admin'].includes(raisedBy)) where.raisedBy = raisedBy;
   if (toId(shopUserId)) where.shopUserId = toId(shopUserId);
+  if (toId(bookingId)) where.bookingId = toId(bookingId);
+  if (toId(customerId)) where.customerId = toId(customerId);
   if (authz.isPlatformAdmin && toId(zoneId)) where.zoneId = toId(zoneId);
   if (from || to) {
     where.createdAt = {};
@@ -955,7 +974,7 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
       { model: users, as: 'customer', attributes: ['id', 'firstName', 'lastName'] },
       { model: users, as: 'assignee', attributes: ['id', 'firstName', 'lastName'] },
     ],
-    order: [[PRIORITY_ORDER, 'ASC'], ['lastMessageAt', 'DESC'], ['id', 'DESC']],
+    order: [...(queue === 'any' ? [] : [[PRIORITY_ORDER, 'ASC']]), ['lastMessageAt', 'DESC'], ['id', 'DESC']],
     limit: lim,
     offset: (pg - 1) * lim,
     distinct: true,
@@ -1071,6 +1090,7 @@ async function orderPanel(t) {
     refunds: refunds.map((r) => ({ ...r, amount: Number(r.amount) })),
     refundedTotal: refunds.filter((r) => r.status !== 'failed').reduce((s, r) => s + Number(r.amount || 0), 0),
     proofs,
+    ...(await orderDetails.adminOrderExtras(b)),
     otherTickets: otherTickets.map((o) => ({ id: o.id, ticketNumber: o.ticketNumber, subject: o.subject, status: o.status, createdAt: o.createdAt })),
   };
 }
@@ -1115,6 +1135,7 @@ async function customerPanel(t) {
     email: c.email,
     phone: c.phoneNum ? `${c.countryCode || ''}${c.phoneNum}` : null,
     customerSince: c.createdAt,
+    blocked: isUserBlocked(c.status),
     orders: { total: Number(orders?.total) || 0, completed: Number(orders?.completed) || 0, spend: Number(orders?.spend) || 0 },
     refundsLast90Days: { count: Number(refund90?.n) || 0, amount: Number(refund90?.amount) || 0 },
     creditLast90Days: Number(credit90?.amount) || 0,
@@ -1203,6 +1224,7 @@ async function adminGet(authz, admin, ticketId) {
     manualReviewReason: t.manualReviewReason,
     contactPreference: t.contactPreference,
     contactTime: t.contactTime,
+    guestEmail: t.guestEmail,
     appVersion: t.appVersion,
     deviceInfo: t.deviceInfo,
     assignee: assignee ? { id: assignee.id, name: fullName(assignee) } : null,

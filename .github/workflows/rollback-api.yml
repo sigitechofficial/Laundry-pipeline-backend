@@ -128,7 +128,7 @@ jobs:
             # user-uploaded photos that are not in any release, so --delete must not touch it.
             rsync -az --delete \
               --exclude=".env" --exclude=".env.*" --exclude=".htaccess" \
-              --exclude=".well-known" --exclude="uploads" --exclude="Public" \
+              --exclude=".well-known" --exclude="uploads" --exclude="private_uploads" --exclude="Public" \
               --exclude="node_modules" \
               --exclude="config/config.json" --exclude="firebase.json" \
               --exclude="*.pem" --exclude="*.key" \
