@@ -910,6 +910,9 @@ function queueWhere(queue, adminId) {
       return { status: STATUS.RESOLVED };
     case 'closed':
       return { status: STATUS.CLOSED };
+    // Every status: the tickets listed on one order's or one customer's page.
+    case 'any':
+      return {};
     default:
       return { status: { [Op.in]: [...OPEN_STATUSES] } };
   }
@@ -919,7 +922,7 @@ const PRIORITY_ORDER = literal("FIELD(`supportTicket`.`priority`, 'urgent', 'hig
 
 async function adminList({ authz = {}, adminId, queue = 'all', status, priority, category, source, raisedBy, shopUserId, zoneId, bookingId, customerId, q, from, to, page = 1, limit = 25 } = {}) {
   const scope = adminScope(authz);
-  const where = { ...scope, ...queueWhere(QUEUES.includes(queue) ? queue : 'all', adminId) };
+  const where = { ...scope, ...queueWhere(QUEUES.includes(queue) || queue === 'any' ? queue : 'all', adminId) };
   if (status && catalog.STATUS_LABELS[status]) where.status = status;
   if (priority && catalog.PRIORITIES.includes(priority)) where.priority = priority;
   if (category) where.categoryCode = String(category);
@@ -971,7 +974,7 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
       { model: users, as: 'customer', attributes: ['id', 'firstName', 'lastName'] },
       { model: users, as: 'assignee', attributes: ['id', 'firstName', 'lastName'] },
     ],
-    order: [[PRIORITY_ORDER, 'ASC'], ['lastMessageAt', 'DESC'], ['id', 'DESC']],
+    order: [...(queue === 'any' ? [] : [[PRIORITY_ORDER, 'ASC']]), ['lastMessageAt', 'DESC'], ['id', 'DESC']],
     limit: lim,
     offset: (pg - 1) * lim,
     distinct: true,
