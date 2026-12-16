@@ -20,6 +20,7 @@ const ACTIVE_STATUS_PICKUP = 4;
 /** Facility done — demo / pre-trip delivery (one step before Out for Delivery). */
 const PRE_TRIP_STATUS_DELIVERY = 12;
 const ACTIVE_STATUS_DELIVERY = 13;
+const REFRESH_START_AFTER_MS = 12 * 60 * 60 * 1000;
 const CLOSE_STATUSES = new Set([5, 6, 7, 8, 9, 10, 11, 14, 15, 16, 17, 18, 19, 21, 22, 24]);
 
 function isPickupTrackableStatus(statusId) {
@@ -201,7 +202,12 @@ async function openLiveTrackingSession({
   for (const r of previous) {
     const prev = r.ok ? r.value : null;
     if (!prev || prev.active !== true) continue;
-    if (prev.startedAt) startedAt = Math.min(startedAt, Number(prev.startedAt) || now);
+    const prevStart = Number(prev.startedAt) || now;
+    // A driver asking to publish into a session nearly a day old starts it afresh: the
+    // cleanup removes sessions open for 24 h, and would cut this trip off midway.
+    if (!(publisherProjectId && now - prevStart > REFRESH_START_AFTER_MS)) {
+      startedAt = Math.min(startedAt, prevStart);
+    }
     if (!keptPublisher && prev.publisherProjectId && Number(prev.agentId) === resolvedAgentId) {
       keptPublisher = prev.publisherProjectId;
     }

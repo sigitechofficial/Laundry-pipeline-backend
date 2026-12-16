@@ -182,6 +182,15 @@ async function writeHistory(bookingId, statusId, adminUserId) {
 }
 
 /**
+ * The customer's live map opens and closes with the status, as it does when the driver
+ * changes it. Not awaited: the map must never hold up or fail the edit.
+ */
+function syncLiveMap(bookingId, statusId) {
+    const { syncLiveTrackingForBookingStatus } = require('../../utils/liveTrackingRtdb');
+    syncLiveTrackingForBookingStatus(bookingId, statusId, { reason: `admin_status_${statusId}` }).catch(() => {});
+}
+
+/**
  * Checks done before editOrder saves anything. Returns a plan for applyAdminStatusChange,
  * or null when the status is not changing.
  */
@@ -221,6 +230,7 @@ async function applyAdminStatusChange(bookingId, plan, { adminUserId = null, cas
         }
         await models().booking.update({ bookingStatusId: plan.to }, { where: { id: bookingId } });
         await writeHistory(bookingId, plan.to, adminUserId);
+        syncLiveMap(bookingId, plan.to);
         const effects = await runAdminDeliveredSideEffects(bookingId, {
             customerId: fresh.customerId,
             orderTrackId: fresh.orderTrackId,
@@ -231,6 +241,7 @@ async function applyAdminStatusChange(bookingId, plan, { adminUserId = null, cas
 
     await models().booking.update({ bookingStatusId: plan.to }, { where: { id: bookingId } });
     await writeHistory(bookingId, plan.to, adminUserId);
+    syncLiveMap(bookingId, plan.to);
     return { bookingStatusId: plan.to };
 }
 
