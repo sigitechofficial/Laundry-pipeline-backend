@@ -480,4 +480,6 @@ module.exports = {
   reassignLiveTrackingAgent,
   cleanupStaleLiveTrackingSessions,
   getLiveTrackingSnapshot,
+  loadDestination,
+  loadAgentDisplay,
 };

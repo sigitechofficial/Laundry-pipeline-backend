@@ -573,6 +573,10 @@ router.delete('/deleteDriver/:driverId', asyncMiddleware(adminController.deleteD
 router.post('/addDriverByLaundryShop', uploadDriverProfile.single('profileImg'), asyncMiddleware(adminController.addDriverByLaundryShop))
 
 //!-----------------------------Order Management------------------------------//
+//Live tracking of drivers on pickup / delivery (read-only; the panel gets no Firebase access)
+const liveTrackingAdminController = require('../controllers/Admin/liveTrackingAdminController')
+router.get('/live-tracking', asyncMiddleware(liveTrackingAdminController.listLiveTracking))
+router.get('/live-tracking/:bookingId', asyncMiddleware(liveTrackingAdminController.getLiveTracking))
 //Get Order Count
 router.get('/ordersCount', asyncMiddleware(adminController.ordersCount))
 //Get All Order Details
