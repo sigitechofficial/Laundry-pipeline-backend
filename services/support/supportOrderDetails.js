@@ -344,5 +344,9 @@ module.exports = {
   lastCustomerMessages,
   adminOrderExtras,
   addressLine,
+  addressesOf,
+  billFor,
+  legsOf,
+  refundedTotal,
   holdAnswer,
 };

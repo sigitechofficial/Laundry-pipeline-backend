@@ -411,6 +411,7 @@ app.use('/admin', adminRouter);
 app.use('/driver', driverRouter);
 app.use('/agent', agentRouter);
 app.use('/support', require('./routes/support'));
+app.use('/track', require('./routes/track'));
 app.use('/debug', require('./routes/debug'));
 app.use('/webhooks/twilio', require('./routes/twilioWebhooks'));
 app.use('/Public', express.static('./Public'));
