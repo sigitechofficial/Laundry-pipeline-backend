@@ -487,6 +487,8 @@ async function startServer() {
     startInvoiceAutoChargeJob();
     const { startLiveTrackingCleanupJob } = require('./services/liveTrackingCleanupService');
     startLiveTrackingCleanupJob();
+    const { startDriverRoundJob } = require('./services/shared/driverRoundService');
+    startDriverRoundJob();
     const { startRecurringGenerationJob } = require('./services/Customer/recurringBookingService');
     startRecurringGenerationJob();
     const { startPromotionJobs } = require('./services/promotions/promotionJobs');

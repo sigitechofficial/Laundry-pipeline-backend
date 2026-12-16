@@ -347,6 +347,16 @@ router.delete(
     checkPermissions,
     asyncMiddleware(liveTrackingController.stopDemoLiveTrackingStream)
 );
+// The driver's round: order of stops (utils/driverRound.js)
+const driverRoundController = require("../controllers/Agent/driverRoundController");
+const runsJobs = requireAnyCapability([
+    "canRunAssignedJobs",
+    "canRunAssignedPickup",
+    "canRunAssignedDelivery",
+]);
+router.get("/driver-round", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.getRound));
+router.put("/driver-round", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.saveRound));
+router.post("/driver-round/drives", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.saveDrives));
 // Pickup/delivery attempt options after Arrived (grace, fail, unattended)
 router.get(
     "/booking/:bookingId/attempt-options",

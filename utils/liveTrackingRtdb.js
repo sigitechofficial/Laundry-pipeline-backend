@@ -213,6 +213,9 @@ async function openLiveTrackingSession({
     }
   }
 
+  // How many stops come first (services/shared/driverRoundService.js); null outside a round.
+  const queue = await roundView(bookingId);
+
   const meta = {
     agentId: resolvedAgentId,
     customerId: resolvedCustomerId,
@@ -224,6 +227,7 @@ async function openLiveTrackingSession({
     publisherProjectId: publisherProjectId || keptPublisher || null,
     destination,
     agent,
+    queue,
   };
 
   const written = await forEachProject(bookingId, (ref) => ref.child('meta').set(meta));
@@ -248,6 +252,32 @@ async function openLiveTrackingSession({
     failedProjects: written.filter((r) => !r.ok).map((r) => r.projectId),
     bridge,
   };
+}
+
+async function roundView(bookingId) {
+  try {
+    return await require('../services/shared/driverRoundService').viewForBooking(bookingId);
+  } catch (err) {
+    console.warn(`[liveTracking] round booking=${bookingId}:`, err.message);
+    return null;
+  }
+}
+
+/**
+ * Tell an open live map how many stops come before this one. `hideDriver`: it is not this
+ * customer's turn, so the driver's position and road are taken away.
+ * @returns {Promise<boolean>} whether a map was told
+ */
+async function setLiveTrackingQueue(bookingId, queue, { hideDriver = false } = {}) {
+  if (trackingDbs().length === 0) return false;
+  const results = await forEachProject(bookingId, async (ref) => {
+    const meta = (await ref.child('meta').once('value')).val();
+    if (!meta || meta.active !== true) return false;
+    await ref.child('meta').update({ queue });
+    if (hideDriver) await ref.update({ location: null, route: null });
+    return true;
+  });
+  return results.some((r) => r.ok && r.value);
 }
 
 /**
@@ -292,6 +322,10 @@ async function closeLiveTrackingSession(bookingId, { reason = 'ended', clearPosi
 async function syncLiveTrackingForBookingStatus(bookingId, bookingStatusId, extras = {}) {
   try {
     const statusId = Number(bookingStatusId);
+    if (statusId === ACTIVE_STATUS_PICKUP || statusId === ACTIVE_STATUS_DELIVERY) {
+      // First, so the map opens knowing whose turn it is.
+      await require('../services/shared/driverRoundService').noteBookingChange(bookingId);
+    }
     if (statusId === ACTIVE_STATUS_PICKUP) {
       return await openLiveTrackingSession({
         bookingId,
@@ -441,6 +475,7 @@ module.exports = {
   legForStatus,
   openLiveTrackingSession,
   closeLiveTrackingSession,
+  setLiveTrackingQueue,
   syncLiveTrackingForBookingStatus,
   reassignLiveTrackingAgent,
   cleanupStaleLiveTrackingSessions,

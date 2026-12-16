@@ -29,6 +29,8 @@ const {
 const { createLiveTrackingCustomToken } = require('../utils/liveTrackingAuth');
 const firebaseProjects = require('../utils/firebaseProjects');
 const { StatusCodes } = require('http-status-codes');
+const driverRound = require('../services/shared/driverRoundService');
+const { hidesDriver } = require('../utils/driverRound');
 
 function assignedDriverIdForTracking(bookingRow, statusId) {
   if (isDeliveryTrackableStatus(statusId)) {
@@ -57,6 +59,15 @@ function requestProject(req) {
     throw new ValidationError(err.message, { code: err.code });
   }
   return { requestedProjectId, project: firebaseProjects.clientProjectFor(requestedProjectId) };
+}
+
+async function roundViewOrNull(bookingId) {
+  try {
+    return await driverRound.viewForBooking(bookingId);
+  } catch (err) {
+    console.warn(`[liveTracking] round booking=${bookingId}:`, err.message);
+    return null;
+  }
 }
 
 async function issueTrackingToken(role, appUserId, firebaseProjectId) {
@@ -137,6 +148,11 @@ exports.getCustomerLiveTracking = async (req, res) => {
     snapshot = readProjectId ? await getLiveTrackingSnapshot(bookingId, readProjectId) : null;
   }
 
+  // Stops before this one: until it is this customer's turn they get a count and a time
+  // window, not where the driver is.
+  const queue = enabled ? await roundViewOrNull(bookingId) : null;
+  const waiting = hidesDriver(queue);
+
   const graceReadable = isWithinReadGrace(snapshot);
   const canSubscribe =
     enabled || Boolean(snapshot?.meta?.active) || graceReadable;
@@ -161,8 +177,9 @@ exports.getCustomerLiveTracking = async (req, res) => {
     destination: snapshot?.meta?.destination || null,
     agent: snapshot?.meta?.agent || null,
     active: Boolean(snapshot?.meta?.active),
-    location: snapshot?.location || null,
-    route: snapshot?.route || null,
+    queue,
+    location: waiting ? null : snapshot?.location || null,
+    route: waiting ? null : snapshot?.route || null,
     reason: enabled
       ? null
       : statusId === 5 || statusId === 14
@@ -227,6 +244,8 @@ exports.getAgentLiveTracking = async (req, res) => {
     // Token first: a project this server cannot serve must fail before the session records
     // it as the publisher.
     auth = await issueTrackingToken('agent', agentId, requestedProjectId);
+    // A trip set off to before rounds existed, or forgotten since, joins the round here.
+    await driverRound.noteBookingChange(bookingId);
     await openLiveTrackingSession({
       bookingId,
       leg,
@@ -253,6 +272,7 @@ exports.getAgentLiveTracking = async (req, res) => {
     destination: snapshot?.meta?.destination || null,
     publishIntervalMs: 3000,
     distanceFilterMeters: 20,
+    queue: enabled ? await roundViewOrNull(bookingId) : null,
     reason: enabled ? null : 'not_in_transit',
   });
 };

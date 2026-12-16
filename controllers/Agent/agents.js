@@ -132,6 +132,8 @@ function recurringIntervalDaysFromLabel(value) {
     return 0;
 }
 
+const { settingOffMessage } = require("../../services/shared/driverRoundService");
+
 function syncLiveTrackingSafe(bookingId, bookingStatusId, extras = {}) {
     try {
         const {
@@ -2162,10 +2164,14 @@ exports.agentBookingStatusOnTheWay = async (req, res) => {
         }
 
         const customerId = bookingfind.customerId;
+        const onTheWay = await settingOffMessage(bookingId, {
+            title: "Driver On The Way",
+            body: "Your driver is on the way to the pickup location",
+        });
         sendNotification(
             customerId,
-            "Driver On The Way",
-            "Your driver is on the way to the pickup location",
+            onTheWay.title,
+            onTheWay.body,
             { bookingId, driverId: bookingfind.driverId }
         );
         notifyWhatsApp('pickup_on_the_way', bookingId);
@@ -2383,10 +2389,14 @@ exports.agentBookingStatusOnTheWay = async (req, res) => {
     });
 
     const customerId = bookingfind.customerId;
+    const onTheWay = await settingOffMessage(bookingId, {
+        title: "Driver On The Way",
+        body: "Your driver is on the way to the pickup location",
+    });
     sendNotification(
         customerId,
-        "Driver On The Way",
-        "Your driver is on the way to the pickup location",
+        onTheWay.title,
+        onTheWay.body,
         {
             bookingId: bookingId,
             driverId: bookingfind.driverId,
@@ -3597,10 +3607,14 @@ exports.laundryDeliverToCustomer = async (req, res) => {
     });
 
     const customerId = bookingCheck.customerId;
+    const onTheWay = await settingOffMessage(bookingId, {
+        title: "Out for delivery",
+        body: "Your laundry is out for delivery",
+    });
     sendNotification(
         customerId,
-        "Out for delivery",
-        "Your laundry is out for delivery",
+        onTheWay.title,
+        onTheWay.body,
         {
             bookingId: String(bookingId),
             type: "OUT_FOR_DELIVERY",

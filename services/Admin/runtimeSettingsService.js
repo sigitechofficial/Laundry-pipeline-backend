@@ -404,6 +404,26 @@ const DEFINITIONS = {
     min: 1,
     max: 2880,
   },
+  driverRoundEnabled: {
+    type: "boolean",
+    label: "Live tracking: show stops before the customer",
+    description:
+      "When a driver has several stops, only the customer they are heading to sees the van and an exact ETA. The others see how many stops are before them and a time window. Off = every customer of a started trip sees the van.",
+    group: "live_tracking",
+    envKey: "DRIVER_ROUND_ENABLED",
+    defaultValue: true,
+  },
+  driverRoundMinutesPerStop: {
+    type: "integer",
+    label: "Live tracking: minutes at each stop",
+    description:
+      "How long a driver usually spends at one address. Used for the time window shown to customers with stops before them.",
+    group: "live_tracking",
+    envKey: "DRIVER_ROUND_MINUTES_PER_STOP",
+    defaultValue: 5,
+    min: 1,
+    max: 30,
+  },
   supportTicketsEnabled: {
     type: "boolean",
     label: "Support: customers and shops can open tickets",
