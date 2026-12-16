@@ -274,6 +274,8 @@ exports.getAgentLiveTracking = async (req, res) => {
     publishIntervalMs: 3000,
     distanceFilterMeters: 20,
     queue: enabled ? await roundViewOrNull(bookingId) : null,
+    // Whose customer may see the driver now: the app shares its position for that order only.
+    currentBookingId: await driverRound.currentStopOf(agentId).catch(() => null),
     reason: enabled ? null : 'not_in_transit',
   });
 };

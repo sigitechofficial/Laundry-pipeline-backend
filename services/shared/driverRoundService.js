@@ -335,6 +335,16 @@ async function viewForBooking(bookingId) {
 }
 
 /**
+ * The order the driver is heading to now, the only one whose customer may see them; null when
+ * they are at an address or have not set off.
+ */
+async function currentStopOf(driverId) {
+  if (!(await isEnabled())) return null;
+  const live = describeRound(await loadStops(Number(driverId))).find((e) => e.state === STATE.LIVE);
+  return live?.bookingId ?? null;
+}
+
+/**
  * The push for a driver who has just set off: the usual text when this customer is next,
  * otherwise how many stops come first.
  */
@@ -646,6 +656,7 @@ module.exports = {
   onBookingChanged,
   noteBookingChange,
   viewForBooking,
+  currentStopOf,
   settingOffMessage,
   getRound,
   saveRound,

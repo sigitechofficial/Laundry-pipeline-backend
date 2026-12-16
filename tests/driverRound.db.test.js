@@ -176,6 +176,7 @@ const wait = (ms = 400) => new Promise((r) => setTimeout(r, ms));
     pushes.length = 0;
     r = await round.getRound(actor);
     assert.strictEqual(list(r), '4:live:0 5:waiting:1', 'the recent one only');
+    assert.strictEqual(await round.currentStopOf(owner), d);
     await round.getRound(actor);
     assert.deepStrictEqual(pushes, []);
 
