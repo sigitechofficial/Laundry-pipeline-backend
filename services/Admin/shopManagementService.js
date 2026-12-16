@@ -7,6 +7,8 @@ const {
     ConflictError,
     UnprocessableEntityError 
 } = require('../../middlewares/universalErrorHandler');
+const { ACCOUNT_KIND, emailForUpdate } = require('../shared/accountEmail');
+const { phoneForUpdate } = require('../shared/accountPhone');
 const { clampListLimit, UNBOUNDED_LIST_SAFETY_MAX } = require('../../utils/listLimit');
 const {
     EXPORT_MAX_ROWS,
@@ -949,6 +951,28 @@ class ShopManagementService {
 
         const ownerUserId = biz.agentId;
 
+        // Owner email / phone: checked before anything is saved, so a refused value leaves the
+        // shop as it was.
+        const ownerUpdate = {};
+        const owner = ownerUserId
+            ? await users.findOne({ where: { id: ownerUserId }, attributes: ['id', 'email', 'phoneNum', 'countryCode'] })
+            : null;
+        if (owner) {
+            if (body.email != null && String(body.email).trim()) {
+                ownerUpdate.email = await emailForUpdate(users, owner, body.email, ACCOUNT_KIND.SHOP);
+            }
+            if (body.countryCode != null && String(body.countryCode).trim()) {
+                ownerUpdate.countryCode = String(body.countryCode).trim();
+            }
+            if (body.phone != null && String(body.phone).trim()) {
+                const phone = String(body.phone).trim();
+                await phoneForUpdate(users, owner, {
+                    phoneNum: phone, countryCode: ownerUpdate.countryCode, forKind: ACCOUNT_KIND.SHOP,
+                });
+                ownerUpdate.phoneNum = phone.replace(/[^\d]/g, '') || phone;
+            }
+        }
+
         // ---- bussinessInformation columns ----
         const bizUpdate = {};
         const setIf = (key, value) => {
@@ -975,29 +999,8 @@ class ShopManagementService {
         }
 
         // ---- owner user (email / phone) ----
-        if (ownerUserId) {
-            const userUpdate = {};
-            if (body.email != null && String(body.email).trim()) {
-                const email = String(body.email).trim();
-                // Guard the unique-email constraint with a friendly error.
-                const clash = await users.findOne({
-                    where: { email, id: { [Op.ne]: ownerUserId } },
-                    attributes: ['id'],
-                });
-                if (clash) {
-                    throw new ConflictError('That email is already used by another account');
-                }
-                userUpdate.email = email;
-            }
-            if (body.phone != null && String(body.phone).trim()) {
-                userUpdate.phoneNum = String(body.phone).replace(/[^\d]/g, '') || String(body.phone).trim();
-            }
-            if (body.countryCode != null && String(body.countryCode).trim()) {
-                userUpdate.countryCode = String(body.countryCode).trim();
-            }
-            if (Object.keys(userUpdate).length > 0) {
-                await users.update(userUpdate, { where: { id: ownerUserId } });
-            }
+        if (Object.keys(ownerUpdate).length > 0) {
+            await users.update(ownerUpdate, { where: { id: ownerUserId } });
         }
 
         // ---- shop address (street address only; structured parts stay put) ----

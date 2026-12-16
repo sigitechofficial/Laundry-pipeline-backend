@@ -2,7 +2,7 @@ const { users, booking, driverInZones, proofOfDeliveries, addressDb, bussinessIn
 const { Op } = require('sequelize');
 const { UNBOUNDED_LIST_SAFETY_MAX } = require('../../utils/listLimit');
 const bcrypt = require('bcryptjs');
-const { ACCOUNT_KIND, assertEmailFree } = require('../shared/accountEmail');
+const { ACCOUNT_KIND, assertEmailFree, emailForUpdate } = require('../shared/accountEmail');
 const {
     ConflictError,
     NotFoundError,
@@ -329,24 +329,11 @@ class DriverService {
             throw new NotFoundError('Driver not found');
         }
 
-        // Check if email is being changed and if it already exists
-        if (updateData.email && updateData.email !== driverExists.email) {
-            const emailExists = await users.findOne({
-                where: {
-                    email: updateData.email,
-                    id: { [Op.ne]: driverId },
-                    roleId: 6,
-                    classifiedAsId: 1
-                }
-            });
-
-            if (emailExists) {
-                throw new ConflictError('Email already exists');
-            }
-        }
+        const email = await emailForUpdate(users, driverExists, updateData.email, ACCOUNT_KIND.SHOP_STAFF);
 
         // Remove driverId from updateData if present
         const { driverId: _, ...updateFields } = updateData;
+        updateFields.email = email;
 
         // Hash password if provided
         if (updateFields.password && updateFields.password.trim() !== '') {

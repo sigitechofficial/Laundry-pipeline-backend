@@ -105,6 +105,7 @@ const {
     ACCOUNT_KIND,
     ownAccountForEmail,
 } = require('../shared/accountEmail');
+const { assertPhoneFree, phoneForUpdate, phoneFormatError } = require('../shared/accountPhone');
 
 /**
  * Customer Authentication Service
@@ -131,6 +132,15 @@ class CustomerAuthService {
         if (!signedFrom || !labels[signedFrom]) return null;
         const label = labels[signedFrom];
         return `This email is already registered with ${label}. Please sign in with ${label}.`;
+    }
+
+    /** A number given at Google / Apple sign-up: dialable, and not another customer's. */
+    async _assertSocialPhoneUsable({ phoneNum, countryCode, exceptId }) {
+        const problem = phoneFormatError(phoneNum, countryCode);
+        if (problem) throw new ValidationError(problem);
+        await assertPhoneFree(users, {
+            phoneNum, countryCode, forKind: ACCOUNT_KIND.CUSTOMER, exceptId, confirmedOnly: true,
+        });
     }
 
     /** An account made with a provider has no password: what to tell someone who tries one. */
@@ -210,23 +220,9 @@ class CustomerAuthService {
             ]
         });
 
-        const userfindByPhone = await users.findOne({
-            where: {
-                phoneNum,
-                deletedAt: { [Op.is]: null },
-                userTypeId: 2
-            },
-            attributes: ['id', 'email', 'phoneNum', 'userTypeId', 'verifiedAt']
+        await assertPhoneFree(users, {
+            phoneNum, countryCode, forKind: ACCOUNT_KIND.CUSTOMER, exceptId: userfindByEmail?.id, signUp: true,
         });
-
-        if (userfindByPhone && userfindByPhone.email !== email) {
-            if (userfindByPhone.verifiedAt) {
-                throw new ConflictError('User With This Phone Number Already Exists');
-            }
-            throw new ConflictError(
-                'User With This Phone Number Already Exists (Not Verified). Please use the same email to update your account.'
-            );
-        }
 
         if (userfindByEmail) {
             const socialSignInMessage = this._socialSignInRequiredMessage(
@@ -544,6 +540,10 @@ class CustomerAuthService {
                 });
             }
 
+            if (String(phoneNum || '').trim()) {
+                await this._assertSocialPhoneUsable({ phoneNum, countryCode });
+            }
+
             // No Stripe call here: the Stripe customer is created on first payment
             // (services/shared/stripeCustomerService.js). Previously this passed the
             // email as the customer's name and no email.
@@ -661,6 +661,11 @@ class CustomerAuthService {
 
             if (!socialUserFind.status) {
                 throw new UnauthorizedError(ACCOUNT_BLOCKED_MESSAGE, { code: ACCOUNT_BLOCKED_CODE });
+            }
+
+            // Checked before any write below.
+            if (String(phoneNum || '').trim() && collectMissingFields(socialUserFind).includes('phoneNum')) {
+                await this._assertSocialPhoneUsable({ phoneNum, countryCode, exceptId: socialUserFind.id });
             }
 
             // Never confirmed by email: whoever chose its password has not shown the address is
@@ -1077,7 +1082,7 @@ class CustomerAuthService {
             where: {
                 id: userId
             },
-            attributes: ['id', 'firstName', 'lastName', 'image', 'email', 'phoneNum', 'userTypeId']
+            attributes: ['id', 'firstName', 'lastName', 'image', 'email', 'phoneNum', 'countryCode', 'userTypeId']
         });
 
         if (!userFind) {
@@ -1098,10 +1103,14 @@ class CustomerAuthService {
             }
         }
 
+        const phoneToSave = await phoneForUpdate(users, userFind, {
+            phoneNum, countryCode, forKind: ACCOUNT_KIND.CUSTOMER,
+        });
+
         await users.update({
             firstName,
             lastName,
-            phoneNum,
+            phoneNum: phoneToSave,
             countryCode,
             image: isProfileImgChanged === "true" ? profileImage : undefined,
         }, { where: { id: userId } });

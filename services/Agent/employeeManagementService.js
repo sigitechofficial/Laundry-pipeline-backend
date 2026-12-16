@@ -10,7 +10,7 @@ const {
 } = require('../../models');
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
-const { ACCOUNT_KIND, assertEmailFree } = require('../shared/accountEmail');
+const { ACCOUNT_KIND, assertEmailFree, emailForUpdate } = require('../shared/accountEmail');
 const {
     UnauthorizedError,
     NotFoundError,
@@ -267,7 +267,7 @@ class AgentEmployeeManagementService {
             employeeId
         } = data;
 
-        await this._assertOwnedEmployee(agentId, employeeId);
+        const employee = await this._assertOwnedEmployee(agentId, employeeId);
 
         if (roleId !== undefined && roleId !== null && roleId !== '') {
             const numericRoleId = parseInt(roleId, 10);
@@ -290,28 +290,13 @@ class AgentEmployeeManagementService {
             }
         }
 
-        if (email) {
-            const userExists = await users.findOne({
-                where: {
-                    email: email,
-                    id: { [Op.not]: employeeId },
-                    classifiedAsId: CLASSIFIED_AS.LAUNDRY_SHOP_EMPLOYEE,
-                },
-            });
-
-            if (userExists) {
-                throw new ConflictError(
-                    "Employee with the following email exists",
-                    { message: "Please try another email" }
-                );
-            }
-        }
+        const emailToSave = await emailForUpdate(users, employee, email, ACCOUNT_KIND.SHOP_STAFF);
 
         const updatedFields = {};
 
         if (firstName !== undefined) updatedFields.firstName = firstName;
         if (lastName !== undefined) updatedFields.lastName = lastName;
-        if (email !== undefined) updatedFields.email = email;
+        if (emailToSave !== undefined) updatedFields.email = emailToSave;
         if (phoneNum !== undefined) updatedFields.phoneNum = phoneNum;
         if (roleId !== undefined) updatedFields.roleId = roleId;
 

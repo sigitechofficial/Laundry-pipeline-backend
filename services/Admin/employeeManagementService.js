@@ -1,7 +1,7 @@
 const { users, zone, addressDb, bussinessInformation, driverInZones, roles } = require('../../models');
 const { UniqueConstraintError, ValidationError: SequelizeValidationError, Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
-const { ACCOUNT_KIND, assertEmailFree } = require('../shared/accountEmail');
+const { ACCOUNT_KIND, assertEmailFree, emailForUpdate } = require('../shared/accountEmail');
 const { ValidationError, NotFoundError, ConflictError } = require('../../middlewares/universalErrorHandler');
 const {
     CLASSIFIED_AS,
@@ -197,6 +197,8 @@ class EmployeeManagementService {
                 throw new NotFoundError('Admin employee not found');
             }
 
+            updateFields.email = await emailForUpdate(users, existing, updateFields.email, ACCOUNT_KIND.STAFF);
+
             if (updateFields.roleId !== undefined && updateFields.roleId !== null) {
                 await assertAdminPortalRole(updateFields.roleId);
             }
@@ -226,20 +228,6 @@ class EmployeeManagementService {
                 );
             }
 
-            // Check if email already exists for another employee
-            if (updateFields.email) {
-                const userExists = await users.findOne({
-                    where: {
-                        email: updateFields.email,
-                        id: { [Op.not]: employeeId },
-                        classifiedAsId: CLASSIFIED_AS.ADMIN_EMPLOYEE,
-                    }
-                });
-
-                if (userExists) {
-                    throw new ValidationError('Employee with the following email exists. Please try another email');
-                }
-            }
 
             // Update password if provided
             if (updatePassword) {
@@ -336,19 +324,7 @@ class EmployeeManagementService {
             throw new NotFoundError('Admin employee not found');
         }
 
-        if (updateFields.email) {
-            const userExists = await users.findOne({
-                where: {
-                    email: updateFields.email,
-                    id: { [Op.not]: employeeId },
-                    classifiedAsId: 2
-                }
-            });
-
-            if (userExists) {
-                throw new ValidationError('Employee with the following email exists. Please try another email');
-            }
-        }
+        updateFields.email = await emailForUpdate(users, employee, updateFields.email, ACCOUNT_KIND.STAFF);
 
         if (updatePassword && updatePassword.trim() !== '') {
             updateFields.password = await bcrypt.hash(updatePassword, 10);
@@ -524,20 +500,7 @@ class EmployeeManagementService {
                 throw new NotFoundError('Agent employee not found');
             }
 
-            // Check if email already exists for another employee
-            if (updateFields.email) {
-                const userExists = await users.findOne({
-                    where: {
-                        email: updateFields.email,
-                        id: { [Op.not]: employeeId },
-                        classifiedAsId: 1,
-                    },
-                });
-
-                if (userExists) {
-                    throw new ValidationError('Employee with the following email exists. Please try another email');
-                }
-            }
+            updateFields.email = await emailForUpdate(users, employee, updateFields.email, ACCOUNT_KIND.SHOP_STAFF);
 
             // Update password if provided
             if (updatePassword && updatePassword.trim() !== '') {
@@ -555,7 +518,7 @@ class EmployeeManagementService {
 
             return result;
         } catch (error) {
-            if (error instanceof ValidationError || error instanceof NotFoundError) {
+            if (error instanceof ValidationError || error instanceof NotFoundError || error instanceof ConflictError) {
                 throw error;
             }
             throw new Error(`Update agent employee error: ${error.message}`);

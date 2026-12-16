@@ -13,7 +13,7 @@
  * A path only ever updates a row of its own kind.
  */
 
-const { ConflictError } = require('../../middlewares/universalErrorHandler');
+const { ConflictError, ValidationError } = require('../../middlewares/universalErrorHandler');
 const { CLASSIFIED_AS } = require('../../constants/systemRoles');
 
 const USER_TYPE = Object.freeze({ ADMIN: 1, CUSTOMER: 2, DRIVER: 3, AGENT: 4 });
@@ -113,6 +113,27 @@ async function assertEmailFree(users, email, forKind, options) {
     if (owner) throw emailInUseError(owner, forKind);
 }
 
+/**
+ * The email to save on `account` when it is edited; undefined = leave it as it is.
+ * @param {{ id, email }} account
+ * @throws {ConflictError} 409 EMAIL_IN_USE when any other account (deleted included) has it
+ */
+async function emailForUpdate(users, account, email, forKind) {
+    if (email === undefined) return undefined;
+    const next = String(email ?? '').trim();
+    const current = String(account.email ?? '').trim();
+    if (!next && !current) return undefined;
+    if (!next) throw new ValidationError('Email is required');
+    if (next.toLowerCase() !== current.toLowerCase()) {
+        if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(next)) {
+            throw new ValidationError('Please enter a valid email address.');
+        }
+        const owner = await findEmailOwner(users, next);
+        if (owner && Number(owner.id) !== Number(account.id)) throw emailInUseError(owner, forKind);
+    }
+    return next;
+}
+
 module.exports = {
     USER_TYPE,
     ACCOUNT_KIND,
@@ -122,4 +143,5 @@ module.exports = {
     findEmailOwner,
     ownAccountForEmail,
     assertEmailFree,
+    emailForUpdate,
 };

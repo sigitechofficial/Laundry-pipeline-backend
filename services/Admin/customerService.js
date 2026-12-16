@@ -2,7 +2,8 @@ const { users, booking } = require('../../models');
 const sequelize = require('sequelize');
 const { Op, UniqueConstraintError, ValidationError: SequelizeValidationError } = require('sequelize');
 const bcrypt = require('bcryptjs');
-const { ACCOUNT_KIND, assertEmailFree } = require('../shared/accountEmail');
+const { ACCOUNT_KIND, assertEmailFree, emailForUpdate } = require('../shared/accountEmail');
+const { assertPhoneFree, phoneForUpdate } = require('../shared/accountPhone');
 const { enqueueEmail } = require('../email/emailOutbox');
 const {
     ValidationError,
@@ -316,19 +317,7 @@ class CustomerService {
         // holds it) is a 409 (services/shared/accountEmail.js).
         await assertEmailFree(users, email, ACCOUNT_KIND.CUSTOMER);
 
-        const existingPhone = await users.findOne({
-            where: {
-                phoneNum,
-                deletedAt: { [Op.is]: null },
-                userTypeId: 2,
-            },
-            attributes: ['id'],
-        });
-        if (existingPhone) {
-            throw new ConflictError(
-                'A customer with this phone number already exists. Please use a different number.'
-            );
-        }
+        await assertPhoneFree(users, { phoneNum, countryCode, forKind: ACCOUNT_KIND.CUSTOMER });
 
         const hashedPassword = await bcrypt.hash(password, 10);
         let user;
@@ -539,19 +528,8 @@ class CustomerService {
                 if (!updateFields.email) throw new ValidationError('Email is required');
             }
 
-            if (updateFields.email && updateFields.email !== customerExists.email) {
-                const emailExists = await users.findOne({
-                    where: {
-                        email: updateFields.email,
-                        id: { [Op.ne]: customerId },
-                        deletedAt: { [Op.is]: null }
-                    }
-                });
-
-                if (emailExists) {
-                    throw new ConflictError('Email already exists');
-                }
-            }
+            updateFields.email = await emailForUpdate(users, customerExists, updateFields.email, ACCOUNT_KIND.CUSTOMER);
+            if (updateFields.email === undefined) delete updateFields.email;
 
             if (updateFields.phoneNum !== undefined) {
                 updateFields.phoneNum = String(updateFields.phoneNum || '').trim();
@@ -559,22 +537,11 @@ class CustomerService {
                 if (phoneError) {
                     throw new ValidationError(phoneError);
                 }
-                if (updateFields.phoneNum !== customerExists.phoneNum) {
-                    const phoneExists = await users.findOne({
-                        where: {
-                            phoneNum: updateFields.phoneNum,
-                            id: { [Op.ne]: customerId },
-                            deletedAt: { [Op.is]: null },
-                            userTypeId: 2
-                        },
-                        attributes: ['id']
-                    });
-                    if (phoneExists) {
-                        throw new ConflictError(
-                            'A customer with this phone number already exists. Please use a different number.'
-                        );
-                    }
-                }
+                updateFields.phoneNum = await phoneForUpdate(users, customerExists, {
+                    phoneNum: updateFields.phoneNum,
+                    countryCode: updateFields.countryCode,
+                    forKind: ACCOUNT_KIND.CUSTOMER,
+                });
             }
 
             if (updateFields.password !== undefined) {

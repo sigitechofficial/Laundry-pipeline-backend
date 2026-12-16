@@ -172,9 +172,10 @@ const getUserProfile = async (req, res) => {
 const updateUserProfile = async (req, res) => {
     const profileImg = req.file?.path;
 
-    const data = { 
-        userId: req.user.id,
-        ...req.body
+    // Always the signed-in account: a userId in the body never picks another one.
+    const data = {
+        ...req.body,
+        userId: req.user.id
     };
     const result = await authService.updateUserProfile(data, profileImg);
     return ResponseHelper.success(res, "Profile updated successfully", result);

@@ -102,6 +102,12 @@ function uniqueConstraintConflict(err) {
 }
 
 /**
+ * Codes added after clients were built that show `error` as it is. For these `error` is the
+ * sentence for the person; the code is in `code` and `data.code`.
+ */
+const CODES_WITH_READABLE_ERROR = new Set(['EMAIL_IN_USE', 'PHONE_IN_USE']);
+
+/**
  * Universal error handler middleware
  */
 const universalErrorHandler = (err, req, res, next) => {
@@ -134,7 +140,7 @@ const universalErrorHandler = (err, req, res, next) => {
             message: message,
             statusCode: statusCode,
             data: hasErrorDetails ? err.details : {},
-            error: err.errorCode || message,
+            error: CODES_WITH_READABLE_ERROR.has(err.errorCode) ? message : err.errorCode || message,
             timestamp: new Date().toISOString(),
             path: req.originalUrl
         };

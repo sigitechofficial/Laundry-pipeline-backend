@@ -142,6 +142,9 @@ const models = {
             const visible = paranoid === false ? rows : rows.filter((u) => !u.deletedAt);
             return asRow(visible.find((u) => matches(u, where)));
         },
+        async findAll({ where }) {
+            return rows.filter((u) => !u.deletedAt && matches(u, where)).map(asRow);
+        },
         async findByPk(id) { return asRow(rows.find((u) => u.id === Number(id))); },
         async create(values) {
             if (rows.some((u) => same(u.email, values.email, 'email'))) {
@@ -537,6 +540,86 @@ async function run() {
         nothingWritten();
     }
 
+    // ═══ Phone numbers (services/shared/accountPhone.js) ═════════════════════════════════════
+    {
+        const OTHER = { id: 70, email: 'other@x.test', userTypeId: 2, phoneNum: '7911123456', countryCode: '+44', firstName: 'O', lastName: 'T', signedFrom: 'email' };
+        const google = (phoneNum, countryCode = '+44') => socialLogin({
+            signedFrom: 'google', firebaseIdToken: idToken(), firstName: 'A', lastName: 'B', phoneNum, countryCode,
+        });
+
+        // A new Google customer with another customer's number, however it is typed: 409, no account.
+        for (const typed of ['7911123456', '07911123456', '+447911123456']) {
+            resetDb([OTHER]);
+            const err = await rejectsHttp(google(typed), 409, 'PHONE_IN_USE');
+            assert.equal(err.message, 'A customer account with this phone number already exists. Please use a different number.');
+            nothingWritten();
+        }
+        // A shop's number, another country's number, and a never-confirmed sign-up's number are fine.
+        resetDb([{ ...OTHER, userTypeId: 4 }]);
+        await google('7911123456');
+        assert.equal(record.created.length, 1);
+        resetDb([OTHER]);
+        await google('7911123456', '+92');
+        assert.equal(record.created.length, 1);
+        resetDb([{ ...OTHER, verifiedAt: null }]);
+        await google('7911123456');
+        assert.equal(record.created.length, 1);
+        // Not a number.
+        resetDb([]);
+        await rejectsHttp(google('12'), 400);
+        nothingWritten();
+
+        // An Apple account adding its missing number.
+        resetDb([{ ...CUSTOMER_ME, phoneNum: '', signedFrom: 'apple' }, OTHER]);
+        await rejectsHttp(socialLogin({
+            signedFrom: 'apple', firebaseIdToken: idToken({ provider: 'apple.com' }), phoneNum: '07911123456', countryCode: '+44',
+        }), 409, 'PHONE_IN_USE');
+        nothingWritten();
+
+        // Profile: another customer's number is refused; the own one, even if shared, is kept.
+        const me = { ...CUSTOMER_ME, phoneNum: '7400000001', countryCode: '+44' };
+        resetDb([me, OTHER]);
+        await rejectsHttp(customer.updateUserProfile({ userId: 20, phoneNum: '7911123456', countryCode: '+44' }), 409, 'PHONE_IN_USE');
+        await rejectsHttp(customer.updateUserProfile({ userId: 20, phoneNum: ' ' }), 400);
+        nothingWritten();
+        resetDb([{ ...me, phoneNum: '7911123456' }, OTHER]);
+        await customer.updateUserProfile({ userId: 20, firstName: 'New', phoneNum: '7911123456', countryCode: '+44' });
+        assert.equal(record.updated.length, 1);
+        // An Apple account without a number can still save its name.
+        resetDb([{ ...me, phoneNum: null }]);
+        await customer.updateUserProfile({ userId: 20, firstName: 'New', phoneNum: '' });
+        assert.equal(record.updated[0].values.phoneNum, undefined);
+
+        // Email sign-up: taken number, and a number from a sign-up that was never confirmed.
+        resetDb([OTHER]);
+        const signUp = () => customer.registerCustomerWithOTP({
+            email: 'new@x.test', password: 'secret1', confirmPassword: 'secret1', firstName: 'N', lastName: 'W',
+            phoneNum: '07911123456', countryCode: '+44', deviceId: 'install-1',
+        });
+        await rejectsHttp(signUp(), 409, 'PHONE_IN_USE');
+        resetDb([{ ...OTHER, verifiedAt: null }]);
+        assert.match((await rejectsHttp(signUp(), 409, 'PHONE_IN_USE')).message, /not completed/);
+        nothingWritten();
+
+        // Shop owner profile: only its own account, whatever userId the body carries.
+        const agentController = require('../controllers/Agent/authController');
+        const shop = { ...AGENT_ROW, phoneNum: '7400000002', countryCode: '+44' };
+        const saveShop = (body) => agentController.updateUserProfile(
+            { user: { id: shop.id }, body }, { status() { return this; }, json: (b) => b });
+        resetDb([shop, OTHER]);
+        await saveShop({ userId: 70, firstName: 'X', phoneNum: '7400000002' });
+        assert.equal(record.updated[0].where.id, shop.id);
+        // Another account's email, another shop's number.
+        resetDb([shop, OTHER, { ...AGENT_ROW, id: 71, email: 'shop2@x.test', phoneNum: '7400000003', countryCode: '+44' }]);
+        await rejectsHttp(saveShop({ email: 'other@x.test' }), 409, EMAIL_IN_USE_CODE);
+        await rejectsHttp(saveShop({ email: 'not-an-email' }), 400);
+        await rejectsHttp(saveShop({ phoneNum: '07400000003' }), 409, 'PHONE_IN_USE');
+        nothingWritten();
+        // A customer's number is fine for a shop.
+        await saveShop({ phoneNum: '7911123456' });
+        assert.equal(record.updated[0].values.phoneNum, '7911123456');
+    }
+
     // ═══ Driver sign-up and login ═══════════════════════════════════════════════════════════
     {
         // Driver sign-up with an unverified shop owner's email: 409, no code for the shop row.
@@ -585,6 +668,23 @@ async function run() {
         }
         assert.equal(status, 409);
         assert.equal(body.data.code, 'EMAIL_IN_USE');
+
+        // Clients that show `error` get the sentence; the code stays in `code`. Other codes stay in `error`.
+        const { ConflictError } = require('../middlewares/universalErrorHandler');
+        const sent = (code) => {
+            console.error = () => {};
+            try {
+                universalErrorHandler(new ConflictError('A sentence.', { code }), { originalUrl: '/x' }, res, () => {});
+            } finally {
+                console.error = originalError;
+            }
+            return body;
+        };
+        for (const code of ['EMAIL_IN_USE', 'PHONE_IN_USE']) {
+            assert.equal(sent(code).error, 'A sentence.');
+            assert.equal(body.code, code);
+        }
+        assert.equal(sent('ACCOUNT_BLOCKED').error, 'ACCOUNT_BLOCKED');
 
         assert.equal(accountKindOf({ userTypeId: 2 }), 'customer');
         assert.equal(accountKindOf({ userTypeId: 4 }), 'shop');

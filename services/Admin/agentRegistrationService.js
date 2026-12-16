@@ -22,6 +22,7 @@ const sequelize = require('sequelize');
 const { Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const { USER_TYPE, ACCOUNT_KIND, findEmailOwner, emailInUseError } = require('../shared/accountEmail');
+const { assertPhoneFree } = require('../shared/accountPhone');
 const jwt = require('jsonwebtoken');
 const redisCli = require('../../redis/redis');
 const {
@@ -78,6 +79,7 @@ class AgentRegistrationService {
         if (existingUser) {
             throw emailInUseError(existingUser, ACCOUNT_KIND.SHOP);
         }
+        await assertPhoneFree(users, { phoneNum, countryCode, forKind: ACCOUNT_KIND.SHOP });
 
         // Hash password
         const hashedPassword = await bcrypt.hash(password, 8);

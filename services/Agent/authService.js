@@ -28,7 +28,10 @@ const {
     USER_TYPE,
     ACCOUNT_KIND,
     ownAccountForEmail,
+    accountKindOf,
+    emailForUpdate,
 } = require('../shared/accountEmail');
+const { assertPhoneFree, phoneForUpdate } = require('../shared/accountPhone');
 const otpMail = require('../../helper/otpMail');
 const {
     createUnverifiedAccount,
@@ -291,32 +294,11 @@ class AgentAuthService {
             ],
         });
 
-        // Check for existing user by phone number
-        const userfindByPhone = await users.findOne({
-            where: {
-                phoneNum: data.phoneNum,
-                deletedAt: {
-                    [Op.is]: null
-                },
-                userTypeId: 4
-            },
-            attributes: [
-                "id",
-                "email",
-                "phoneNum",
-                "userTypeId",
-                "verifiedAt"
-            ],
+        // Another shop owner's number is refused, whatever the email
+        await assertPhoneFree(users, {
+            phoneNum: data.phoneNum, countryCode: data.countryCode,
+            forKind: ACCOUNT_KIND.SHOP, exceptId: userfindByEmail?.id, signUp: true,
         });
-
-        // Check if phone number exists (with different email) - Always block
-        if (userfindByPhone && userfindByPhone.email !== data.email) {
-            if (userfindByPhone.verifiedAt) {
-                throw new ConflictError('User With This Phone Number Already Exists');
-            } else {
-                throw new ConflictError('User With This Phone Number Already Exists (Not Verified). Please use the same email to update your account.');
-            }
-        }
 
         // Check if user exists by email
         if (userfindByEmail) {
@@ -1645,7 +1627,7 @@ class AgentAuthService {
             where: {
                 id: data.userId
             },
-            attributes: ['id', 'firstName', 'lastName', 'image', 'email', 'phoneNum', 'userTypeId']
+            attributes: ['id', 'firstName', 'lastName', 'image', 'email', 'phoneNum', 'countryCode', 'userTypeId', 'classifiedAsId']
         });
 
         if (!userFind) {
@@ -1658,11 +1640,19 @@ class AgentAuthService {
             }
         }
 
+        const kind = accountKindOf(userFind);
+        const email = await emailForUpdate(users, userFind, data.email, kind);
+        const phoneNum = kind === ACCOUNT_KIND.SHOP
+            ? await phoneForUpdate(users, userFind, {
+                phoneNum: data.phoneNum, countryCode: data.countryCode, forKind: kind,
+            })
+            : data.phoneNum;
+
         await users.update({
             firstName: data.firstName,
             lastName: data.lastName,
-            phoneNum: data.phoneNum,
-            email: data.email,
+            phoneNum,
+            email,
             countryCode: data.countryCode,
             image: data.isProfileImgChanged === "true" ? profileImage : undefined,
             ...this._ianaTimeZoneUpdate(data),
