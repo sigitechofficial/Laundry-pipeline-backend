@@ -10,6 +10,7 @@ const {
 } = require('../../services/promotions/promotionEngine');
 const { ValidationError } = require('../../middlewares/universalErrorHandler');
 const customerCredit = require('../../services/promotions/customerCreditService');
+const { quoteCreditAtBooking } = require('../../services/promotions/bookingPromotionService');
 
 /** Zone from the request (query/body) or the customer's token; never trusted for anything else. */
 function zoneIdOf(req) {
@@ -85,9 +86,20 @@ module.exports = {
       data: {
         ...balance,
         expiryDays: customerCredit.expiryDays() || null,
-        howItWorks: 'Cashback is added after delivery and used automatically on your next invoice.',
+        howItWorks: 'Your credit is used first on your next order. Your card only pays the rest.',
         history,
       },
     });
+  },
+
+  /**
+   * GET /customer/credit/booking-quote?zoneId=&tipAmount= — who pays the booking payment of a
+   * card order in this zone: { total, creditUsed, onCard, ... }. Nothing is held.
+   */
+  async creditBookingQuote(req, res) {
+    const tip = Number(req.query?.tipAmount ?? 0);
+    if (!Number.isFinite(tip) || tip < 0) throw new ValidationError('tipAmount must be 0 or more');
+    const data = await quoteCreditAtBooking({ customerId: req.user?.id, zoneId: zoneIdOf(req), tipAmount: tip });
+    res.json({ success: true, data });
   },
 };

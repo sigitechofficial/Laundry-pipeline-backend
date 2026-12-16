@@ -7,8 +7,9 @@ Status: C1–C6 done on branch `promotions-checkout` in all 5 repos (not pushed)
 - **When:** cashback is credited **after delivery** (booking reaches Completed, status 17), and only when the
   invoice is paid. Business decision, 2026-10-09.
 - **What:** in-app credit only. It is never paid out as cash.
-- **Spending (default):** credit is applied automatically on the customer's next invoice, after promotions,
-  capped at what is still payable (same rule as promotions). Pay Now at checkout never changes.
+- **Spending (changed 2026-12-16):** on a card order credit pays first at booking and the card pays the rest
+  (`docs/CREDIT_AT_BOOKING.md`). What is left, and all of it on cash orders, comes off the invoice, after
+  promotions, capped at what is still payable.
 - **Expiry (default):** 365 days from when it was earned (`CUSTOMER_CREDIT_EXPIRY_DAYS`, 0 = never).
 - **Cost:** the platform pays, like promotions: the shop's commission stays on the gross amount.
 - **Refunds:**

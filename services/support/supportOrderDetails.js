@@ -70,6 +70,7 @@ async function billFor(b) {
       minimumOrderPayment: Number(billing.upfrontAmount) || 0,
       driverTip: bookingTipAmountFromTips(tips.map((t) => (t.toJSON ? t.toJSON() : t))),
       prepaidDriverTip: billing.prepaidTipAmount,
+      creditAtBooking: billing.creditAtBooking,
       discount: Number(billing.discount) || 0,
       paidAfterBooking: billing.paidAfterBooking,
       currency: currency.currencyCode,

@@ -5,6 +5,9 @@
  * Invoice-time tip increases are not prepaid — they add to amount due.
  * Cash: nothing at pickup; minimum (as laundry floor), service fee, and tip due at delivery.
  *
+ * Customer credit can pay part of the booking payment (billingDetails.creditAtBooking): it is
+ * money paid, so `totalPaid` includes it and nothing else changes; `cardPaid` is the rest.
+ *
  * Amounts are in the booking's currency: callers pass `currency` (ISO code) and
  * `currencySymbol` from the booking zone (utils/zoneCurrency); there is no default.
  */
@@ -68,6 +71,7 @@ function buildPaymentSummary({
     currencySymbol,
     paymentType = "card",
     paidAfterBooking = 0,
+    creditAtBooking = 0,
 }) {
     currency = requireCurrencyCode(currency, "buildPaymentSummary");
     currencySymbol = requireCurrencySymbol(currencySymbol, "buildPaymentSummary");
@@ -84,6 +88,7 @@ function buildPaymentSummary({
 
     const totalOrderAmount = roundMoney(laundry + service + tip);
     const totalPaid = roundMoney(minimum + service + prepaidTip);
+    const creditUsed = roundMoney(Math.min(totalPaid, Math.max(0, Number(creditAtBooking) || 0)));
     // Card money already held above the pickup payment (a paid bill repriced upwards):
     // only the difference is due.
     const paidAfter = roundMoney(Math.max(0, Number(paidAfterBooking) || 0));
@@ -108,6 +113,9 @@ function buildPaymentSummary({
             serviceFee: service,
             driverTip: prepaidTip,
             totalPaid,
+            // How it was paid: the customer's credit first, the card the rest.
+            creditUsed,
+            cardPaid: roundMoney(totalPaid - creditUsed),
         },
         paidAfterBooking: paidAfter,
         amountDueNow,
@@ -160,6 +168,8 @@ function buildCashPaymentSummary({
             serviceFee: 0,
             driverTip: 0,
             totalPaid: 0,
+            creditUsed: 0,
+            cardPaid: 0,
         },
         amountDueNow,
         currency,
@@ -275,14 +285,19 @@ function enrichPaymentSummary(paymentSummary, options = {}) {
                 : "Card paid upfront — balance due by card";
     }
 
+    const prepaid = paymentType === "card" && upfrontPaid > 0;
+    const creditPaid = roundMoney(paymentSummary.paidAtBooking?.creditUsed || 0);
+    const onlyCredit = creditPaid > 0 && creditPaid >= upfrontPaid;
     const paidAtBooking = {
         ...paymentSummary.paidAtBooking,
-        method:
-            paymentType === "card" && upfrontPaid > 0 ? "card" : null,
-        label:
-            paymentType === "card" && upfrontPaid > 0
-                ? "Paid by card"
-                : null,
+        method: prepaid ? (onlyCredit ? "credit" : "card") : null,
+        label: !prepaid
+            ? null
+            : onlyCredit
+              ? "Paid with credit"
+              : creditPaid > 0
+                ? "Paid by credit and card"
+                : "Paid by card",
     };
 
     const laterMethod =

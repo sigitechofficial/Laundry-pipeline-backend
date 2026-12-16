@@ -53,6 +53,8 @@ const PAID_AT_BOOKING = `(CASE WHEN COALESCE(b.paymentType, 'card') = 'cash' THE
   ELSE LEAST(${ORDER_TOTAL} + ${KEPT_MINIMUM},
     COALESCE(bd.upfrontAmount, 0) + COALESCE(bd.serviceCharge, 0) + COALESCE(bd.prepaidTipAmount, 0))
   END)`;
+// The part of it that customer credit paid (docs/CREDIT_AT_BOOKING.md); the card paid the rest.
+const CREDIT_AT_BOOKING = `LEAST(${PAID_AT_BOOKING}, COALESCE(bd.creditAtBooking, 0))`;
 const DRIVER_PAY =
   "(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0))";
 const SHOP_NET = `(CASE
@@ -106,6 +108,7 @@ async function loadShopSettlementReport(laundryShopId) {
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${BOOKING_TIP} ELSE 0 END), 0) AS bookingTips,
       COALESCE(SUM(CASE WHEN ${STILL} THEN COALESCE(rf.refunded, 0) ELSE 0 END), 0) AS refunded,
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${PAID_AT_BOOKING} ELSE 0 END), 0) AS paidAtBooking,
+      COALESCE(SUM(CASE WHEN ${STILL} THEN ${CREDIT_AT_BOOKING} ELSE 0 END), 0) AS creditAtBooking,
       COALESCE(SUM(CASE WHEN ${STILL} THEN COALESCE(b.rescheduleCharge, 0) ELSE 0 END), 0) AS rescheduleCharges,
 
       COALESCE(SUM(CASE WHEN ${STILL} AND ${CASH_CHANNEL_SQL} THEN ${NET_GROSS} ELSE 0 END), 0) AS cashGross,

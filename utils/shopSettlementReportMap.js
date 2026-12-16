@@ -34,6 +34,7 @@ function emptySettlementReport() {
     refunded: 0,
     minimumTopUp: 0,
     paidAtBooking: 0,
+    creditAtBooking: 0,
     rescheduleCharges: 0,
     customersPaidNet: 0,
     card: emptyChannelMoney(),
@@ -86,6 +87,8 @@ function mapSettlementReport(row) {
     bookingTips: money(row.bookingTips),
     refunded,
     paidAtBooking: money(row.paidAtBooking),
+    // Of paidAtBooking: paid with customer credit, not by card.
+    creditAtBooking: money(row.creditAtBooking),
     rescheduleCharges: money(row.rescheduleCharges),
     // Card minimum kept when the laundry came to less (platform money).
     minimumTopUp,

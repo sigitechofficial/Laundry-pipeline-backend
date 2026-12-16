@@ -26,13 +26,14 @@ function repricedRefundSql(alias = '') {
 /**
  * LEFT JOIN alias `rf` per booking: `refunded` = refunds taken off the bill,
  * `repricedRefunded` = overpayment given back after the bill itself went down.
+ * Booking credit given back counts too: it was money paid for the order, like the card part.
  */
 function refundJoinSql(table = 'booking_refunds') {
   const repriced = repricedRefundSql();
   return `
     LEFT JOIN (
       SELECT bookingId,
-        SUM(CASE WHEN ${repriced} THEN 0 ELSE amount END) AS refunded,
+        SUM(CASE WHEN ${repriced} THEN 0 ELSE amount + COALESCE(creditReturned, 0) END) AS refunded,
         SUM(CASE WHEN ${repriced} THEN amount ELSE 0 END) AS repricedRefunded
       FROM \`${table}\`
       WHERE status IN ('succeeded', 'partial_failed')
@@ -56,7 +57,7 @@ function billGrossSql() {
 
 /**
  * Per booking: { refunded, repricedRefunded } from booking_refunds rows
- * ({ bookingId, amount, idempotencyKey }). Same split as refundJoinSql.
+ * ({ bookingId, amount, creditReturned, idempotencyKey }). Same split as refundJoinSql.
  */
 function sumRefundsByBooking(rows) {
   const out = new Map();
@@ -65,7 +66,7 @@ function sumRefundsByBooking(rows) {
     const prev = out.get(id) || { refunded: 0, repricedRefunded: 0 };
     const amount = Number(row.amount) || 0;
     if (isRepricedRefund(row)) prev.repricedRefunded = Math.round((prev.repricedRefunded + amount) * 100) / 100;
-    else prev.refunded = Math.round((prev.refunded + amount) * 100) / 100;
+    else prev.refunded = Math.round((prev.refunded + amount + (Number(row.creditReturned) || 0)) * 100) / 100;
     out.set(id, prev);
   }
   return out;

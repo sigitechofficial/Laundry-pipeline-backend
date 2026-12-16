@@ -102,12 +102,21 @@ async function loadBookingForRefund(bookingId) {
   return row;
 }
 
+/** Cents already refunded. Stripe keeps this on the charge, not on the PaymentIntent. */
+function refundedCents(intent) {
+  const charge = intent?.latest_charge;
+  return Math.max(
+    Number(intent?.amount_refunded) || 0,
+    (charge && typeof charge === 'object' && Number(charge.amount_refunded)) || 0
+  );
+}
+
 async function piRefundable(paymentIntentId) {
   if (!paymentIntentId) {
     return { paymentIntentId: null, refundable: 0, received: 0, refunded: 0, status: null };
   }
   try {
-    const intent = await getIntent(paymentIntentId);
+    const intent = await getIntent(paymentIntentId, { expand: ['latest_charge'] });
     if (!intent) {
       return { paymentIntentId, refundable: 0, received: 0, refunded: 0, status: 'missing' };
     }
@@ -116,12 +125,12 @@ async function piRefundable(paymentIntentId) {
         paymentIntentId,
         refundable: 0,
         received: centsToMajor(intent.amount_received || intent.amount),
-        refunded: centsToMajor(intent.amount_refunded),
+        refunded: centsToMajor(refundedCents(intent)),
         status: intent.status,
       };
     }
     const received = Number(intent.amount_received || 0);
-    const refunded = Number(intent.amount_refunded || 0);
+    const refunded = refundedCents(intent);
     return {
       paymentIntentId,
       refundable: centsToMajor(Math.max(0, received - refunded)),
@@ -368,6 +377,16 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
     (billing?.total || bookingRow.orderAmount || 0) - serviceFee - tipsSummary.bookingTipAmount
   );
 
+  // Customer credit on this order: a full refund gives it back as credit, never to the card.
+  const creditOnOrder = await require('../promotions/customerCreditService').returnableOnBooking(bookingId);
+  // Only credit paid for it (nothing on the card or in cash): a full refund returns the credit.
+  const creditOnly =
+    refundableNow <= 0.009 &&
+    creditOnOrder.total > 0.009 &&
+    Boolean(bookingRow.paymentConfirmed) &&
+    // A card hold not taken yet: cancel the order instead (that releases the hold too).
+    !chargeBuckets.some((b) => b.channel === 'card' && ['requires_capture', 'error'].includes(b.status));
+
   const amount =
     requestedAmount == null || requestedAmount === ''
       ? refundableNow
@@ -384,7 +403,7 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
 
   // This refund vs remaining refundable. Booking tip lives inside agentEarning /
   // booking_commission, so a full remaining refund claws 100% of net commission.
-  const share = refundableNow > 0 ? Math.min(1, amount / refundableNow) : 0;
+  const share = creditOnly ? 1 : refundableNow > 0 ? Math.min(1, amount / refundableNow) : 0;
   const sharePercent = money(share * 100);
 
   // Allocate card portion first, then cash.
@@ -467,13 +486,14 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
     }
   }
 
-  const eligible =
+  const isFull = amount >= refundableNow - 0.009;
+  const eligible = creditOnly || (
     refundableNow > 0.009 &&
     (money(billing?.total) > 0 ||
       bookingRow.paymentConfirmed ||
       billing?.paymentStatus === 'Paid' ||
       chargeBuckets.some((b) => b.refundable > 0) ||
-      netCashCollected > 0);
+      netCashCollected > 0));
 
   return {
     bookingId: bookingRow.id,
@@ -509,17 +529,27 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
       refundable: cashRefundable,
       note: 'Cash refunds are marked in-app; Stripe is not used. Staff must return cash to the customer.',
     },
+    // Credit given back only with a full refund (customerReceives.credit says if this one is).
+    credit: {
+      onOrder: creditOnOrder.total,
+      atBooking: creditOnOrder.atBooking,
+      onlyCredit: creditOnly,
+      note: creditOnOrder.total > 0
+        ? `${currencySymbol}${creditOnOrder.total.toFixed(2)} of this order was paid with customer credit. It goes back to the customer's credit with a full refund, not to the card.`
+        : null,
+    },
     alreadyRefunded: alreadyRefundedAdmin,
     priorRefunds,
     refundableNow,
     requestedAmount: amount,
-    mode: amount >= refundableNow - 0.009 ? 'full' : 'partial',
+    mode: isFull ? 'full' : 'partial',
     refundSharePercent: sharePercent,
     allocations,
     impact: {
       customerReceives: {
         cardViaStripe: cardPortion,
         cashManual: cashPortion,
+        credit: isFull ? creditOnOrder.total : 0,
         total: amount,
       },
       agent: {
@@ -621,7 +651,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
       ? preview.refundableNow
       : money(payload.amount);
 
-  if (amount <= 0) throw new ValidationError('Refund amount must be greater than zero');
+  if (amount <= 0 && !preview.credit.onlyCredit) throw new ValidationError('Refund amount must be greater than zero');
   if (amount - preview.refundableNow > 0.009) {
     throw new ValidationError(
       `Refund amount exceeds refundable ${preview.currencySymbol}${preview.refundableNow.toFixed(2)}`
@@ -757,7 +787,9 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
       ? 'mixed'
       : cashPortion > 0
         ? 'cash'
-        : 'card';
+        : livePreview.credit.onlyCredit
+          ? 'credit'
+          : 'card';
 
   const refundRow = await bookingRefund.create({
     bookingId,
@@ -862,6 +894,12 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
   }
 
   // Full remaining refund → Refunded status.
+  let creditReturned = 0;
+  if (isFullRefund && livePreview.credit.onOrder > 0) {
+    creditReturned = livePreview.credit.onOrder;
+    // Only the booking part was money towards the bill (the invoice part is a discount on it).
+    await refundRow.update({ creditReturned: livePreview.credit.atBooking });
+  }
   if (isFullRefund && bookingRow.bookingStatusId !== REFUNDED) {
     await booking.update(
       { bookingStatusId: REFUNDED },
@@ -896,6 +934,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
     cashCollectedReversal,
     agentUserId,
     remainingRefundable: after.refundableNow,
+    creditReturned,
     why: repriced ? payload.why || null : null,
     emailLines: Array.isArray(payload.emailLines) ? payload.emailLines : [],
   });
@@ -946,6 +985,7 @@ function publicRefundItem(row) {
   return {
     id: row.id,
     amount: money(row.amount),
+    creditReturned: money(row.creditReturned),
     mode: row.mode,
     channel: row.channel,
     reason: row.reason || null,
@@ -967,6 +1007,7 @@ async function getPublicRefundSummary(bookingId, options = {}) {
     attributes: [
       'id',
       'amount',
+      'creditReturned',
       'mode',
       'channel',
       'reason',
@@ -988,6 +1029,8 @@ async function getPublicRefundSummary(bookingId, options = {}) {
     (totalRefunded > 0 && Number(options.refundableNow) <= 0.02);
   return {
     totalRefunded,
+    // Customer credit given back on top of it (it was never on the card).
+    creditReturned: money(history.reduce((s, r) => s + r.creditReturned, 0)),
     // Split of totalRefunded: overpayment after the bill went down vs refunds off the bill.
     repricedRefunded,
     otherRefunded: money(totalRefunded - repricedRefunded),
@@ -1045,6 +1088,7 @@ function notifyRefundParties({
   cashCollectedReversal,
   agentUserId,
   remainingRefundable,
+  creditReturned = 0, // customer credit given back with this refund
   why = null, // e.g. "the items returned uncleaned" (automatic refunds)
   emailLines = [], // [{ label, amount }] shown in the refund email
 }) {
@@ -1053,9 +1097,12 @@ function notifyRefundParties({
   const isCash = channel === 'cash' || channel === 'mixed';
   const isFull = mode === 'full' || remainingRefundable <= 0.02;
   const customerTitle = isFull ? 'Refund issued' : 'Partial refund issued';
-  const customerBody = isCash
+  const creditText = `${currencySymbol}${money(creditReturned).toFixed(2)} is back in your credit`;
+  const customerBody = channel === 'credit'
+    ? `Order ${orderLabel} was refunded: ${creditText}.`
+    : isCash
     ? `${currencySymbol}${amountLabel} cash refund is recorded for order ${orderLabel}. Please collect it from the shop or driver.`
-    : `${currencySymbol}${amountLabel} has been refunded to your card ${why ? `for ${why} on` : 'for'} order ${orderLabel}. It can take a few working days to appear on your statement.`;
+    : `${currencySymbol}${amountLabel} has been refunded to your card ${why ? `for ${why} on` : 'for'} order ${orderLabel}. It can take a few working days to appear on your statement.${creditReturned > 0 ? ` ${creditText} too.` : ''}`;
 
   const payload = {
     bookingId: String(bookingRow.id),
@@ -1096,7 +1143,10 @@ function notifyRefundParties({
           amount: `${currencySymbol}${amountLabel}`,
           channel,
           why: why || '',
-          lines: (emailLines || []).map((l) => ({
+          lines: [
+            ...(emailLines || []),
+            ...(creditReturned > 0 ? [{ label: 'Back in your credit', amount: creditReturned }] : []),
+          ].map((l) => ({
             label: l.label,
             amount: `${currencySymbol}${money(l.amount).toFixed(2)}`,
           })),

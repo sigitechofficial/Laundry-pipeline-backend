@@ -1303,9 +1303,12 @@ class OrderService {
                 buildRefundPreview,
             } = require('./adminRefundService');
             let refundableNow = null;
+            let creditOnlyRefund = null;
             try {
                 const preview = await buildRefundPreview(orderId);
                 refundableNow = preview?.refundableNow;
+                // Paid fully with customer credit: nothing on the card, a refund gives the credit back.
+                creditOnlyRefund = preview?.credit?.onlyCredit ? preview.credit.onOrder : null;
             } catch (_) {
                 /* preview optional for display */
             }
@@ -1322,6 +1325,8 @@ class OrderService {
                 isFullyRefunded: enriched.refunds.isFullyRefunded,
                 refundableNow:
                     refundableNow != null ? Number(refundableNow) : null,
+                creditOnlyRefund,
+                creditReturned: enriched.refunds.creditReturned,
                 latestReason: enriched.refunds.latest?.reason || null,
                 latestChannel: enriched.refunds.latest?.channel || null,
             };

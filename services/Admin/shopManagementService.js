@@ -593,7 +593,7 @@ class ShopManagementService {
                             bookingId: { [Op.in]: bookingIds },
                             status: { [Op.in]: ['succeeded', 'partial_failed'] },
                         },
-                        attributes: ['bookingId', 'amount', 'idempotencyKey'],
+                        attributes: ['bookingId', 'amount', 'creditReturned', 'idempotencyKey'],
                         raw: true,
                     })
                     : [];

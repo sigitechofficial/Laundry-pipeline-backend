@@ -62,7 +62,9 @@ function decide({ wasPaid, channel, summary, card, currentPaidAfter = 0 }) {
       ? { action: 'unverified', paymentStatus: 'Paid', paidAfterBooking: 0, newTotal: money(total - discount) }
       : { action: 'unverified', paymentStatus: 'Pending', paidAfterBooking: money(currentPaidAfter), newTotal: money(total - discount) };
   }
-  const held = money(card.held);
+  // Credit that paid at booking is money the order holds too: without it a price rise would
+  // charge the card for what the credit already paid.
+  const held = money(money(card.held) + money(summary?.paidAtBooking?.creditUsed));
   const separateTips = money(card.separateTips);
   // At least what was prepaid at pickup stays (minimum rule), as for on-hold removals.
   const required = money(Math.max(upfront, total - discount) - separateTips);

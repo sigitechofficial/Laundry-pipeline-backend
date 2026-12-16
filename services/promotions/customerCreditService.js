@@ -8,6 +8,9 @@
  * back in the same lots. Balance = remaining of live lots; it never goes negative.
  *
  * SPEND: HELD (invoice priced) → COMMITTED (invoice paid) | RELEASED (cancelled / re-priced).
+ * A booking can have two spends: PREPAID (its part of the booking payment, the card pays the
+ * rest) and INVOICE (a discount on what is still to pay). Both commit, release and restore
+ * together; only INVOICE is part of billingDetails.discount.
  * Every write locks the customer's lots, and every movement has a unique idempotency key.
  *
  * Currency: every entry stores its own. Credit earned on an order is in that order's
@@ -24,6 +27,7 @@ const {
   sequelize,
 } = require('../../models');
 const { toMinor, fromMinor } = require('./moneyUtils');
+const { creditForPrepaidMinor } = require('./creditAtBooking');
 const { zoneCurrency } = require('../../utils/zoneCurrency');
 const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
 const { currencyOfCode } = require('../../utils/resolveDisplayCurrency');
@@ -33,10 +37,13 @@ const { ValidationError } = require('../../middlewares/universalErrorHandler');
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LOT_TYPES = ['EARN', 'RESTORE', 'ADJUST'];
 const DEFAULT_EXPIRY_DAYS = 365;
+const INVOICE = 'INVOICE';
+const PREPAID = 'PREPAID';
 
 const keys = {
   cashback: (bookingId, promotionId) => `cashback-booking-${bookingId}-promo-${promotionId}`,
   spend: (bookingId) => `spend-booking-${bookingId}`,
+  prepaid: (bookingId) => `prepaid-booking-${bookingId}`,
   reverse: (lotId) => `reverse-lot-${lotId}`,
   restore: (spendId) => `restore-spend-${spendId}`,
   expire: (lotId) => `expire-lot-${lotId}`,
@@ -238,16 +245,46 @@ async function getHistory(customerId, { page = 1, limit = 20 } = {}) {
       expiresAt: e.expiresAt,
       bookingId: e.bookingId,
       promotionId: e.promotionId,
+      // SPEND: 'PREPAID' paid part of the booking payment, 'INVOICE' came off the bill.
+      purpose: e.type === 'SPEND' ? e.purpose : null,
       reason: e.actorType === 'admin' ? e.reason : null,
       createdAt: e.createdAt,
     })),
   };
 }
 
+/** Credit the customer can spend now on an order in `currency`. */
+async function availableIn(customerId, currency, now = new Date()) {
+  const lots = await Entry.findAll({ where: liveLotWhere(customerId, now, currency), attributes: ['remainingAmount'] });
+  return fromMinor(lots.reduce((s, l) => s + toMinor(l.remainingAmount), 0));
+}
+
 /** Credit used on a booking's invoice (held or committed), positive, in its currency. */
 async function spentOnBooking(bookingId, transaction) {
+  return spentFor(bookingId, INVOICE, transaction);
+}
+
+/** Credit that paid part of the booking payment (held or committed), positive. */
+async function prepaidOnBooking(bookingId, transaction) {
+  return spentFor(bookingId, PREPAID, transaction);
+}
+
+/** Credit a booking still holds that a full refund would give back (both purposes). */
+async function returnableOnBooking(bookingId, transaction) {
   const rows = await Entry.findAll({
-    where: { bookingId, type: 'SPEND', status: ['HELD', 'COMMITTED'] },
+    where: { bookingId, type: ['SPEND', 'RESTORE'] },
+    attributes: ['id', 'type', 'status', 'purpose', 'amount', 'sourceEntryId'],
+    transaction,
+  });
+  const restored = new Set(rows.filter((e) => e.type === 'RESTORE').map((e) => Number(e.sourceEntryId)));
+  const open = rows.filter((e) => e.type === 'SPEND' && ['HELD', 'COMMITTED'].includes(e.status) && !restored.has(Number(e.id)));
+  const sum = (list) => fromMinor(list.reduce((s, e) => s + Math.abs(toMinor(e.amount)), 0));
+  return { total: sum(open), atBooking: sum(open.filter((e) => e.purpose === PREPAID)) };
+}
+
+async function spentFor(bookingId, purpose, transaction) {
+  const rows = await Entry.findAll({
+    where: { bookingId, type: 'SPEND', purpose, status: ['HELD', 'COMMITTED'] },
     attributes: ['amount', 'status'],
     transaction,
   });
@@ -333,29 +370,47 @@ const isDiscountCredit = (e) => String(e?.idempotencyKey || '').startsWith('disc
  * `currency` is the booking's (its zone's): only lots in it can pay the invoice.
  * @returns {number} the credit now held (in that currency)
  */
-async function holdForBooking({ customerId, bookingId, amount, currency: bookingCurrency }, transaction) {
+async function holdForBooking(params, transaction) {
+  return hold({ ...params, purpose: INVOICE }, transaction);
+}
+
+/**
+ * Hold credit for the booking payment (`amount` = minimum + service fee + tip): as much as the
+ * customer has, leaving the card either nothing or at least what Stripe can charge. Same rules
+ * as holdForBooking: call it again with a new amount and only the difference moves.
+ * @returns {number} the credit now paying part of the booking payment
+ */
+async function holdPrepaidForBooking(params, transaction) {
+  return hold({ ...params, purpose: PREPAID }, transaction);
+}
+
+async function hold({ customerId, bookingId, amount, currency: bookingCurrency, purpose }, transaction) {
   const currency = requireCurrencyCode(bookingCurrency, `holdForBooking(booking ${bookingId})`);
+  const prepaid = purpose === PREPAID;
+  const targetOf = (wantMinor, availableMinor) => (prepaid
+    ? creditForPrepaidMinor(wantMinor, availableMinor, currency)
+    : Math.min(wantMinor, availableMinor));
   return inTransaction(async (t) => {
     await lockCustomerLots(customerId, t);
-    const committed = await Entry.findOne({ where: { bookingId, type: 'SPEND', status: 'COMMITTED' }, lock: t.LOCK.UPDATE, transaction: t });
+    const committed = await Entry.findOne({ where: { bookingId, type: 'SPEND', purpose, status: 'COMMITTED' }, lock: t.LOCK.UPDATE, transaction: t });
     if (committed) return Math.abs(Number(committed.amount));
 
-    const existing = await Entry.findOne({ where: { bookingId, type: 'SPEND', status: 'HELD' }, lock: t.LOCK.UPDATE, transaction: t });
+    const existing = await Entry.findOne({ where: { bookingId, type: 'SPEND', purpose, status: 'HELD' }, lock: t.LOCK.UPDATE, transaction: t });
     const existingMinor = existing ? toMinor(Math.abs(Number(existing.amount))) : 0;
     const wantMinor = Math.max(0, toMinor(amount));
     const live = customerId ? await lockLots(customerId, t, currency) : [];
     const targetMinor = customerId
-      ? Math.min(wantMinor, live.reduce((s, l) => s + toMinor(l.remainingAmount), 0) + existingMinor)
+      ? targetOf(wantMinor, live.reduce((s, l) => s + toMinor(l.remainingAmount), 0) + existingMinor)
       : 0;
     // Same hold as before: nothing moves (re-pricing used to release and re-hold every time).
     if (existing && existingMinor === targetMinor) return fromMinor(targetMinor);
-    if (existing) await releaseEntry(existing, 'Invoice re-priced', t);
+    if (existing) await releaseEntry(existing, prepaid ? 'Booking payment changed' : 'Invoice re-priced', t);
     if (targetMinor <= 0) return 0;
 
     // Read again after the release above, which may have refilled them.
     const fresh = await lockLots(customerId, t, currency);
     const availableMinor = fresh.reduce((s, l) => s + toMinor(l.remainingAmount), 0);
-    const takeMinor = Math.min(targetMinor, availableMinor);
+    const takeMinor = targetOf(targetMinor, availableMinor);
     if (takeMinor <= 0) return 0;
 
     const entry = await Entry.create({
@@ -365,8 +420,9 @@ async function holdForBooking({ customerId, bookingId, amount, currency: booking
       amount: -fromMinor(takeMinor),
       currency,
       bookingId,
-      idempotencyKey: keys.spend(bookingId),
-      description: `Used on order #${bookingId}`,
+      purpose,
+      idempotencyKey: prepaid ? keys.prepaid(bookingId) : keys.spend(bookingId),
+      description: prepaid ? `Used at booking on order #${bookingId}` : `Used on order #${bookingId}`,
       actorType: 'system',
     }, { transaction: t });
     await allocateFromLots(fresh, entry, takeMinor, t);
@@ -405,6 +461,47 @@ async function commitForBooking(bookingId, transaction) {
     { where: { bookingId, type: 'SPEND', status: 'HELD' }, transaction }
   );
   return count;
+}
+
+/**
+ * A cancelled order keeps a fee that the card payment did not fully cover: keep `keepAmount`
+ * of the booking credit (spent for good) and give the rest back to the lots it came from.
+ * Idempotent: once settled there is no HELD booking credit left.
+ * @returns {{ kept: number, returned: number }}
+ */
+async function settlePrepaidOnCancel({ bookingId, keepAmount = 0, reason }, transaction) {
+  if (!bookingId) return { kept: 0, returned: 0 };
+  return inTransaction(async (t) => {
+    const owner = await Entry.findOne({ where: { bookingId, type: 'SPEND', purpose: PREPAID, status: 'HELD' }, attributes: ['customerId'], transaction: t });
+    if (!owner) return { kept: 0, returned: 0 };
+    await lockCustomerLots(owner.customerId, t);
+    const entry = await Entry.findOne({ where: { bookingId, type: 'SPEND', purpose: PREPAID, status: 'HELD' }, lock: t.LOCK.UPDATE, transaction: t });
+    if (!entry) return { kept: 0, returned: 0 };
+    const heldMinor = Math.abs(toMinor(entry.amount));
+    const keptMinor = Math.min(heldMinor, Math.max(0, toMinor(keepAmount)));
+    if (keptMinor <= 0) {
+      await releaseEntry(entry, reason || 'Booking cancelled', t);
+      return { kept: 0, returned: fromMinor(heldMinor) };
+    }
+    // Give back the credit that lasts longest first.
+    let giveBack = heldMinor - keptMinor;
+    const allocations = await Allocation.findAll({ where: { spendEntryId: entry.id }, order: [['id', 'DESC']], lock: t.LOCK.UPDATE, transaction: t });
+    for (const a of allocations) {
+      if (giveBack <= 0) break;
+      const back = Math.min(giveBack, toMinor(a.amount));
+      const lot = await Entry.findByPk(a.lotEntryId, { lock: t.LOCK.UPDATE, transaction: t });
+      if (lot) await lot.update({ remainingAmount: fromMinor(toMinor(lot.remainingAmount) + back) }, { transaction: t });
+      await a.update({ amount: fromMinor(toMinor(a.amount) - back) }, { transaction: t });
+      giveBack -= back;
+    }
+    await entry.update({
+      status: 'COMMITTED',
+      amount: -fromMinor(keptMinor),
+      description: `Fee kept from credit, order #${bookingId}`,
+      reason: reason || 'Fee on a cancelled order',
+    }, { transaction: t });
+    return { kept: fromMinor(keptMinor), returned: fromMinor(heldMinor - keptMinor) };
+  }, transaction);
 }
 
 // ─── Refunds ────────────────────────────────────────────────────────────────
@@ -593,12 +690,17 @@ module.exports = {
   keys,
   expiryDays,
   getBalance,
+  availableIn,
   customerCreditCurrency,
   getHistory,
   spentOnBooking,
+  prepaidOnBooking,
+  returnableOnBooking,
   earnCashback,
   creditUnusedDiscount,
   holdForBooking,
+  holdPrepaidForBooking,
+  settlePrepaidOnCancel,
   releaseForBooking,
   commitForBooking,
   reverseCashbackForBooking,

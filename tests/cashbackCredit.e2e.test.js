@@ -296,7 +296,8 @@ async function main() {
     const b7 = await book('card paid with credit', { paymentType: 'card', paymentMethodId: 'pm_card_visa', stripeCustomerId: sc.id });
     const d7 = await shopAdds(b7);
     const charge7 = await attemptInvoiceCardCharge(b7);
-    check('refund', 'card balance charged net of £5 credit', Boolean(charge7?.ok) && discountOf(d7) === 5 && Number((await credit()).balance) === 0, `charge ${charge7?.ok} amount ${charge7?.amount} discount £${discountOf(d7)}`);
+    const used7 = Number(d7.paymentSummary?.paidAtBooking?.creditUsed || 0);
+    check('refund', 'card order: the £5 credit pays at booking, not as a discount', Boolean(charge7?.ok) && used7 === 5 && discountOf(d7) === 0 && Number((await credit()).balance) === 0, `charge ${charge7?.ok} at booking £${used7} discount £${discountOf(d7)}`);
     const rf7 = await admin('POST', `/bookings/${b7}/refund`, { mode: 'full', reason: 'QA full refund' });
     check('refund', 'full refund: the £5 credit is given back', rf7.status === 200 && Number((await credit()).balance) === 5, `${rf7.status} ${rf7.message} £${(await credit()).balance}`);
     const d7b = await detail(b7);

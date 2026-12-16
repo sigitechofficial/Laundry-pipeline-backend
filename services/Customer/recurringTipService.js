@@ -168,6 +168,27 @@ async function applyTipToOpenBooking(bookingRow, amount, transaction) {
     return null;
 }
 
+/** Credit pays its part of an uncharged card order's new total (never throws). */
+async function resplitCredit(bookingId) {
+    try {
+        const { booking, billingDetails } = db;
+        const row = await booking.findByPk(bookingId, {
+            attributes: ['id', 'customerId', 'zoneId', 'paymentType', 'paymentIntentId', 'pickupPaymentIntentId', 'paymentConfirmed'],
+            include: [{ model: billingDetails, as: 'billingDetail', attributes: ['total'], required: false }],
+        });
+        if (!row || isCashOrder(row) || cardAlreadyCharged(row)) return;
+        await require('../promotions/bookingPromotionService').applyCreditAtBooking({
+            bookingId: row.id,
+            customerId: row.customerId,
+            zoneId: row.zoneId,
+            paymentType: row.paymentType,
+            prepaidTotal: row.billingDetail?.total,
+        });
+    } catch (err) {
+        console.warn(`[recurringTip] booking ${bookingId}: credit split failed`, err?.message || err);
+    }
+}
+
 const REASON_TEXT = {
     closed: 'is already delivered or closed',
     invoiced: 'is already invoiced',
@@ -355,6 +376,11 @@ async function setRecurringPlanTip({ planId = null, bookingId = null, customerId
     } catch (err) {
         await tx.rollback().catch(() => {});
         throw err;
+    }
+
+    // Orders whose card is not held yet: the new total is split between credit and card again.
+    for (const r of results.filter((x) => x.status === 'updated')) {
+        await resplitCredit(r.id);
     }
 
     const { serializeRecurringPlan } = require('./recurringBookingService');

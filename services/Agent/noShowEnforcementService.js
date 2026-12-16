@@ -384,7 +384,7 @@ class NoShowEnforcementService {
                 'laundryShopId', 'adminAssignedShopId',
             ],
             include: [
-                { model: billingDetails, as: 'billingDetail', required: false, attributes: ['upfrontAmount', 'serviceCharge', 'total', 'paymentStatus'] },
+                { model: billingDetails, as: 'billingDetail', required: false, attributes: ['upfrontAmount', 'serviceCharge', 'total', 'paymentStatus', 'creditAtBooking'] },
                 { model: tip, as: 'tips', required: false, attributes: ['id', 'amount'] },
             ],
         });
@@ -421,6 +421,8 @@ class NoShowEnforcementService {
             feeTakenSeparately: false,
             holdReleased: false,
             refundAmount: 0,
+            // Customer credit that paid at booking and went back (less a fee the card did not cover).
+            creditReturned: 0,
             alreadyRefunded: false,
             refund: null,
             errors: [],
@@ -452,6 +454,7 @@ class NoShowEnforcementService {
             });
         };
 
+        let split = cancelBookingService.splitCancelMoney({ booking: b, fee: 0 });
         if (isCard && b.paymentConfirmed) {
             const prepaid = this._roundMoney(cancelBookingService.resolvePrepaidChargedAmount(b));
             out.prepaid = prepaid;
@@ -480,7 +483,9 @@ class NoShowEnforcementService {
 
             out.feeCharge = await chargeFee(this._roundMoney(fee - retained));
 
-            const refundDue = this._roundMoney(prepaid - retained);
+            // The fee comes off the card part first; credit goes back to credit, not to the card.
+            split = cancelBookingService.splitCancelMoney({ booking: b, fee, retained });
+            const refundDue = split.refundToCard;
             const prior = await wallet.findOne({
                 where: { bookingId, userId: b.customerId, referenceType: 'customer_refund' },
                 attributes: ['id', 'amount'],
@@ -500,7 +505,7 @@ class NoShowEnforcementService {
                             bookingId,
                             orderTrackId: b.orderTrackId,
                             amountRefunded: refundDue,
-                            feeRetained: retained,
+                            feeRetained: split.feeFromCard,
                             currency: bookingCurrency,
                             customer: customer || { id: b.customerId },
                         });
@@ -551,10 +556,12 @@ class NoShowEnforcementService {
         }
 
         // Give back the promotions and credit this booking held (never throws).
-        await require('../promotions/bookingPromotionService').releaseForBooking(
+        const creditBack = await cancelBookingService.returnBookingCredit(
             bookingId,
+            split,
             'Cancelled after missed pickup attempts'
         );
+        out.creditReturned = creditBack.returned;
         return out;
     }
 
@@ -572,9 +579,12 @@ class NoShowEnforcementService {
         const parts = [];
         if (fee > 0) parts.push(`A missed-collection fee of ${money(fee)} applies.`);
         if (settlement.refundAmount > 0) {
-            parts.push(`${money(settlement.refundAmount)} has been refunded to your card${settlement.feeRetainedFromPrepaid > 0 ? ` (${money(settlement.prepaid)} paid minus the ${money(settlement.feeRetainedFromPrepaid)} fee)` : ''}.`);
+            parts.push(`${money(settlement.refundAmount)} has been refunded to your card${settlement.feeRetainedFromPrepaid > 0 && !(settlement.creditReturned > 0) ? ` (${money(settlement.prepaid)} paid minus the ${money(settlement.feeRetainedFromPrepaid)} fee)` : ''}.`);
         } else if (settlement.holdReleased) {
             parts.push('The hold on your card has been released.');
+        }
+        if (settlement.creditReturned > 0) {
+            parts.push(`${money(settlement.creditReturned)} is back in your credit.`);
         }
         return parts.join(' ');
     }

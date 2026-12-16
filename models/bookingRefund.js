@@ -31,11 +31,17 @@ module.exports = (sequelize, DataTypes) => {
         defaultValue: 'partial',
       },
       channel: {
-        type: DataTypes.ENUM('card', 'cash', 'mixed'),
+        type: DataTypes.ENUM('card', 'cash', 'mixed', 'credit'),
         allowNull: false,
         defaultValue: 'card',
       },
       amount: {
+        type: DataTypes.DECIMAL(10, 2),
+        allowNull: false,
+        defaultValue: 0,
+      },
+      // Customer credit that paid at booking, given back with a full refund (not in `amount`).
+      creditReturned: {
         type: DataTypes.DECIMAL(10, 2),
         allowNull: false,
         defaultValue: 0,

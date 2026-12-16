@@ -40,7 +40,8 @@ function overpaymentAfterRemoval({ held, separateTips = 0, summary }) {
   const discount = money(summary?.orderSummary?.discount ?? summary?.discount);
   // At least what was prepaid at pickup stays (minimum rule).
   const required = money(Math.max(upfront, total - discount) - separateTips);
-  const refund = money(held - Math.max(0, required));
+  // Credit that paid at booking covers its part of `required`; the card only has to hold the rest.
+  const refund = money(money(held) + money(summary?.paidAtBooking?.creditUsed) - Math.max(0, required));
   return { required: Math.max(0, required), refund: refund > 0.009 ? refund : 0 };
 }
 

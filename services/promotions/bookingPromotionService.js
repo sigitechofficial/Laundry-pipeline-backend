@@ -20,16 +20,19 @@ const {
   orderAdjustment: OrderAdjustment,
   promotionAuditLog: AuditLog,
   customerCreditEntry: CreditEntry,
+  billingDetails: BillingDetails,
   cancelBooking: CancelBooking,
   customerSelectedService: CustomerSelectedService,
   customerSelectedServiceAddOn: CustomerSelectedServiceAddOn,
   service: Service,
+  zone: Zone,
   categories: Categories,
 } = require('../../models');
 const { ValidationError, NotFoundError } = require('../../middlewares/universalErrorHandler');
 const { CUSTOMER_RESERVE_MESSAGE, CASHBACK_RESERVE_MESSAGE } = require('../../utils/couponDiscount');
 const { normalizePaymentType } = require('../../utils/invoicePaymentSummary');
 const { isPromotionsCheckoutEnabled } = require('./checkoutFlag');
+const { isCreditAtBookingEnabled, creditForPrepaidMinor } = require('./creditAtBooking');
 const { buildPromotionContext } = require('./contextBuilder');
 const { evaluateBookingEligibility, buildOfferLabel, evaluatePromotions, loadHeldPromotions, targetNamesByPromotion, REQUIRED_ITEM_RULES } = require('./promotionEngine');
 const { effectiveValues, resolveDiscountMode, holdEstimateMinor } = require('./benefitHandlers');
@@ -38,7 +41,7 @@ const ledger = require('./redemptionService');
 const credit = require('./customerCreditService');
 const { COMPLETED, CANCELLED, REFUNDED } = require('../../constants/bookingStatusIds');
 const { lineItemNames, displayLineName } = require('./promotionReportService');
-const { bookingCurrency, bookingCurrencyCode } = require('../../utils/zoneCurrency');
+const { bookingCurrency, bookingCurrencyCode, zoneCurrency } = require('../../utils/zoneCurrency');
 const { categoryIdsToLookUp, missingService, missingServiceMessage } = require('./serviceFit');
 
 const normalizeCode = (code) => String(code ?? '').trim().toUpperCase();
@@ -227,6 +230,69 @@ async function attachAtBooking({ bookingId, customerId, zoneId, couponCode, paym
   }
   if (skipped.length) console.warn(`[promotions] booking ${bookingId}: promotions not held`, skipped);
   return { reserved, skipped };
+}
+
+/**
+ * The customer's credit pays its part of a card order's booking payment (minimum + service fee
+ * + tip) before the card does (docs/CREDIT_AT_BOOKING.md). Call it before the card is held or
+ * charged; calling it again with a new amount moves only the difference. Cash orders pay
+ * nothing at booking, so their credit comes off the invoice as before.
+ *
+ * Never throws: when credit cannot be read or held, the card pays what the credit does not.
+ * @param {{ bookingId: number, customerId: number, zoneId: number, paymentType?: string, prepaidTotal: number }} p
+ * @returns {{ creditUsed: number, cardAmount: number }} what each pays of `prepaidTotal`
+ */
+async function applyCreditAtBooking({ bookingId, customerId, zoneId, paymentType, prepaidTotal }) {
+  const total = Math.max(0, roundMoney(prepaidTotal));
+  if (!bookingId || normalizePaymentType(paymentType) === 'cash') return { creditUsed: 0, cardAmount: total };
+  let creditUsed = 0;
+  try {
+    creditUsed = isCreditAtBookingEnabled(zoneId)
+      ? await credit.holdPrepaidForBooking({
+        customerId, bookingId, amount: total, currency: (await bookingCurrencyCode(bookingId)),
+      })
+      : (await credit.prepaidOnBooking(bookingId)).amount;
+  } catch (err) {
+    console.error(`[credit] booking ${bookingId}: credit at booking failed`, err.message);
+    // The hold rolled back: what the booking already held before this call still counts.
+    creditUsed = await credit.prepaidOnBooking(bookingId).then((s) => s.amount).catch(() => 0);
+  }
+  creditUsed = Math.min(total, roundMoney(creditUsed));
+  await BillingDetails.update({ creditAtBooking: creditUsed }, { where: { bookingId } });
+  return { creditUsed, cardAmount: roundMoney(total - creditUsed) };
+}
+
+/**
+ * What applyCreditAtBooking would do for a card order in this zone right now (nothing is held).
+ * The checkout shows it; the booking works it out again, so a stale quote never charges wrong.
+ */
+async function quoteCreditAtBooking({ customerId, zoneId, tipAmount = 0 }) {
+  const z = await Zone.findByPk(zoneId, { attributes: ['id', 'zoneMinimumAmount', 'serviceCharge'] });
+  if (!z) throw new NotFoundError('Zone not found');
+  const { currencyCode, currencySymbol } = await zoneCurrency(zoneId);
+  const minimumOrder = roundMoney(z.zoneMinimumAmount);
+  const serviceFee = roundMoney(z.serviceCharge);
+  const tip = roundMoney(tipAmount);
+  const total = roundMoney(minimumOrder + serviceFee + tip);
+  const enabled = isCreditAtBookingEnabled(zoneId);
+  const balance = await credit.availableIn(customerId, currencyCode);
+  const creditUsed = enabled ? fromMinor(creditForPrepaidMinor(toMinor(total), toMinor(balance), currencyCode)) : 0;
+  const onCard = roundMoney(total - creditUsed);
+  const m = (n) => `${currencySymbol}${roundMoney(n).toFixed(2)}`;
+  const left = roundMoney(balance - creditUsed);
+  let message = null;
+  if (creditUsed > 0) {
+    message = onCard > 0
+      ? `${m(creditUsed)} of your credit is used now, so your card pays ${m(onCard)}.`
+      : `Your credit covers this payment, so nothing is held on your card now.`;
+    if (left > 0) message += ` ${m(left)} credit is left for the rest of your bill or your next order.`;
+  } else if (balance > 0) {
+    message = `You have ${m(balance)} credit. It is used automatically on your final bill.`;
+  }
+  return {
+    enabled, currency: currencyCode, currencySymbol, minimumOrder, serviceFee, tip,
+    total, creditBalance: balance, creditUsed, onCard, creditLeft: left, message,
+  };
 }
 
 /** Booking did not go ahead (card hold failed, cancelled before payment): give the holds back. */
@@ -445,7 +511,10 @@ async function priceCreditAtInvoice({ bookingId, allowance, currency }) {
         amount: Math.max(0, allowance),
         currency: currency || await bookingCurrencyCode(bookingId),
       })
-      : (before.amount ? (await credit.releaseForBooking(bookingId, 'Credit switched off'), 0) : 0);
+      // Only the credit on the invoice; what already paid at booking stays paid.
+      : (before.amount
+        ? await credit.holdForBooking({ customerId: b.customerId, bookingId, amount: 0, currency: currency || await bookingCurrencyCode(bookingId) })
+        : 0);
     return { amount, previous: before.amount };
   } catch (err) {
     // Lock conflict or similar: keep the previous hold (the transaction rolled back).
@@ -497,6 +566,8 @@ async function reverseForBooking(bookingId, reason) {
   try {
     await credit.reverseCashbackForBooking(bookingId, why);
     await credit.restoreSpendForBooking(bookingId, why);
+    // Credit still held (refunded before the order was finished) goes straight back.
+    await credit.releaseForBooking(bookingId, why);
   } catch (err) {
     console.error(`[credit] booking ${bookingId}: refund handling failed`, err.message);
   }
@@ -644,9 +715,10 @@ async function settleClosedBookings({ limit = 200 } = {}) {
   const [creditToCommit] = await sequelize.query(
     `SELECT DISTINCT e.bookingId FROM customer_credit_entries e
        JOIN billingDetails bd ON bd.bookingId = e.bookingId
-     WHERE e.type = 'SPEND' AND e.status = 'HELD' AND bd.paymentStatus = 'Paid'
+       JOIN bookings b ON b.id = e.bookingId
+     WHERE e.type = 'SPEND' AND e.status = 'HELD' AND (bd.paymentStatus = 'Paid' OR b.bookingStatusId = :completed)
      LIMIT :limit`,
-    { replacements: { limit } }
+    { replacements: { completed: COMPLETED, limit } }
   );
   const [creditToRelease] = await sequelize.query(
     `SELECT DISTINCT e.bookingId FROM customer_credit_entries e
@@ -715,7 +787,7 @@ async function settleClosedBookings({ limit = 200 } = {}) {
 // ─── Customer view (Phase 6) ────────────────────────────────────────────────
 
 const CUSTOMER_MESSAGES = {
-  holding: 'Your offer is saved. The discount is applied when the shop finalises your invoice after inspection.',
+  holding: 'Your offer is saved. The discount is applied when the shop finalises your invoice after inspection. Any part that cannot come off goes to your credit.',
   applied: 'Your discount is on the invoice. Final once the invoice is paid.',
   paid: 'Discount applied to your paid invoice.',
   notApplied: 'Your offer did not apply to this invoice.',
@@ -851,16 +923,31 @@ async function customerPromotionSummary(bookingId) {
 
 /** Credit movements of one booking: credit used to pay it, cashback it earned. */
 async function bookingCreditView(bookingId) {
-  const rows = await CreditEntry.findAll({ where: { bookingId }, attributes: ['type', 'status', 'amount'] });
+  const rows = await CreditEntry.findAll({ where: { bookingId }, attributes: ['type', 'status', 'amount', 'purpose'] });
   const sum = (list) => fromMinor(list.reduce((t, e) => t + Math.abs(toMinor(e.amount)), 0));
   const spends = rows.filter((e) => e.type === 'SPEND' && ['HELD', 'COMMITTED'].includes(e.status));
-  const returned = sum(rows.filter((e) => e.type === 'RESTORE'));
+  const releasedAtBooking = sum(rows.filter((e) => e.type === 'SPEND' && e.purpose === 'PREPAID' && e.status === 'RELEASED'));
+  const heldAtBooking = sum(spends.filter((e) => e.purpose === 'PREPAID'));
+  let returned = sum(rows.filter((e) => e.type === 'RESTORE'));
+  if (releasedAtBooking > 0) {
+    // A cancelled order gave its booking credit back (a new split on a live order is not that).
+    const [b, bill] = await Promise.all([
+      Booking.findByPk(bookingId, { attributes: ['bookingStatusId'] }),
+      BillingDetails.findOne({ where: { bookingId }, attributes: ['creditAtBooking'] }),
+    ]);
+    if (Number(b?.bookingStatusId) === 19) {
+      returned = roundMoney(returned + Math.max(0, Number(bill?.creditAtBooking || 0) - heldAtBooking));
+    }
+  }
   return {
-    creditUsed: spends.length
+    creditUsed: spends.length || returned > 0
       ? {
         amount: sum(spends),
         status: spends.some((e) => e.status === 'COMMITTED') ? 'paid' : 'held',
-        // Given back as credit after a full refund.
+        // Of `amount`: what paid part of the booking payment, and what came off the invoice.
+        atBooking: heldAtBooking,
+        onInvoice: sum(spends.filter((e) => e.purpose !== 'PREPAID')),
+        // Given back as credit (order cancelled or fully refunded).
         returned,
       }
       : null,
@@ -921,7 +1008,8 @@ async function stripePromoSnapshot(bookingId) {
       storedPromotionDiscount(bookingId),
       bookingCreditView(bookingId),
     ]);
-    if (!holds.length && !(discountAmount > 0) && !(creditView.creditUsed > 0)) {
+    const creditUsed = Number(creditView.creditUsed?.amount) || 0;
+    if (!holds.length && !(discountAmount > 0) && !(creditUsed > 0)) {
       return empty;
     }
 
@@ -952,7 +1040,7 @@ async function stripePromoSnapshot(bookingId) {
         ? discountAmount > 0
           ? 'applied'
           : 'holding'
-        : discountAmount > 0 || creditView.creditUsed > 0
+        : discountAmount > 0 || creditUsed > 0
           ? 'applied'
           : '';
 
@@ -963,7 +1051,7 @@ async function stripePromoSnapshot(bookingId) {
       couponCodes: codes.join(','),
       discountAmount: roundMoney(discountAmount),
       cashbackAmount: roundMoney(cashbackAmount),
-      creditUsed: roundMoney(creditView.creditUsed || 0),
+      creditUsed: roundMoney(creditUsed),
       promotionStatus,
     };
   } catch (err) {
@@ -1007,6 +1095,8 @@ module.exports = {
   usesPromotionCode,
   validateCodeForCheckout,
   attachAtBooking,
+  applyCreditAtBooking,
+  quoteCreditAtBooking,
   releaseForBooking,
   priceAtInvoice,
   priceCreditAtInvoice,

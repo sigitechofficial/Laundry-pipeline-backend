@@ -32,6 +32,8 @@ module.exports = (sequelize, DataTypes) => {
       promotionId: { type: DataTypes.INTEGER, allowNull: true },
       redemptionId: { type: DataTypes.INTEGER, allowNull: true },
       sourceEntryId: { type: DataTypes.INTEGER, allowNull: true },
+      // What a SPEND paid for: INVOICE (a discount on the bill) or PREPAID (the booking payment).
+      purpose: { type: DataTypes.STRING(16), allowNull: false, defaultValue: 'INVOICE' },
       idempotencyKey: { type: DataTypes.STRING(120), allowNull: true, unique: true },
       description: { type: DataTypes.STRING(255), allowNull: true },
       reason: { type: DataTypes.STRING(500), allowNull: true },

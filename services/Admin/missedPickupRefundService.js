@@ -112,7 +112,7 @@ async function loadBookings(ids) {
             'maxPickupAttempts', 'updatedAt',
         ],
         include: [
-            { model: db.billingDetails, as: 'billingDetail', required: false, attributes: ['upfrontAmount', 'serviceCharge', 'total'] },
+            { model: db.billingDetails, as: 'billingDetail', required: false, attributes: ['upfrontAmount', 'serviceCharge', 'total', 'creditAtBooking'] },
             { model: db.tip, as: 'tips', required: false, attributes: ['id', 'amount'] },
             { model: db.users, as: 'customer', required: false, attributes: ['id', 'firstName', 'lastName', 'email', 'stripeCustomerId'] },
             { model: db.zone, required: false, attributes: ['id', 'name'] },
@@ -184,7 +184,8 @@ async function buildRows(bookings) {
         const f = facts.get(Number(b.id)) || { fee: 0, keptAmount: null, separateRecorded: false, attempt: null };
         const currency = await zoneCurrencyCode(b.zoneId);
         const feeCurrency = f.attempt?.feeCurrency || currency;
-        const prepaid = cancelBookingService.resolvePrepaidChargedAmount(b);
+        // The card part only: credit that paid at booking goes back to credit, not to the card.
+        const prepaid = cancelBookingService.splitCancelMoney({ booking: b }).card;
         const d = describeSettlement({
             paymentConfirmed: Boolean(b.paymentConfirmed),
             prepaid,

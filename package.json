@@ -34,6 +34,7 @@
     "test:settlement": "node tests/settlementMoney.test.js && node tests/commissionNet.test.js",
     "test:promotions-e2e": "node tests/promotionsCheckout.e2e.test.js",
     "test:promotions-cases": "node tests/promotionsCases.e2e.test.js",
+    "test:credit-at-booking": "node tests/creditAtBooking.e2e.test.js",
     "test:cashback-e2e": "node tests/cashbackCredit.e2e.test.js",
     "test:credit-db": "node tests/customerCredit.db.test.js",
     "test:driver-round-db": "node tests/driverRound.db.test.js",

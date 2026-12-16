@@ -465,9 +465,9 @@ async function paymentIntentGet(paymentIntentId) {
 /*
  *   GET PaymentIntent
  */
-async function getIntent(paymentIntentId) {
+async function getIntent(paymentIntentId, params) {
     try {
-        const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId)
+        const paymentIntent = await stripe.paymentIntents.retrieve(paymentIntentId, ...(params ? [params] : []))
         return paymentIntent
     } catch (error) {
         throw new customError(`${error.message} `, 200)

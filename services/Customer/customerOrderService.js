@@ -1245,6 +1245,11 @@ async function buildCustomerBookingPolicySummaries(bookingPlain) {
                 prepaidCharged,
                 feeBaseAmount
             );
+            // `refundAmount` is everything that comes back; this says how (card / credit).
+            feePreview.refundSplit = cancelBookingService.splitCancelMoney({
+                booking: bookingPlain,
+                fee: feePreview.cancellationCharge,
+            });
         }
     }
 
@@ -1600,7 +1605,16 @@ class CustomerOrderService {
     async _findDuplicateBooking(data, userId, idempotencyKey) {
         const placed = async (row) => {
             if (!row || Number(row.bookingStatusId) === CANCELLED_STATUS_ID) return false;
-            if (row.paymentType === 'card') return !!row.paymentIntentId;
+            if (row.paymentType === 'card' && !row.paymentIntentId) {
+                // No card hold because the customer's credit paid all of it: placed too.
+                const bill = await billingDetails.findOne({
+                    where: { bookingId: row.id }, attributes: ['total', 'creditAtBooking'],
+                });
+                const credit = Number(bill?.creditAtBooking) || 0;
+                if (!(credit > 0) || credit + 0.009 < Number(bill.total)) return false;
+            } else if (row.paymentType === 'card') {
+                return true;
+            }
             const history = await bookingHistory.findOne({
                 where: { bookingId: row.id },
                 attributes: ['id'],
@@ -2198,7 +2212,11 @@ class CustomerOrderService {
             discount = 0;
         }
 
-        // Prepaid basket (auth hold / Pay Now) — never reduced by laundry promo.
+        // Who pays the booking payment (card orders): shown to the customer after booking.
+        let bookingPayment = null;
+
+        // Prepaid basket (auth hold / Pay Now) — never reduced by laundry promo. Customer
+        // credit can pay part of it (applyCreditAtBooking below).
         const parsedUpfront = parseFloat(upfrontAmount) || 0;
         const parsedServiceCharge = parseFloat(zoneSeviceCharge) || 0;
         const parsedTip = parseFloat(tipAmount) || 0;
@@ -2282,16 +2300,28 @@ class CustomerOrderService {
                 );
             }
 
-            const holdAmount = getPickupChargeAmount(
+            const prepaidAmount = getPickupChargeAmount(
                 parsedUpfront,
                 parsedServiceCharge,
                 parsedTip
             );
-            if (holdAmount <= 0) {
+            if (prepaidAmount <= 0) {
                 throw new ValidationError(
                     "Cannot create authorization hold — prepaid amount is zero"
                 );
             }
+
+            // The customer's credit pays first; only the rest is held on the card. When credit
+            // covers it all there is no hold: the saved card is for the final bill only.
+            const paidWith = await bookingPromotionService.applyCreditAtBooking({
+                bookingId: bookingData.id,
+                customerId: userId,
+                zoneId,
+                paymentType,
+                prepaidTotal: prepaidAmount,
+            });
+            const holdAmount = paidWith.cardAmount;
+            bookingPayment = { total: prepaidAmount, creditUsed: paidWith.creditUsed, onCard: holdAmount };
 
             const customerRow = await users.findOne({
                 where: { id: userId },
@@ -2320,7 +2350,7 @@ class CustomerOrderService {
                 promotions,
             });
 
-            try {
+            if (holdAmount > 0) try {
                 const authHold = await createAuthorizationHold(
                     holdAmount,
                     stripeCustomerId,
@@ -2626,6 +2656,10 @@ class CustomerOrderService {
             bookingId: bookingData.id,
             orderTrackId: ordertrackingNumber,
             outstandingFeesOnBill,
+            // { total, creditUsed, onCard, currency, currencySymbol } for card orders, else null.
+            bookingPayment: bookingPayment ? { ...bookingPayment, ...(await zoneCurrency(zoneId).then(
+                ({ currencyCode, currencySymbol }) => ({ currency: currencyCode, currencySymbol })
+            )) } : null,
         };
     }
 
@@ -3073,7 +3107,7 @@ class CustomerOrderService {
                 {
                     model: billingDetails,
                     as: 'billingDetail',
-                    attributes: ["id", "upfrontAmount", "discount", "total", "zoneAdminCommission", "serviceCharge", "categoryCharge", "pickupDriverEarning", "deliveryDriverEarning", "paymentStatus", "prepaidTipAmount"],
+                    attributes: ["id", "upfrontAmount", "discount", "total", "zoneAdminCommission", "serviceCharge", "categoryCharge", "pickupDriverEarning", "deliveryDriverEarning", "paymentStatus", "prepaidTipAmount", "creditAtBooking"],
                     required: false,
                 },
                 {
@@ -3262,6 +3296,7 @@ class CustomerOrderService {
                 minimumOrderPayment,
                 driverTip: tipAmount,
                 prepaidDriverTip: billing.prepaidTipAmount,
+                creditAtBooking: billing.creditAtBooking,
                 discount: parseFloat(billing.discount || 0),
                 currency,
                 currencySymbol,

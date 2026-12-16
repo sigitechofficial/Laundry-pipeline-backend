@@ -69,6 +69,13 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.DECIMAL(10, 2),
       allowNull: true,
     },
+    // Part of the booking payment (minimum + service fee + tip) paid with customer credit;
+    // the card paid the rest (docs/CREDIT_AT_BOOKING.md).
+    creditAtBooking: {
+      type: DataTypes.DECIMAL(10, 2),
+      allowNull: false,
+      defaultValue: 0,
+    },
     // Card money held above the pickup payment while a repriced bill's difference is due
     // (services/payments/repriceSettlementService.js); 0 otherwise.
     paidAfterBooking: {

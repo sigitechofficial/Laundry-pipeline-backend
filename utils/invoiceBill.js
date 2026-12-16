@@ -98,7 +98,13 @@ function buildInvoiceBill(ps = {}, facts = {}) {
     const days = Number(sf.chargeableDays) || 0;
     add('storageFee', `Storage fee (${days} day${days === 1 ? '' : 's'})`, storage, '+');
   }
-  if (paidAtBooking > 0) add('paidAtBooking', 'Paid at booking', paidAtBooking, '-');
+  // Customer credit pays its part of the booking payment first, the card the rest.
+  const creditAtBooking = isCash ? 0 : Math.min(paidAtBooking, round(paid.creditUsed));
+  const cardAtBooking = round(paidAtBooking - creditAtBooking);
+  if (creditAtBooking > 0) add('creditAtBooking', 'Credit used at booking', creditAtBooking, '-');
+  if (cardAtBooking > 0) {
+    add('paidAtBooking', creditAtBooking > 0 ? 'Paid by card at booking' : 'Paid at booking', cardAtBooking, '-');
+  }
   if (paidLater > 0) add('paidLater', ps.paidLater?.label || 'Paid', paidLater, '-');
   add('leftToPay', 'Left to pay', leftToPay, null, true);
 
@@ -114,7 +120,7 @@ function buildInvoiceBill(ps = {}, facts = {}) {
   const limited = worth != null && worth > applied + 0.01;
   // The rest of the offer is credited when the order is completed (issueDiscountCreditForBooking).
   const toCredit = limited && !facts.closed
-    ? ` The other ${money(sym, worth - applied)} goes to your credit when the order is completed.`
+    ? ` The other ${money(sym, worth - applied)} goes to your credit when the order is completed, and is used on your next order.`
     : '';
   if (limited) {
     if (paidAtBooking > 0) {

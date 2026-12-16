@@ -151,6 +151,8 @@ async function createBooking(req, res) {
     return ResponseHelper.success(res, result.message, {
         bookingId: result.bookingId ?? null,
         orderTrackId: result.orderTrackId ?? null,
+        // Card orders: { total, creditUsed, onCard, currency, currencySymbol } of the booking payment.
+        bookingPayment: result.bookingPayment ?? null,
     });
 }
 
@@ -580,6 +582,17 @@ async function cancelCustomerBooking(req, res) {
         }
     } catch (_) {
         /* not recurring */
+    }
+
+    // Customer credit that paid at booking goes back as credit, not to the card: say so.
+    const creditBack = Number(result?.creditReturned) || 0;
+    if (creditBack > 0) {
+        const { currencySymbolOf, warmCurrencySymbols } = require('../../utils/currencySymbols');
+        await warmCurrencySymbols();
+        const back = `${currencySymbolOf(result.currency)}${creditBack.toFixed(2)} is back in your credit`;
+        message = message === "Booking cancelled successfully"
+            ? `Booking cancelled. ${back}.`
+            : message.replace("Booking cancelled.", `Booking cancelled. ${back}.`);
     }
 
     return ResponseHelper.success(res, message, result);

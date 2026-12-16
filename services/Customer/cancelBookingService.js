@@ -88,6 +88,38 @@ class CancelBookingService {
     }
 
     /**
+     * Where the money of a cancelled card order goes (pure). The booking payment was paid by
+     * customer credit (billingDetails.creditAtBooking) and the card, so a fee kept from it comes
+     * off the card part first, then the credit; what is left goes back the way it came.
+     * Not captured yet (card hold only): nothing was taken, so the hold is released, all the
+     * credit goes back and the fee is charged on its own.
+     * @param {{ booking: object, fee: number, retained?: number }} p retained = the part of the
+     *   fee kept from the booking payment when the caller already decided it (default: up to all)
+     * @returns {{ total, credit, card, captured, feeFromCard, feeFromCredit, refundToCard, creditReturned }}
+     */
+    splitCancelMoney({ booking: b, fee = 0, retained = null }) {
+        const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
+        const isCash = (b.paymentType || 'card') === 'cash';
+        const total = isCash ? 0 : round(this.resolvePrepaidChargedAmount(b));
+        const credit = isCash ? 0 : Math.min(total, Math.max(0, round(b.billingDetail?.creditAtBooking)));
+        const card = round(total - credit);
+        const captured = Boolean(b.paymentConfirmed) && !isCash;
+        const keep = captured ? Math.min(total, Math.max(0, round(retained == null ? fee : retained))) : 0;
+        const feeFromCard = Math.min(card, keep);
+        const feeFromCredit = round(keep - feeFromCard);
+        return {
+            total,
+            credit,
+            card,
+            captured,
+            feeFromCard,
+            feeFromCredit,
+            refundToCard: captured ? round(card - feeFromCard) : 0,
+            creditReturned: round(credit - feeFromCredit),
+        };
+    }
+
+    /**
      * Off-session cancel fee to charge on the saved card.
      * Hold-only: full policy fee. Captured + fee > prepaid: remaining (fee − prepaid).
      */
@@ -230,7 +262,7 @@ class CancelBookingService {
                     model: billingDetails,
                     as: 'billingDetail',
                     required: false,
-                    attributes: ['upfrontAmount', 'serviceCharge', 'total', 'paymentStatus'],
+                    attributes: ['upfrontAmount', 'serviceCharge', 'total', 'paymentStatus', 'creditAtBooking'],
                 },
                 {
                     model: tip,
@@ -293,6 +325,12 @@ class CancelBookingService {
             feeBaseAmount
         );
 
+        // How the fee and the refund fall on the card and on the customer's credit.
+        const split = this.splitCancelMoney({
+            booking: bookingData,
+            fee: cancellationDetails.cancellationCharge,
+        });
+
         // Step 7a: Release uncaptured authorization hold (placed at booking)
         // before any separate cancel-fee charge. Captured payments use refund instead.
         let authHoldRelease = null;
@@ -339,7 +377,8 @@ class CancelBookingService {
         // Step 7b: Off-session cancel fee — full fee (hold-only) or remaining (captured + fee > prepaid).
         const prepaidAlreadyCaptured =
             Boolean(bookingData.paymentConfirmed) &&
-            Boolean(bookingData.paymentIntentId);
+            // Paid fully with credit: there is no card payment, but the booking was paid.
+            (Boolean(bookingData.paymentIntentId) || split.credit > 0);
         const separateCancelChargeAmount = this.resolveSeparateCancelChargeAmount(
             cancellationDetails.cancellationCharge,
             prepaidAlreadyCaptured,
@@ -441,8 +480,10 @@ class CancelBookingService {
             cancelPayload.cancellationPolicyId = activeCancellationPolicy.id;
         }
         await booking.update(cancelPayload, { where: { id: bookingId } });
-        // Give back the promotions this booking held (never throws).
-        await require('../promotions/bookingPromotionService').releaseForBooking(bookingId, 'Cancelled by customer');
+        // Give back the promotions and credit this booking held, less a fee kept from the credit.
+        const creditBack = await this.returnBookingCredit(bookingId, split, 'Cancelled by customer');
+        const { currencySymbolOf, warmCurrencySymbols } = require('../../utils/currencySymbols');
+        await warmCurrencySymbols(); // the text below says "£", not "GBP"
 
         // Close any active live-tracking session (non-blocking)
         try {
@@ -476,7 +517,7 @@ class CancelBookingService {
         if (
             bookingData.paymentConfirmed &&
             bookingData.paymentIntentId &&
-            cancellationDetails.refundAmount > 0 &&
+            split.refundToCard > 0 &&
             (bookingData.paymentType || 'card') !== 'cash'
         ) {
             try {
@@ -487,15 +528,15 @@ class CancelBookingService {
                 const refundPresentation = buildStripeRefundPresentation({
                     bookingId,
                     orderTrackId: bookingData.orderTrackId,
-                    amountRefunded: cancellationDetails.refundAmount,
-                    feeRetained: cancellationDetails.cancellationCharge,
+                    amountRefunded: split.refundToCard,
+                    feeRetained: split.feeFromCard,
                     currency: cancellationDetails.currency,
                     customer: customerForStripe || { id: customerId },
                 });
                 refundDetails = await this.processRefund(
                     customerId,
                     bookingId,
-                    cancellationDetails.refundAmount,
+                    split.refundToCard,
                     cancellationDetails.currency,
                     bookingData.paymentIntentId,
                     bookingData.orderTrackId,
@@ -511,7 +552,7 @@ class CancelBookingService {
         } else if (
             bookingData.paymentConfirmed &&
             bookingData.paymentIntentId &&
-            cancellationDetails.refundAmount <= 0 &&
+            split.refundToCard <= 0 &&
             cancellationDetails.cancellationCharge > 0 &&
             (bookingData.paymentType || 'card') !== 'cash'
         ) {
@@ -524,7 +565,7 @@ class CancelBookingService {
                     bookingId,
                     orderTrackId: bookingData.orderTrackId,
                     amountRefunded: 0,
-                    feeRetained: cancellationDetails.cancellationCharge,
+                    feeRetained: split.credit > 0 ? split.feeFromCard : cancellationDetails.cancellationCharge,
                     currency: cancellationDetails.currency,
                     customer: customerForStripe || { id: customerId },
                 });
@@ -542,7 +583,7 @@ class CancelBookingService {
             }
         } else if (
             bookingData.paymentConfirmed &&
-            cancellationDetails.refundAmount > 0 &&
+            split.refundToCard > 0 &&
             !bookingData.paymentIntentId
         ) {
             // No PaymentIntent — keep wallet credit ledger only
@@ -550,7 +591,7 @@ class CancelBookingService {
                 refundDetails = await this.processWalletRefundOnly(
                     customerId,
                     bookingId,
-                    cancellationDetails.refundAmount,
+                    split.refundToCard,
                     cancellationDetails.currency
                 );
             } catch (walletErr) {
@@ -596,8 +637,36 @@ class CancelBookingService {
                         authHoldRelease.alreadyCanceled)
             ),
             authHoldReleaseError: authHoldReleaseError,
-            message: cancellationDetails.message
+            // What went back to the card and to the customer's credit.
+            refundToCard: split.refundToCard,
+            creditReturned: creditBack.returned,
+            creditKeptAsFee: creditBack.kept,
+            message: creditBack.returned > 0
+                ? `${cancellationDetails.message}. ${currencySymbolOf(cancellationDetails.currency)}${creditBack.returned.toFixed(2)} is back in your credit`
+                : cancellationDetails.message
         };
+    }
+
+    /**
+     * Give back what a cancelled booking held: promotions, credit on its invoice, and the credit
+     * that paid at booking less the part of a fee the card payment did not cover. Never throws.
+     * @returns {{ kept: number, returned: number }} of the booking credit
+     */
+    async returnBookingCredit(bookingId, split, reason) {
+        let out = { kept: 0, returned: 0 };
+        const credit = require('../promotions/customerCreditService');
+        try {
+            out = await credit.settlePrepaidOnCancel({
+                bookingId,
+                keepAmount: split?.feeFromCredit || 0,
+                reason,
+            });
+        } catch (err) {
+            // Nothing moved (rolled back): the release below returns all of it to the customer.
+            console.error(`[credit] booking ${bookingId}: keeping the fee from credit failed`, err.message);
+        }
+        await require('../promotions/bookingPromotionService').releaseForBooking(bookingId, reason);
+        return out;
     }
 
     /**
@@ -651,6 +720,9 @@ class CancelBookingService {
             }
         }
 
+        // Customer credit on the order goes back with it (read before anything is returned).
+        const creditHeld = (await require('../promotions/customerCreditService').returnableOnBooking(bookingId)).total;
+
         // 2. Captured card payments / collected cash → full refund (with shop clawback).
         const adminRefundService = require('../Admin/adminRefundService');
         let refund = null;
@@ -661,7 +733,8 @@ class CancelBookingService {
                 `Could not check the card payment ${unreadable.paymentIntentId} with Stripe, so the order was not cancelled. Try again.`
             );
         }
-        if (preview.eligible && Number(preview.refundableNow) > 0.009) {
+        // Also an order only credit paid for: its credit and the shop's share go back the same way.
+        if (preview.eligible) {
             const result = await adminRefundService.issueRefund(
                 bookingId,
                 {
@@ -719,7 +792,13 @@ class CancelBookingService {
             ...this.describeCancellationFee({ fee: 0 }),
         });
         await booking.update({ bookingStatusId: 19 }, { where: { id: bookingId } });
+        const creditService = require('../promotions/customerCreditService');
         await require('../promotions/bookingPromotionService').releaseForBooking(bookingId, 'Cancelled by admin');
+        // Credit already spent for good (the order was paid) comes back too. Idempotent: a full
+        // card refund above has already returned it.
+        await creditService.restoreSpendForBooking(bookingId, 'Cancelled by admin').catch((err) =>
+            console.error(`[adminCancel] booking ${bookingId}: credit not returned`, err?.message || err)
+        );
         try {
             await require('../Agent/invoiceAutoChargeService').cancelAutoChargeForBooking(bookingId, 'cancelled by admin');
         } catch (err) {
@@ -746,6 +825,7 @@ class CancelBookingService {
             refundAmount: refund?.amount || 0,
             refundCurrency: refund?.currency || preview.currency || null,
             holdReleased: authHoldReleased,
+            creditReturned: creditHeld,
         }).catch((err) => console.error(`[adminCancel] booking ${bookingId}: notify failed`, err?.message || err));
 
         return {
@@ -754,6 +834,7 @@ class CancelBookingService {
             cancellationCharge: 0,
             authHoldReleased,
             refund,
+            creditReturned: creditHeld,
         };
     }
 
@@ -763,7 +844,7 @@ class CancelBookingService {
      * socket event the shop app drops orders on, plus a push. Never throws.
      * @param {object} bookingData row loaded before the cancel (status before it)
      */
-    async notifyAdminCancellation(bookingData, { refundAmount = 0, refundCurrency = null, holdReleased = false } = {}) {
+    async notifyAdminCancellation(bookingData, { refundAmount = 0, refundCurrency = null, holdReleased = false, creditReturned = 0 } = {}) {
         const collected = Boolean(bookingData.pickupCompletedAt) || Number(bookingData.bookingStatusId) >= 7;
         const shopTold = notifyShopOfAdminCancellation(bookingData, {
             findShopOwnerUserId: async (addressId) =>
@@ -783,6 +864,7 @@ class CancelBookingService {
             const { title, body } = adminCancelCustomerMessage(bookingData, {
                 refundAmount,
                 holdReleased,
+                creditReturned,
                 currencySymbol,
             });
             customerTold = sendNotification(bookingData.customerId, title, body, {

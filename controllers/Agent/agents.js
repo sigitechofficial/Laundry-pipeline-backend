@@ -202,6 +202,7 @@ const {
 const invoiceManagementService = require("../../services/Agent/invoiceManagementService");
 const repriceSettlement = require("../../services/payments/repriceSettlementService");
 const bookingPromotionService = require("../../services/promotions/bookingPromotionService");
+const customerCreditService = require("../../services/promotions/customerCreditService");
 const shopReportsService = require("../../services/Agent/shopReportsService");
 const {
     getCustomerDeclaredServices,
@@ -2214,7 +2215,7 @@ exports.agentBookingStatusOnTheWay = async (req, res) => {
     const serviceCharge = parseFloat(bookingfind.billingDetail?.serviceCharge || 0) || 0;
     const driverTip = bookingTipAmountFromTips(bookingfind.tips);
     const basePickupCharge = getPickupChargeAmount(upfrontAmount, serviceCharge, 0);
-    const initialChargeAmount = getPickupChargeAmount(
+    const prepaidTotal = getPickupChargeAmount(
         upfrontAmount,
         serviceCharge,
         driverTip
@@ -2274,10 +2275,24 @@ exports.agentBookingStatusOnTheWay = async (req, res) => {
     console.log("💰 Upfront Amount:", upfrontAmount);
     console.log("💰 Service Charge:", serviceCharge);
     console.log("💰 Driver Tip:", driverTip);
-    console.log("💰 Initial Charge (upfront + service + tip):", initialChargeAmount);
     console.log("👤 Customer:", bookingfind.customer.stripeCustomerId);
     console.log("💳 Payment Method:", bookingfind.paymentMethodId);
     console.log("🔑 Existing Payment Intent:", bookingfind.paymentIntentId);
+
+    // The customer's credit pays its part first (docs/CREDIT_AT_BOOKING.md). With a card hold the
+    // split was fixed at booking; without one (recurring orders, older apps) it is made now.
+    const creditUsed = bookingfind.paymentIntentId
+        ? (await customerCreditService.prepaidOnBooking(bookingId)).amount
+        : (await bookingPromotionService.applyCreditAtBooking({
+            bookingId: Number(bookingId),
+            customerId: bookingfind.customerId,
+            zoneId: bookingfind.zoneId,
+            paymentType,
+            prepaidTotal,
+        })).creditUsed;
+    const initialChargeAmount = parseFloat(Math.max(0, prepaidTotal - creditUsed).toFixed(2));
+    console.log("💰 Credit used at booking:", creditUsed);
+    console.log("💰 Initial Charge (upfront + service + tip):", initialChargeAmount);
 
     const orderLabel = bookingfind.orderTrackId || String(bookingId);
 
@@ -2346,8 +2361,11 @@ exports.agentBookingStatusOnTheWay = async (req, res) => {
         }
     }
 
+    const paidByCredit = !paymentIntent && initialChargeAmount <= 0 && creditUsed > 0;
+    if (paidByCredit) captureMode = "customer_credit";
+
     // Legacy bookings (no hold) or hold unusable — charge off-session as before
-    if (!paymentIntent) {
+    if (!paymentIntent && !paidByCredit) {
         const idempotencyKey = `booking_${bookingId}_ontheway_${Date.now()}`;
         console.log(`🔒 Fallback charge idempotency key: ${idempotencyKey}`);
         paymentIntent = await chargeOffSession(
@@ -2366,15 +2384,17 @@ exports.agentBookingStatusOnTheWay = async (req, res) => {
         );
     }
 
-    if (paymentIntent.status !== "succeeded" && !paymentIntent.alreadyCaptured) {
+    if (!paidByCredit && paymentIntent.status !== "succeeded" && !paymentIntent.alreadyCaptured) {
         throw new ValidationError(`Payment failed. Status: ${paymentIntent.status}`);
     }
 
     await booking.update(
         {
             bookingStatusId: 4,
-            paymentIntentId: paymentIntent.id,
-            pickupPaymentIntentId: paymentIntent.id,
+            // Paid fully with credit: no card payment to remember.
+            ...(paymentIntent
+                ? { paymentIntentId: paymentIntent.id, pickupPaymentIntentId: paymentIntent.id }
+                : {}),
             paymentConfirmed: true,
         },
         { where: { id: bookingId } }
@@ -2411,9 +2431,10 @@ exports.agentBookingStatusOnTheWay = async (req, res) => {
     });
 
     return ResponseHelper.success(res, "Booking status updated and payment captured", {
-        paymentIntentId: paymentIntent.id,
+        paymentIntentId: paymentIntent?.id || null,
         paymentStatus: "succeeded",
         amountCharged: initialChargeAmount,
+        creditUsed,
         upfrontAmount,
         serviceCharge,
         driverTip,

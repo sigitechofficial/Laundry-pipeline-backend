@@ -131,7 +131,7 @@ function notifyShopOfAdminCancellation(bookingRow, deps, { collected = false } =
  * @param {object} bookingRow id, orderTrackId
  * @param {{ refundAmount?: number, holdReleased?: boolean, currencySymbol?: string }} money
  */
-function adminCancelCustomerMessage(bookingRow, { refundAmount = 0, holdReleased = false, currencySymbol = '' } = {}) {
+function adminCancelCustomerMessage(bookingRow, { refundAmount = 0, holdReleased = false, creditReturned = 0, currencySymbol = '' } = {}) {
     const label = bookingRow?.orderTrackId || String(bookingRow?.id);
     const parts = [`Your order #${label} was cancelled by Just Dry Cleans support.`];
     const refund = Math.round((Number(refundAmount) || 0) * 100) / 100;
@@ -140,6 +140,8 @@ function adminCancelCustomerMessage(bookingRow, { refundAmount = 0, holdReleased
     } else if (holdReleased) {
         parts.push('The hold on your card has been released.');
     }
+    const credit = Math.round((Number(creditReturned) || 0) * 100) / 100;
+    if (credit > 0) parts.push(`${currencySymbol}${credit.toFixed(2)} is back in your credit.`);
     parts.push('No cancellation fee applies.');
     return { title: 'Order cancelled', body: parts.join(' ') };
 }

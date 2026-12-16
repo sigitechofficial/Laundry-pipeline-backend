@@ -1038,6 +1038,19 @@ async function generateNextBookingFromCompleted({
       console.warn(`[recurring] promotions for generated booking ${created.id} failed:`, err?.message || err);
     }
 
+    // The customer's credit pays first; the card is charged the rest when the driver sets off.
+    try {
+      await require('../promotions/bookingPromotionService').applyCreditAtBooking({
+        bookingId: created.id,
+        customerId: created.customerId,
+        zoneId: created.zoneId,
+        paymentType,
+        prepaidTotal,
+      });
+    } catch (err) {
+      console.warn(`[recurring] credit for generated booking ${created.id} failed:`, err?.message || err);
+    }
+
     try {
       const {
         ensureCustomerDeclaredSnapshot,
