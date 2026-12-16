@@ -38,6 +38,7 @@
     "test:credit-db": "node tests/customerCredit.db.test.js",
     "test:driver-round-db": "node tests/driverRound.db.test.js",
     "test:slot-capacity": "node tests/shopSlotCapacity.e2e.test.js",
+    "test:track": "node tests/publicOrderTracking.e2e.test.js",
     "test:support-staff": "node tests/supportStaffTickets.e2e.test.js",
     "test:routing": "node tests/routingRecurring.e2e.test.js",
     "db:seed:local-fixtures": "node scripts/seed-local-fixtures.js",

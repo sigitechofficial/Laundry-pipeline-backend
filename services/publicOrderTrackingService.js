@@ -127,19 +127,22 @@ function timelineFor(row, { full }) {
 }
 
 // ─── limits (Redis, shared by every API process; open if Redis is down) ─────
-async function count(key) {
+/** Counts this try before it is checked, so tries sent at the same moment cannot slip past. */
+async function take(key) {
   try {
     const redis = require('../redis/redis');
     const n = await redis.incr(key);
     if (n === 1) await redis.expire(key, HOUR_S);
-  } catch { /* fail open */ }
-}
-async function countOf(key) {
-  try {
-    return Number(await require('../redis/redis').get(key)) || 0;
+    return n;
   } catch {
     return 0;
   }
+}
+/** The try was right: it does not count. */
+async function giveBack(key) {
+  try {
+    await require('../redis/redis').decr(key);
+  } catch { /* fail open */ }
 }
 const tooMany = () => new TooManyRequestsError('Too many tries. Please wait an hour and try again.', { retryAfterSeconds: HOUR_S });
 
@@ -193,19 +196,18 @@ async function trackPublicOrder({ orderNumber, postcodeOrEmail, ip }) {
     throw new ValidationError('Enter the full order number, for example 2277-123456. It is in your confirmation email and in the app.');
   }
   const unknownKey = `track:unknown:${ip}`;
-  if ((await countOf(unknownKey)) >= MAX_UNKNOWN_ORDERS) throw tooMany();
+  if ((await take(unknownKey)) > MAX_UNKNOWN_ORDERS) throw tooMany();
 
   const b = await models.booking.findOne({ where: { orderTrackId: number } });
-  if (!b) {
-    await count(unknownKey);
-    throw new NotFoundError('We could not find this order. Please check the order number.');
-  }
+  if (!b) throw new NotFoundError('We could not find this order. Please check the order number.');
+  await giveBack(unknownKey);
 
   const proof = text(postcodeOrEmail);
   let customer = null;
   if (proof) {
     const keys = [`track:proof:ip:${ip}`, `track:proof:order:${b.id}`];
-    for (const key of keys) if ((await countOf(key)) >= MAX_WRONG_PROOFS) throw tooMany();
+    const tries = await Promise.all(keys.map(take));
+    if (tries.some((n) => n > MAX_WRONG_PROOFS)) throw tooMany();
     const [person, addresses] = await Promise.all([
       models.users.findByPk(b.customerId, { attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum'] }),
       models.addressDb.findAll({
@@ -215,9 +217,9 @@ async function trackPublicOrder({ orderNumber, postcodeOrEmail, ip }) {
       }),
     ]);
     if (!person || !proofMatches(proof, { email: person.email, addresses })) {
-      await Promise.all(keys.map(count));
       throw new ValidationError('This postcode or email does not match the order.');
     }
+    await Promise.all(keys.map(giveBack));
     customer = person;
   }
 
