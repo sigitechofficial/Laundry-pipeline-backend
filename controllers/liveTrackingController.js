@@ -151,7 +151,8 @@ exports.getCustomerLiveTracking = async (req, res) => {
   // Stops before this one: until it is this customer's turn they get a count and a time
   // window, not where the driver is.
   const queue = enabled ? await roundViewOrNull(bookingId) : null;
-  const waiting = hidesDriver(queue);
+  // Other stops first, or the trip is over: where the driver is is not this customer's to see.
+  const hidden = hidesDriver(queue) || !snapshot?.meta?.active;
 
   const graceReadable = isWithinReadGrace(snapshot);
   const canSubscribe =
@@ -178,8 +179,8 @@ exports.getCustomerLiveTracking = async (req, res) => {
     agent: snapshot?.meta?.agent || null,
     active: Boolean(snapshot?.meta?.active),
     queue,
-    location: waiting ? null : snapshot?.location || null,
-    route: waiting ? null : snapshot?.route || null,
+    location: hidden ? null : snapshot?.location || null,
+    route: hidden ? null : snapshot?.route || null,
     reason: enabled
       ? null
       : statusId === 5 || statusId === 14

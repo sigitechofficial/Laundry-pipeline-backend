@@ -51,6 +51,15 @@ out = describeRound([stop(1, 0, there), going(2, 1, { startedAt: new Date(now) }
 assert.strictEqual(states(out), '2:live:0', 'set off after arriving: that stop is behind them');
 // An order forgotten at "arrived" does not hold everyone up.
 assert.strictEqual(openStops([stop(1, 0, { ...there, arrivedAt: new Date(now - 50 * MIN) }), stop(2, 1)], now).length, 1);
+// At the next address too, the one before not marked collected: only the last one counts.
+assert.deepStrictEqual(
+  openStops([
+    stop(1, 0, { ...there, arrivedAt: new Date(now - 20 * MIN) }),
+    stop(2, 1, { ...there, arrivedAt: new Date(now - 5 * MIN) }),
+    stop(3, 2),
+  ], now).map((s) => s.bookingId),
+  [2, 3]
+);
 
 // Nobody set off to yet: first is "next", not live.
 out = describeRound([stop(1, 0), stop(2, 1)], { now });

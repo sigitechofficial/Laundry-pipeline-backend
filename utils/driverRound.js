@@ -82,8 +82,8 @@ function openStops(stops, now = Date.now()) {
     if (arrived == null) return false;
     return now - arrived > ARRIVED_HOLDS_FOR
       || stops.some((other) => other !== stop
-        && other.phase === PHASE.ON_THE_WAY
-        && (ms(other.startedAt) ?? 0) > arrived);
+        && (other.phase === PHASE.ON_THE_WAY ? (ms(other.startedAt) ?? 0) > arrived
+          : other.phase === PHASE.ARRIVED && (ms(other.arrivedAt) ?? 0) > arrived));
   };
   return stops.filter((stop) => !left(stop)).sort(byPosition);
 }
