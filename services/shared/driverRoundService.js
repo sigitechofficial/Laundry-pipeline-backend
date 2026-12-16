@@ -447,10 +447,65 @@ async function roundAnswer(actor, { stops, entries }) {
   };
 }
 
+/**
+ * Trips already under way that no round knows about: set off to before this server version, or
+ * while the setting was off. Without this the driver's app would stop sharing them.
+ */
+async function adoptTripsUnderWay({ userId, shopOwnerId }) {
+  const isOwner = Number(userId) === Number(shopOwnerId);
+  const ownShop = isOwner && await models.addressDb.findOne({
+    where: { userId: shopOwnerId, addressType: 'LaundaryShopAddress' }, attributes: ['id'],
+  });
+  const underWay = await models.booking.findAll({
+    attributes: BOOKING_ATTRS,
+    where: {
+      [Op.or]: [
+        { bookingStatusId: 4, driverId: userId },
+        { bookingStatusId: 13, deliveryDriverId: userId },
+        ...(ownShop ? [{ bookingStatusId: 13, deliveryDriverId: null, laundryShopId: ownShop.id }] : []),
+      ],
+    },
+    order: [['id', 'DESC']],
+    limit: 100,
+  });
+  if (!underWay.length) return;
+  const ids = underWay.map((b) => b.id);
+  const [known, history] = await Promise.all([
+    models.driverRoundStop.findAll({
+      where: { driverId: userId, bookingId: { [Op.in]: ids }, startedAt: { [Op.ne]: null } },
+      attributes: ['bookingId', 'leg'],
+    }),
+    models.bookingHistory.findAll({
+      where: {
+        bookingId: { [Op.in]: ids },
+        bookingStatusId: { [Op.in]: [4, 13] },
+        createdAt: { [Op.gte]: new Date(Date.now() - TRIP_FORGOTTEN_AFTER) },
+      },
+      attributes: ['bookingId', 'bookingStatusId', 'createdAt'],
+    }),
+  ]);
+  const inRounds = new Set(known.map((k) => `${k.bookingId}:${k.leg}`));
+  const setOff = new Map(history.map((h) => [`${h.bookingId}:${phaseOf(h.bookingStatusId).leg}`, h.createdAt]));
+  const trips = (await tripsOf(underWay)).filter((t) => {
+    const key = `${t.bookingId}:${t.leg}`;
+    return setOff.has(key) && !inRounds.has(key);
+  });
+  let position = Number(await models.driverRoundStop.max('position', { where: { driverId: userId, closedAt: null } })) || 0;
+  for (const trip of orderBySlot(trips)) {
+    position += 1;
+    const row = await openRow(userId, trip.bookingId, trip.leg, position);
+    await row.update({ startedAt: setOff.get(`${trip.bookingId}:${trip.leg}`), nextToldAt: new Date() });
+  }
+}
+
 /** GET: the driver's round and today's jobs not in it. `actor`: { userId, shopOwnerId }. */
 async function getRound(actor) {
   if (!(await isEnabled())) return { enabled: false };
-  return inTurn(Number(actor.userId), async () => roundAnswer(actor, await refresh(Number(actor.userId))));
+  const driverId = Number(actor.userId);
+  return inTurn(driverId, async () => {
+    await adoptTripsUnderWay(actor);
+    return roundAnswer(actor, await refresh(driverId));
+  });
 }
 
 /**

@@ -165,9 +165,24 @@ const wait = (ms = 400) => new Promise((r) => setTimeout(r, ms));
     assert.strictEqual(list(r), '4:live:0', 'a started trip cannot be left out');
 
     await round.sweep();
+
+    // Set off to before this server knew about rounds: the driver's app finds it in the round.
+    const e = await make('10:00', '12:00', { bookingStatusId: 4 });
+    const old = await make('10:00', '12:00', { bookingStatusId: 4 });
+    const noted = (bookingId) => models.bookingHistory.create({ bookingId, bookingStatusId: 4, date: today, time: '09:00' });
+    await noted(e);
+    const longAgo = await noted(old);
+    await models.sequelize.query('UPDATE bookingHistories SET createdAt = NOW() - INTERVAL 3 DAY WHERE id = ?', { replacements: [longAgo.id] });
+    pushes.length = 0;
+    r = await round.getRound(actor);
+    assert.strictEqual(list(r), '4:live:0 5:waiting:1', 'the recent one only');
+    await round.getRound(actor);
+    assert.deepStrictEqual(pushes, []);
+
     console.log('driverRound.db: OK');
   } finally {
     await driverRoundStop.destroy({ where: { bookingId: ids } });
+    await models.bookingHistory.destroy({ where: { bookingId: ids }, force: true });
     await booking.destroy({ where: { id: ids }, force: true });
     await models.sequelize.close();
   }
