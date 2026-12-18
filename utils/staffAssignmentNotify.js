@@ -41,6 +41,10 @@ async function notifyStaffAssignmentChange({
         } catch (err) {
             console.warn('[staffAssignNotify] sendEvent failed:', err?.message || err);
         }
+        // A shop-held job is the owner's by default, not a job they were doing:
+        // handing it to staff is the owner's own act, so no "reassigned" push.
+        // The socket event above still refreshes their screens.
+        if (ownerId != null && id === ownerId) return;
         try {
             await sendNotification(id, title, body, {
                 bookingId: numericBookingId,
