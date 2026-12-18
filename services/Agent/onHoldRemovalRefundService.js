@@ -34,15 +34,21 @@ function money(n) {
  * @param {object} p.summary     invoice payment summary after the removal
  *                               (orderSummary.totalOrderAmount/discount, paidAtBooking.totalPaid)
  */
-function overpaymentAfterRemoval({ held, separateTips = 0, summary }) {
+function overpaymentAfterRemoval({ held, separateTips = 0, summary, offerLeftover = 0 }) {
   const total = money(summary?.orderSummary?.totalOrderAmount ?? summary?.totalOrderAmount);
   const upfront = money(summary?.paidAtBooking?.totalPaid ?? summary?.totalPaid);
   const discount = money(summary?.orderSummary?.discount ?? summary?.discount);
-  // At least what was prepaid at pickup stays (minimum rule).
-  const required = money(Math.max(upfront, total - discount) - separateTips);
+  const leftover = Math.max(0, money(offerLeftover));
+  // At least what was prepaid at pickup stays (minimum rule) — except the part of an offer the
+  // invoice could not take because it was already paid: that comes off what was paid.
+  const required = leftover > 0
+    ? money(total - discount - leftover - separateTips)
+    : money(Math.max(upfront, total - discount) - separateTips);
   // Credit that paid at booking covers its part of `required`; the card only has to hold the rest.
-  const refund = money(money(held) + money(summary?.paidAtBooking?.creditUsed) - Math.max(0, required));
-  return { required: Math.max(0, required), refund: refund > 0.009 ? refund : 0 };
+  let refund = money(money(held) + money(summary?.paidAtBooking?.creditUsed) - Math.max(0, required));
+  // Never more than the card holds: the rest of the leftover goes back to credit (offerLeftover.js).
+  if (leftover > 0) refund = Math.min(refund, Math.max(0, money(held)));
+  return { required: Math.max(0, required), refund: refund > 0.009 ? money(refund) : 0 };
 }
 
 /**
@@ -91,6 +97,7 @@ async function refundCardOverpayment(bookingId, opts = {}) {
     emailLines = [],
     note = '',
     queueOnFailure = true,
+    offerLeftover = 0,
   } = opts;
   try {
     const { booking, billingDetails } = models();
@@ -104,7 +111,7 @@ async function refundCardOverpayment(bookingId, opts = {}) {
 
     const { held, separateTips, verified } = await cardPosition(bookingId);
     if (!verified) throw new Error('Could not read the card payments from Stripe');
-    const { refund, required } = overpaymentAfterRemoval({ held, separateTips, summary });
+    const { refund, required } = overpaymentAfterRemoval({ held, separateTips, summary, offerLeftover });
     if (refund <= 0) return { skipped: 'nothing_overpaid', held, required };
 
     // Shop share already credited above its new earning comes back.

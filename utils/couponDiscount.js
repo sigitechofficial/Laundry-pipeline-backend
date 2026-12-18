@@ -126,7 +126,7 @@ function evaluateCouponAgainstLaundry({
 }
 
 const CUSTOMER_RESERVE_MESSAGE =
-    'Promo saved. Your discount applies when the invoice is ready after inspection — Pay Now is unchanged.';
+    'Promo saved. Your discount applies when the invoice is ready after inspection, up to the order value — Pay Now is unchanged. Any unused part of the offer is not kept as credit.';
 
 /** A cashback code gives credit after delivery, not a discount on the invoice. */
 const CASHBACK_RESERVE_MESSAGE =

@@ -632,15 +632,15 @@ async function issueCashbackForBooking(bookingId) {
   }
 }
 
-/** Push to the customer that an unused discount reached their credit (fire-and-forget). */
+/** Push to the customer that part of what they paid came back as credit (fire-and-forget). */
 function notifyDiscountCredit(customerId, bookingId, amount) {
   try {
     const { sendNotification } = require('../../utils/notification');
     // In the booking's currency (its zone's).
     bookingCurrency(bookingId).then(({ currencySymbol }) => sendNotification(
       customerId,
-      'Discount added to your credit',
-      `${currencySymbol}${amount.toFixed(2)} of your offer could not come off this order, so it is now in your credit. It is used automatically on your next order.`,
+      'Credit returned',
+      `${currencySymbol}${amount.toFixed(2)} of the credit you used on order #${bookingId} is back in your credit, because your offer covered it. It is used automatically on your next order.`,
       { bookingId: String(bookingId), type: 'discount_credited' }
     )).catch((err) => console.warn(`[credit] discount credit notification failed for booking ${bookingId}:`, err?.message || err));
   } catch (err) {
@@ -649,42 +649,92 @@ function notifyDiscountCredit(customerId, bookingId, amount) {
 }
 
 /**
+ * How the part of an offer the invoice could not take (it was already paid at booking) goes
+ * back: the card is refunded first, then the credit used at booking returns to credit. Pure.
+ * required = what the order costs after the whole offer (tips paid on their own left out).
+ * @returns {{ required:number, creditBack:number }}
+ */
+function leftoverCreditBack({ summary, leftover, separateTips = 0 }) {
+  const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
+  const total = r2(summary?.orderSummary?.totalOrderAmount);
+  const discount = r2(summary?.orderSummary?.discount);
+  const creditAtBooking = Math.max(0, r2(summary?.paidAtBooking?.creditUsed));
+  const required = Math.max(0, r2(total - discount - r2(leftover) - r2(separateTips)));
+  // Credit pays first, so it is kept first: only credit above what the order needs comes back.
+  const creditBack = r2(Math.min(creditAtBooking, Math.max(0, creditAtBooking - required)));
+  return { required, creditBack };
+}
+
+/**
  * The part of a discount the paid invoice could not take (already paid at booking, e.g. a card
- * order at the minimum) goes to the customer's credit once the order is Completed — the same
- * moment cashback is credited. Idempotent; never throws into the caller.
- * @returns {number} credit lots created now
+ * order at the minimum) goes back once the order is Completed — the same moment cashback is
+ * credited: card money is refunded to the card, credit used at booking returns to credit.
+ * An offer bigger than the order is never paid out: only money actually paid comes back.
+ * Cash orders pay nothing before the invoice, so they never have a leftover.
+ * Idempotent (the refund is worked out from what the card still holds); never throws.
+ * @returns {number} credit lots created + card refunds made now
  */
 async function issueDiscountCreditForBooking(bookingId) {
   if (!bookingId) return 0;
   try {
-    const b = await Booking.findByPk(bookingId, { attributes: ['id', 'customerId', 'bookingStatusId'] });
+    const b = await Booking.findByPk(bookingId, { attributes: ['id', 'customerId', 'bookingStatusId', 'paymentType'] });
     if (!b || Number(b.bookingStatusId) !== COMPLETED) return 0;
+    if (normalizePaymentType(b.paymentType) === 'cash') return 0;
     const rows = await Redemption.findAll({
       where: { bookingId, status: 'COMMITTED' },
       include: [{ association: 'promotion', attributes: ['id', 'name', 'benefitType'] }],
+      order: [['id', 'ASC']],
     });
-    let issued = 0;
-    for (const r of rows) {
-      if (r.promotion?.benefitType === 'cashback') continue;
-      const unusedMinor = toMinor(r.fullDiscountAmount) - toMinor(r.discountAmount);
-      if (r.fullDiscountAmount == null || unusedMinor <= 0) continue;
-      const amount = fromMinor(unusedMinor);
+    const owed = rows.filter((r) => r.promotion?.benefitType !== 'cashback'
+      && r.fullDiscountAmount != null && toMinor(r.fullDiscountAmount) > toMinor(r.discountAmount));
+    if (!owed.length) return 0;
+    const leftover = fromMinor(owed.reduce((s, r) => s + toMinor(r.fullDiscountAmount) - toMinor(r.discountAmount), 0));
+    const names = [...new Set(owed.map((r) => r.promotion?.name).filter(Boolean))].join(', ');
+
+    const invoice = require('../Agent/invoiceManagementService');
+    const refunds = require('../Agent/onHoldRemovalRefundService');
+    const summary = await invoice.getPaymentSummaryForBooking(bookingId);
+    const position = await refunds.cardPosition(bookingId);
+    if (!position.verified) {
+      // Stripe could not be read: try again on the next job run rather than guess.
+      console.warn(`[credit] booking ${bookingId}: offer leftover waits, card payments could not be read`);
+      return 0;
+    }
+    const { creditBack } = leftoverCreditBack({ summary, leftover, separateTips: position.separateTips });
+
+    let done = 0;
+    if (creditBack > 0) {
+      const first = owed[0];
       const { created } = await credit.creditUnusedDiscount({
-        customerId: r.customerId,
+        customerId: first.customerId,
         bookingId,
-        promotionId: r.promotionId,
-        amount,
-        currency: r.currency, // the order's (its zone's), stored on the redemption
-        description: `Unused discount from order #${bookingId}${r.promotion?.name ? ` (${r.promotion.name})` : ''}`,
+        promotionId: first.promotionId,
+        amount: creditBack,
+        currency: first.currency, // the order's (its zone's), stored on the redemption
+        description: `Credit back from order #${bookingId}: your offer${names ? ` (${names})` : ''} covered it`,
       });
       if (created) {
-        issued++;
-        notifyDiscountCredit(r.customerId, bookingId, amount);
+        done++;
+        notifyDiscountCredit(first.customerId, bookingId, creditBack);
       }
     }
-    return issued;
+    const cardBack = Math.min(position.held, Math.max(0, fromMinor(toMinor(leftover) - toMinor(creditBack))));
+    if (cardBack > 0.009) {
+      const r = await refunds.refundCardOverpayment(bookingId, {
+        summary,
+        offerLeftover: leftover,
+        reason: 'Offer discount on money paid at booking',
+        why: 'the part of your offer that was already paid',
+        stripeType: 'offer_leftover_refund',
+        idempotencyKey: `offer-leftover-${bookingId}`,
+        stripeMetadata: { promotionIds: owed.map((r) => r.promotionId).join(','), offerLeftover: leftover.toFixed(2) },
+        emailLines: [{ label: `Offer discount${names ? ` (${names})` : ''} on money paid at booking`, amount: cardBack }],
+      });
+      if (r?.refunded > 0 && !r.replay) done++;
+    }
+    return done;
   } catch (err) {
-    console.error(`[credit] booking ${bookingId}: discount credit failed`, err.message);
+    console.error(`[credit] booking ${bookingId}: offer leftover failed`, err.message);
     return 0;
   }
 }
@@ -737,16 +787,21 @@ async function settleClosedBookings({ limit = 200 } = {}) {
      LIMIT :limit`,
     { replacements: { completed: COMPLETED, limit } }
   );
-  // Completed, paid orders owed unused-discount credit that was not credited yet.
+  // Completed card orders whose offer leftover (paid at booking) was not handed back yet:
+  // no credit back, no card refund and no queued refund retry for it.
   const [toDiscountCredit] = await sequelize.query(
     `SELECT DISTINCT r.bookingId FROM promotion_redemptions r
        JOIN bookings b ON b.id = r.bookingId
        JOIN promotions p ON p.id = r.promotionId
-       LEFT JOIN customer_credit_entries e
-         ON e.idempotencyKey = CONCAT('discount-credit-booking-', r.bookingId, '-promo-', r.promotionId)
      WHERE r.status = 'COMMITTED' AND p.benefitType <> 'cashback'
        AND r.fullDiscountAmount IS NOT NULL AND r.fullDiscountAmount > COALESCE(r.discountAmount, 0)
-       AND b.bookingStatusId = :completed AND e.id IS NULL
+       AND b.bookingStatusId = :completed AND LOWER(COALESCE(b.paymentType, '')) <> 'cash'
+       AND NOT EXISTS (SELECT 1 FROM customer_credit_entries e
+                        WHERE e.idempotencyKey LIKE CONCAT('discount-credit-booking-', r.bookingId, '-promo-%'))
+       AND NOT EXISTS (SELECT 1 FROM booking_refunds f
+                        WHERE f.bookingId = r.bookingId AND f.idempotencyKey LIKE 'offer-leftover-%')
+       AND NOT EXISTS (SELECT 1 FROM refund_retries q
+                        WHERE q.bookingId = r.bookingId AND q.payload LIKE '%offer-leftover-%')
      LIMIT :limit`,
     { replacements: { completed: COMPLETED, limit } }
   );
@@ -787,7 +842,7 @@ async function settleClosedBookings({ limit = 200 } = {}) {
 // ─── Customer view (Phase 6) ────────────────────────────────────────────────
 
 const CUSTOMER_MESSAGES = {
-  holding: 'Your offer is saved. The discount is applied when the shop finalises your invoice after inspection. Any part that cannot come off goes to your credit.',
+  holding: 'Your offer is saved. The discount comes off your invoice after inspection, up to the order value. Any unused part of the offer is not kept as credit.',
   applied: 'Your discount is on the invoice. Final once the invoice is paid.',
   paid: 'Discount applied to your paid invoice.',
   notApplied: 'Your offer did not apply to this invoice.',
@@ -1102,6 +1157,7 @@ module.exports = {
   priceCreditAtInvoice,
   issueCashbackForBooking,
   issueDiscountCreditForBooking,
+  leftoverCreditBack,
   settleForBooking,
   reverseForBooking,
   settleClosedBookings,

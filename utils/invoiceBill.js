@@ -118,9 +118,19 @@ function buildInvoiceBill(ps = {}, facts = {}) {
   const worth = facts.offerWorth == null ? null : round(facts.offerWorth);
   const applied = round(facts.promotionDiscount);
   const limited = worth != null && worth > applied + 0.01;
-  // The rest of the offer is credited when the order is completed (issueDiscountCreditForBooking).
-  const toCredit = limited && !facts.closed
-    ? ` The other ${money(sym, worth - applied)} goes to your credit when the order is completed, and is used on your next order.`
+  // The part of the offer that money paid at booking already covered goes back when the order is
+  // completed (issueDiscountCreditForBooking): to the card first, then to credit used at booking.
+  // An offer bigger than the order is never paid out, and cash orders paid nothing before.
+  const paidBefore = isCash ? 0 : round(paidAtBooking + paidLater);
+  const back = limited && !facts.closed ? Math.min(round(worth - applied), paidBefore) : 0;
+  const cardBack = Math.min(back, round(cardAtBooking + paidLater));
+  const creditBack = round(Math.min(creditAtBooking, back - cardBack));
+  const backParts = [
+    cardBack > 0.009 ? `${money(sym, cardBack)} to your card` : null,
+    creditBack > 0.009 ? `${money(sym, creditBack)} to your credit` : null,
+  ].filter(Boolean);
+  const toCredit = backParts.length
+    ? ` The other ${money(sym, round(cardBack + creditBack))} was already paid, so it goes back when the order is completed: ${backParts.join(' and ')}.`
     : '';
   if (limited) {
     if (paidAtBooking > 0) {
@@ -137,12 +147,12 @@ function buildInvoiceBill(ps = {}, facts = {}) {
     } else {
       notes.push(
         `This offer was worth ${money(sym, worth)}, more than this bill, so the discount is ${money(sym, applied)} ` +
-        `and covers what was left to pay.${toCredit}`
+        `and covers what was left to pay. The rest of the offer is not kept as credit.${toCredit}`
       );
     }
   }
   // Not on a cancelled/refunded order: the cancellation decides what is refunded.
-  if (!isCash && !facts.closed && paidAtBooking > totalAfter + 0.01) {
+  if (!isCash && !facts.closed && !backParts.length && paidAtBooking > totalAfter + 0.01) {
     notes.push(
       `${money(sym, paidAtBooking)} was paid at booking, more than the ${money(sym, totalAfter)} total: ` +
       `the minimum order (${money(sym, paid.minimumOrderPayment)}) is the least an order costs, so the difference is not refunded.`

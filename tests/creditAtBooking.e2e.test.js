@@ -343,34 +343,68 @@ async function main() {
     await admin('POST', `/bookings/${b.id}/refund`, { mode: 'full', reason: 'QA end' });
   }
 
-  // ── I. The reported case: £30 offer on minimum orders, order after order ──
+  // ── I. £30 offer on minimum orders: what was already paid goes back where it came from ──
   {
     await setCredit(0);
-    const mk = await admin('POST', '/promotions', { name: `${PREFIX} 30 off`, visibility: 'private_code', currency: 'GBP', perCustomerLimit: null, zoneScopeMode: 'all', benefitType: 'fixed_amount_discount', discountMode: 'amount', discountValue: 30 });
+    const mk = await admin('POST', '/promotions', { name: `${PREFIX} ${RUN} 30 off`, visibility: 'private_code', currency: 'GBP', perCustomerLimit: null, zoneScopeMode: 'all', benefitType: 'fixed_amount_discount', discountMode: 'amount', discountValue: 30 });
     const id = mk.json?.data?.id;
     const code = `QCB${RUN}`;
     const cp = await admin('POST', `/promotions/${id}/coupons`, { code });
     const pub = await admin('POST', `/promotions/${id}/publish`, {});
     check('offer', 'test offer made', mk.status === 201 && cp.status < 300 && pub.status === 200, `${mk.status} ${mk.message} ${cp.status} ${cp.message} ${pub.status} ${pub.message}`);
-    const one = await book('offer 1', { couponCode: code });
+    const { attemptInvoiceCardCharge } = require('../services/Agent/invoiceAutoChargeService');
+    const bps = require('../services/promotions/bookingPromotionService');
+    const leftoverOf = async (bid) => (await models.promotionRedemption.findAll({ where: { bookingId: bid, promotionId: id } }))
+      .reduce((s, r) => s + Number(r.fullDiscountAmount || 0) - Number(r.discountAmount || 0), 0);
+    const refundsOf = (bid) => models.bookingRefund.findAll({ where: { bookingId: bid, idempotencyKey: { [Op.like]: 'offer-leftover-%' } } });
+
+    // I1. Card only: the leftover goes back to the card, nothing to credit.
+    const one = await book('offer card', { couponCode: code });
     await onTheWay(one.id);
     const d1 = await shopAdds(one.id, { standard: 2, wool: 0 });
-    check('offer', 'the note says where the rest goes', /goes to your credit when the order is completed, and is used on your next order/.test(d1.paymentSummary.bill?.note || ''), d1.paymentSummary.bill?.note);
-    const { attemptInvoiceCardCharge } = require('../services/Agent/invoiceAutoChargeService');
+    check('offer card', 'the bill note says it goes back to the card', /was already paid, so it goes back when the order is completed: .*to your card\./.test(d1.paymentSummary.bill?.note || '') && !/to your credit/.test(d1.paymentSummary.bill?.note || ''), d1.paymentSummary.bill?.note);
     await attemptInvoiceCardCharge(one.id).catch(() => null);
     await deliver(one.id);
-    await require('../services/promotions/bookingPromotionService').settleForBooking(one.id);
-    const earned = await bal();
-    check('offer', 'the part that could not come off is credit', earned > 0, `£${earned}`);
-    const two = await book('offer 2');
-    const pi = await intentOf(two.id);
-    check('offer', 'the NEXT order uses it: the card pays less', same(two.pay.creditUsed, Math.min(earned, TOTAL)) && same((pi?.amount || 0) / 100, two.pay.onCard) && same(await bal(), Math.max(0, earned - TOTAL)), `credit ${two.pay.creditUsed} card ${two.pay.onCard} balance ${await bal()}`);
+    await bps.settleForBooking(one.id);
+    const left1 = r2(await leftoverOf(one.id));
+    const rf1 = await refundsOf(one.id);
+    const pi1 = await intentOf(one.id);
+    check('offer card', 'leftover refunded to the card, once', left1 > 0 && rf1.length === 1 && same(rf1[0].amount, left1) && same((pi1?.amount_refunded || 0) / 100, left1), `leftover ${left1} refunds ${rf1.map((r) => r.amount)} stripe ${(pi1?.amount_refunded || 0) / 100}`);
+    check('offer card', 'no credit made from it', same(await bal(), 0), `£${await bal()}`);
+    await bps.settleClosedBookings();
+    await bps.issueDiscountCreditForBooking(one.id);
+    check('offer card', 'running again refunds nothing more', (await refundsOf(one.id)).length === 1 && same(((await intentOf(one.id))?.amount_refunded || 0) / 100, left1));
+    const net1 = r2(TOTAL - left1);
+
+    // I2. Credit + card at booking: the card part back to the card first, the rest to credit.
+    await setCredit(TOTAL - 10);
+    const two = await book('offer credit+card', { couponCode: code });
+    check('offer credit+card', 'booking: credit and card both paid', same(two.pay.creditUsed, TOTAL - 10) && same(two.pay.onCard, 10), `credit ${two.pay.creditUsed} card ${two.pay.onCard}`);
     await onTheWay(two.id);
-    await shopAdds(two.id, { standard: 2, wool: 0 });
+    const d2 = await shopAdds(two.id, { standard: 2, wool: 0 });
     await attemptInvoiceCardCharge(two.id).catch(() => null);
     await deliver(two.id);
-    await require('../services/promotions/bookingPromotionService').settleClosedBookings();
-    check('offer', 'delivered: that credit is spent, nothing left on hold', same((await credit()).held, 0), `${(await credit()).held}`);
+    await bps.settleForBooking(two.id);
+    const left2 = r2(await leftoverOf(two.id));
+    const rf2 = await refundsOf(two.id);
+    const cardBack = r2(Math.min(10, left2));
+    const creditBack = r2(left2 - cardBack);
+    check('offer credit+card', 'bill note splits card and credit', new RegExp(`£${cardBack.toFixed(2)} to your card and £${creditBack.toFixed(2)} to your credit`).test(d2.paymentSummary.bill?.note || ''), d2.paymentSummary.bill?.note);
+    check('offer credit+card', `card gets its £${cardBack} back`, rf2.length === 1 && same(rf2[0].amount, cardBack) && same(((await intentOf(two.id))?.amount_refunded || 0) / 100, cardBack), `${rf2.map((r) => r.amount)}`);
+    check('offer credit+card', `£${creditBack} back to credit`, same(await bal(), creditBack), `£${await bal()}`);
+    check('offer credit+card', 'customer pays the same as the card-only order', same(TOTAL - cardBack - creditBack, net1), `${TOTAL - cardBack - creditBack} vs ${net1}`);
+
+    // I3. Cash: nothing was paid before, the offer comes off the bill, no credit, no refund.
+    await setCredit(0);
+    const three = await book('offer cash', { paymentType: 'cash', couponCode: code });
+    await onTheWay(three.id);
+    const d3 = await shopAdds(three.id, { standard: 2, wool: 0 });
+    const due3 = Number(d3.paymentSummary.amountDueNow);
+    check('offer cash', 'cash pays the same as card after the offer', same(due3, net1), `due ${due3} vs card ${net1}`);
+    const paid = await agent('POST', '/recordCashPayment', { bookingId: three.id, amountCollected: due3 });
+    await deliver(three.id);
+    await bps.settleForBooking(three.id);
+    check('offer cash', 'no credit and no refund', paid.status === 200 && same(await bal(), 0) && (await refundsOf(three.id)).length === 0, `${paid.status} ${paid.message} £${await bal()}`);
     await admin('POST', `/promotions/${id}/archive`, {});
   }
 }
