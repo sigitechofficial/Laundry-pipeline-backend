@@ -13,6 +13,9 @@ async function notifyStaffAssignmentChange({
     toUserId,
     fromUserId,
     shopOwnerUserId,
+    returnedByName,
+    reasonText,
+    urgent = false,
 }) {
     const numericBookingId = Number(bookingId);
     const orderLabel = orderTrackId || String(bookingId);
@@ -20,7 +23,7 @@ async function notifyStaffAssignmentChange({
     const ownerId =
         shopOwnerUserId != null ? Number(shopOwnerUserId) : null;
 
-    const notifyUser = async (userId, type, title, body) => {
+    const notifyUser = async (userId, type, title, body, { pushOwner = false } = {}) => {
         if (userId == null) return;
         const id = Number(userId);
         if (!id || Number.isNaN(id)) return;
@@ -28,6 +31,10 @@ async function notifyStaffAssignmentChange({
         if (ownerId != null && id === ownerId && type === 'staffJobAssigned') {
             return;
         }
+        // A shop-held job is the owner's by default, not a job they were doing:
+        // handing it to staff is the owner's own act, so they only get a quiet
+        // screen refresh (no "reassigned" toast or push).
+        const quietOwner = ownerId != null && id === ownerId && !pushOwner;
         try {
             await sendEvent(id, {
                 type,
@@ -35,16 +42,13 @@ async function notifyStaffAssignmentChange({
                     bookingId: numericBookingId,
                     assignmentType: leg,
                     action,
-                    message: body,
+                    ...(quietOwner ? {} : { message: body }),
                 },
             });
         } catch (err) {
             console.warn('[staffAssignNotify] sendEvent failed:', err?.message || err);
         }
-        // A shop-held job is the owner's by default, not a job they were doing:
-        // handing it to staff is the owner's own act, so no "reassigned" push.
-        // The socket event above still refreshes their screens.
-        if (ownerId != null && id === ownerId) return;
+        if (quietOwner) return;
         try {
             await sendNotification(id, title, body, {
                 bookingId: numericBookingId,
@@ -66,6 +70,18 @@ async function notifyStaffAssignmentChange({
             'Job returned to shop',
             `Your ${leg} for order #${orderLabel} was returned to the shop owner.`
         );
+        if (action === 'self_return' && ownerId != null) {
+            // The owner has the job again and must find someone: tell them who and why.
+            const who = returnedByName || 'A team member';
+            const why = reasonText ? ` Reason: ${reasonText}.` : '';
+            await notifyUser(
+                ownerId,
+                'staffJobReturned',
+                urgent ? `Urgent: ${leg} needs a driver` : `${leg[0].toUpperCase()}${leg.slice(1)} returned to you`,
+                `${who} gave back the ${leg} for order #${orderLabel}.${why}${urgent ? ' The customer is waiting.' : ''} Assign someone or do it yourself.`,
+                { pushOwner: true }
+            );
+        }
         return;
     }
 

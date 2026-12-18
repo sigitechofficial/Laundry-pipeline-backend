@@ -524,6 +524,12 @@ class AgentDriverManagementService {
                     assignedTo: { id: agentId, isOwner: true },
                 };
             }
+            // The driver is holding the customer's items: they must bring them in.
+            if (label === 'pickup' && (statusId === 6 || statusId === 7)) {
+                throw new ValidationError(
+                    "You have the customer's items. Take them to the shop, or call the office if you cannot."
+                );
+            }
             // Pickup already completed at facility — driver cannot self-unassign.
             if (label === 'pickup' && statusId >= 8) {
                 throw new ValidationError(
@@ -562,6 +568,11 @@ class AgentDriverManagementService {
 
         await this._syncLiveTrackingAssignee(bookingId, agentId);
 
+        let returnedByName = null;
+        if (auditSource === 'self_return' && fromUserId != null) {
+            const who = await users.findByPk(fromUserId, { attributes: ['firstName', 'lastName'] });
+            returnedByName = who ? this._staffName(who) : null;
+        }
         notifyStaffAssignmentChange({
             bookingId,
             orderTrackId: bookingRow.orderTrackId,
@@ -570,6 +581,10 @@ class AgentDriverManagementService {
             toUserId: Number(agentId),
             fromUserId,
             shopOwnerUserId: agentId,
+            returnedByName,
+            reasonText: reasonMeta.reasonText,
+            // Driver was on the way / at the door: the customer is waiting.
+            urgent: ON_THE_ROAD[label].includes(statusId),
         }).catch(() => {});
 
         return {

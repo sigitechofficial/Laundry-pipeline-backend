@@ -93,6 +93,19 @@ const { Op } = require('sequelize');
     list = await service.agnetDrivers(ownerId);
     assert.deepStrictEqual([of(sara).activeJobs, of(sara).onTheRoad], [1, true]);
 
+    // A driver giving the pickup back: fine at the door, refused once they hold the items.
+    const { reasons } = await service.listStaffUnassignReasons();
+    const reasonId = reasons[0].id;
+    const giveBack = () => service.unassignBookingStaff(
+      { bookingId: row.id, assignmentType: 'pickup', reasonId }, ownerId, ali.id, { selfOnly: true });
+    for (const s of [6, 7]) {
+      await set({ bookingStatusId: s, driverId: ali.id });
+      await refused(giveBack, /You have the customer's items/);
+    }
+    await set({ bookingStatusId: 5, driverId: ali.id });
+    await giveBack();
+    assert.strictEqual(Number((await booking.findByPk(row.id)).driverId), ownerId, 'back with the owner');
+
     // Closed orders cannot be handed out.
     for (const s of [16, 17, 19, 21]) {
       await set({ bookingStatusId: s });
