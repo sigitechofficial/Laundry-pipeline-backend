@@ -247,6 +247,7 @@ const {
     shopAgentIdFromReq,
     resolveActorUserId,
     canManageShopOps,
+    isShopEmployee: isShopEmployeeUser,
 } = require('../../utils/shopAgentContext');
 const {
     respondIfAlreadyAdvanced,
@@ -1037,9 +1038,20 @@ exports.getBookingHome = async (req, res) => {
  */
 exports.getActiveAssignedOrders = async (req, res) => {
     const agentId = shopAgentIdFromReq(req);
+    // The shop owner answers for every active order of the shop. An employee
+    // (driver, manager, staff) only for the jobs assigned to them, so a new
+    // employee with no jobs can log out even when the shop is busy.
+    const isEmployee =
+        typeof req.isShopEmployee === "boolean"
+            ? req.isShopEmployee
+            : isShopEmployeeUser(req.user);
+    const staffUserId = isEmployee ? actorUserIdFromReq(req) : null;
+    if (isEmployee && !Number.isFinite(Number(staffUserId))) {
+        return ResponseHelper.success(res, "Active assigned orders", { count: 0, orders: [] });
+    }
     const [count, orders] = await Promise.all([
-        countActiveAssignedOrders(agentId),
-        listActiveAssignedOrders(agentId),
+        countActiveAssignedOrders(agentId, null, { staffUserId }),
+        listActiveAssignedOrders(agentId, null, 50, { staffUserId }),
     ]);
     return ResponseHelper.success(res, "Active assigned orders", {
         count,
