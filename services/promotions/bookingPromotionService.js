@@ -392,7 +392,7 @@ function capApplied(applied, allowanceMinor) {
  * @returns {{ amount: number, applied: Array, frozen: boolean, capped: boolean }}
  *   frozen — paid already: the stored discount is returned unchanged.
  */
-async function priceAtInvoice({ bookingId, allowance, currency }) {
+async function priceAtInvoice({ bookingId, allowance, currency, shrinkPaid = false }) {
   const ledgerOptions = currency ? { currency } : undefined;
   const none = { amount: 0, applied: [], frozen: false, capped: false };
   const b = await Booking.findByPk(bookingId, {
@@ -400,9 +400,19 @@ async function priceAtInvoice({ bookingId, allowance, currency }) {
   });
   if (!b) return none;
 
-  // Once paid, the discount is locked: later invoice edits never re-price it.
+  // Once paid, the discount is locked: later invoice edits never raise it. When items come
+  // off a paid bill (shrinkPaid), it may only go down to what the offer gives on what is left.
   if (await Redemption.count({ where: { bookingId, status: 'COMMITTED' } })) {
-    return { ...none, amount: await storedPromotionDiscount(bookingId), frozen: true };
+    const stored = await storedPromotionDiscount(bookingId);
+    if (shrinkPaid && stored > 0) {
+      try {
+        return await shrinkPaidPromotions({ b, allowance, stored, ledgerOptions });
+      } catch (err) {
+        // Never lose the booking's discount on a pricing error: keep what was paid with.
+        console.error(`[promotions] booking ${bookingId}: paid offer not re-priced, kept ${stored}`, err.message);
+      }
+    }
+    return { ...none, amount: stored, frozen: true };
   }
 
   const holds = isPromotionsCheckoutEnabled(b.zoneId)
@@ -477,6 +487,80 @@ async function priceAtInvoice({ bookingId, allowance, currency }) {
 }
 
 /**
+ * Items came off a paid bill: price its offers again on the lines that are left, as if the
+ * removed items had never been on it. Each offer only goes down (never above what it gave
+ * when paid), and all together never above what is still payable (`allowance`).
+ * Offers that are no longer on file keep the paid discount (nothing to price them with).
+ * @returns {{ amount: number, applied: Array, frozen: true, capped: boolean, shrunk: number }}
+ */
+async function shrinkPaidPromotions({ b, allowance, stored, ledgerOptions }) {
+  const bookingId = b.id;
+  const keep = { amount: stored, applied: [], frozen: true, capped: false, shrunk: 0 };
+  const rows = await Redemption.findAll({ where: { bookingId, status: 'COMMITTED' } });
+  if (!rows.length) return keep;
+  const ids = [...new Set(rows.map((r) => Number(r.promotionId)))];
+  const promotions = await loadHeldPromotions(ids, b.zoneId);
+  if (promotions.length !== ids.length) return keep;
+
+  const coupons = new Map(rows.filter((r) => r.couponCodeId).map((r) => [r.promotionId, { id: r.couponCodeId, code: r.couponCode }]));
+  const context = await buildPromotionContext({
+    zoneId: b.zoneId,
+    customerId: b.customerId,
+    allowRawBasket: true,
+    basket: { lineItems: await invoiceLineItems(bookingId), deliveryFee: 0 },
+    paymentMethod: normalizePaymentType(b.paymentType),
+    collectionDate: b.collectionDate,
+    deliveryDate: b.deliveryDate,
+    allowClockOverride: true,
+    currentTime: b.createdAt,
+    customerAsOf: { excludeBookingId: b.id, before: b.createdAt },
+  });
+  const result = await evaluatePromotions(context, { promotions, coupons });
+
+  // Never more per offer than it gave when the bill was paid.
+  const paidBy = new Map();
+  for (const r of rows) paidBy.set(Number(r.promotionId), (paidBy.get(Number(r.promotionId)) || 0) + toMinor(r.discountAmount || 0));
+  const limited = result.applied.map((a) => {
+    const cap = paidBy.get(Number(a.promotionId)) || 0;
+    if ((a.totalSavingMinor || 0) <= cap) return a;
+    return capApplied([a], cap).applied[0];
+  });
+  const { applied, totalMinor, capped } = capApplied(limited, Math.max(0, Math.min(toMinor(allowance), toMinor(stored))));
+  if (totalMinor >= toMinor(stored)) return keep;
+
+  await ledger.writeOrderAdjustments(bookingId, applied, ledgerOptions);
+  const byPromotion = new Map(applied.map((a) => [Number(a.promotionId), a]));
+  const fullByPromotion = new Map(result.applied.map((a) => [Number(a.promotionId), a.totalSavingMinor || 0]));
+  for (const r of rows) {
+    const a = byPromotion.get(Number(r.promotionId));
+    const amountMinor = Math.min(toMinor(r.discountAmount || 0), a?.totalSavingMinor || 0);
+    const fullMinor = Math.min(
+      r.fullDiscountAmount == null ? Infinity : toMinor(r.fullDiscountAmount),
+      fullByPromotion.get(Number(r.promotionId)) || 0
+    );
+    const cashbackMinor = Math.min(toMinor(r.cashbackAmount || 0), a?.cashbackMinor || 0);
+    await r.update({
+      discountAmount: fromMinor(amountMinor),
+      fullDiscountAmount: fromMinor(fullMinor),
+      cashbackAmount: cashbackMinor ? fromMinor(cashbackMinor) : null,
+    });
+  }
+  return {
+    amount: fromMinor(totalMinor),
+    capped,
+    frozen: true,
+    shrunk: fromMinor(toMinor(stored) - totalMinor),
+    applied: applied.map((a) => ({
+      promotionId: a.promotionId,
+      name: a.promotionName,
+      couponCode: a.couponCode,
+      amount: fromMinor(a.totalSavingMinor),
+      cashback: fromMinor(a.cashbackMinor || 0),
+    })),
+  };
+}
+
+/**
  * Customer credit on the invoice (docs/CASHBACK_CREDIT_PLAN.md): after promotions, the
  * customer's credit pays as much of what is still payable as it can. Paid invoices keep
  * their credit; with the flag off (kill switch) an unpaid invoice uses none.
@@ -485,9 +569,26 @@ async function priceAtInvoice({ bookingId, allowance, currency }) {
  *   after discounts; currency = the booking zone's currency code when the caller resolved it
  * @returns {{ amount: number, previous: number }} previous = credit the stored discount included
  */
-async function priceCreditAtInvoice({ bookingId, allowance, currency }) {
+async function priceCreditAtInvoice({ bookingId, allowance, currency, shrinkPaid = false }) {
   const before = await credit.spentOnBooking(bookingId);
-  if (before.committed) return { amount: before.amount, previous: before.amount };
+  if (before.committed) {
+    // Items came off a paid bill: credit it no longer needs goes back to the customer's
+    // credit (never to the card). It only goes down: card money pays any later rise.
+    if (shrinkPaid && before.amount > Math.max(0, Number(allowance) || 0) + 0.004) {
+      try {
+        const { kept, returned } = await credit.returnUnusedInvoiceCredit({
+          bookingId,
+          keepAmount: Math.max(0, Number(allowance) || 0),
+          reason: 'Items removed from a paid order',
+        });
+        if (returned > 0) notifyCreditReturned(bookingId, returned);
+        return { amount: kept, previous: before.amount, returned };
+      } catch (err) {
+        console.error(`[credit] booking ${bookingId}: unused credit not returned, kept ${before.amount}`, err.message);
+      }
+    }
+    return { amount: before.amount, previous: before.amount };
+  }
   const b = await Booking.findByPk(bookingId, {
     attributes: ['id', 'customerId', 'zoneId', 'bookingStatusId'],
     include: [{ association: 'billingDetail', attributes: ['paymentStatus'], required: false }],
@@ -645,6 +746,24 @@ function notifyDiscountCredit(customerId, bookingId, amount) {
     )).catch((err) => console.warn(`[credit] discount credit notification failed for booking ${bookingId}:`, err?.message || err));
   } catch (err) {
     console.warn('[credit] discount credit notification failed:', err?.message || err);
+  }
+}
+
+/** Items came off a paid order: tell the customer the credit it no longer needs is back. */
+function notifyCreditReturned(bookingId, amount) {
+  try {
+    const { sendNotification } = require('../../utils/notification');
+    Promise.all([
+      Booking.findByPk(bookingId, { attributes: ['id', 'customerId', 'orderTrackId'] }),
+      bookingCurrency(bookingId),
+    ]).then(([b, { currencySymbol }]) => b?.customerId && sendNotification(
+      b.customerId,
+      'Credit returned',
+      `${currencySymbol}${Number(amount).toFixed(2)} of the credit used on order #${b.orderTrackId || bookingId} is back in your credit, because items were taken off the order. It is used automatically on your next order.`,
+      { bookingId: String(bookingId), type: 'credit_returned' }
+    )).catch((err) => console.warn(`[credit] credit returned notification failed for booking ${bookingId}:`, err?.message || err));
+  } catch (err) {
+    console.warn('[credit] credit returned notification failed:', err?.message || err);
   }
 }
 

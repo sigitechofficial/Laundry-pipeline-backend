@@ -272,6 +272,47 @@ const bal = async (c) => (await credit.getBalance(c)).balance;
     assert.strictEqual(await bal(c), 15);
   });
 
+  await check('items off a paid invoice: unused credit goes back as credit; later full refund gives only the rest', async () => {
+    const c = customer();
+    await credit.earnCashback({ customerId: c, bookingId: booking(), promotionId: 1, amount: 60, currency: 'GBP' });
+    const b = booking();
+    await credit.holdForBooking({ customerId: c, bookingId: b, amount: 60, currency: 'GBP' });
+    await credit.commitForBooking(b);
+    assert.strictEqual(await bal(c), 0);
+    // Bill now only needs £15 of the credit.
+    assert.deepStrictEqual(await credit.returnUnusedInvoiceCredit({ bookingId: b, keepAmount: 15 }), { kept: 15, returned: 45 });
+    assert.deepStrictEqual(await credit.returnUnusedInvoiceCredit({ bookingId: b, keepAmount: 15 }), { kept: 15, returned: 0 }, 'same state again: nothing moves');
+    assert.deepStrictEqual(await credit.returnUnusedInvoiceCredit({ bookingId: b, keepAmount: 40 }), { kept: 15, returned: 0 }, 'never takes credit again');
+    assert.strictEqual(await bal(c), 45);
+    assert.deepStrictEqual(await credit.spentOnBooking(b), { amount: 15, committed: true });
+    assert.strictEqual((await credit.returnableOnBooking(b)).total, 15);
+    // Everything off: the rest comes back.
+    assert.deepStrictEqual(await credit.returnUnusedInvoiceCredit({ bookingId: b, keepAmount: 0 }), { kept: 0, returned: 15 });
+    assert.strictEqual(await bal(c), 60);
+    assert.strictEqual(await credit.restoreSpendForBooking(b, 'refund'), 0, 'a later full refund adds nothing more');
+    assert.strictEqual(await bal(c), 60);
+  });
+
+  await check('items off a paid invoice, then a full refund: the customer gets the credit back once in total', async () => {
+    const c = customer();
+    await credit.earnCashback({ customerId: c, bookingId: booking(), promotionId: 1, amount: 20, currency: 'GBP' });
+    const b = booking();
+    await credit.holdForBooking({ customerId: c, bookingId: b, amount: 20, currency: 'GBP' });
+    await credit.commitForBooking(b);
+    await credit.returnUnusedInvoiceCredit({ bookingId: b, keepAmount: 12 });
+    assert.strictEqual(await credit.restoreSpendForBooking(b, 'refund'), 12);
+    assert.strictEqual(await bal(c), 20);
+  });
+
+  await check('unpaid (held) credit is not touched by the paid-bill give-back', async () => {
+    const c = customer();
+    await credit.earnCashback({ customerId: c, bookingId: booking(), promotionId: 1, amount: 10, currency: 'GBP' });
+    const b = booking();
+    await credit.holdForBooking({ customerId: c, bookingId: b, amount: 10, currency: 'GBP' });
+    assert.deepStrictEqual(await credit.returnUnusedInvoiceCredit({ bookingId: b, keepAmount: 0 }), { kept: 0, returned: 0 });
+    assert.deepStrictEqual(await credit.spentOnBooking(b), { amount: 10, committed: false });
+  });
+
   // Cleanup
   const ids = (await Entry.findAll({ where: { customerId: usedCustomers }, attributes: ['id'] })).map((e) => e.id);
   await Allocation.destroy({ where: { spendEntryId: ids } });

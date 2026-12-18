@@ -304,6 +304,7 @@ class AgentInvoiceManagementService {
         serviceCharge,
         zoneMinimumAmount,
         preserveInvoiceStatus = false,
+        settlePaidDiscounts = false,
     }) {
         const bookingWithZone = await booking.findByPk(bookingId, {
             include: [
@@ -331,7 +332,8 @@ class AgentInvoiceManagementService {
             bookingWithZone,
             bookingId,
             serviceCharge,
-            zoneMinimumAmount
+            zoneMinimumAmount,
+            { settlePaidDiscounts }
         );
 
         await billingDetails.update(
@@ -588,7 +590,7 @@ class AgentInvoiceManagementService {
      * (docs/PROMOTIONS_CHECKOUT_PLAN.md, Phase 3). billingDetails.discount stores the total;
      * the promotions part lives in order_adjustments, so it is never counted twice.
      */
-    async resolveInvoiceDiscount({ bookingId, zoneId, paymentType, servicesSubtotal, storedDiscount, summaryInput }) {
+    async resolveInvoiceDiscount({ bookingId, zoneId, paymentType, servicesSubtotal, storedDiscount, summaryInput, settlePaid = false }) {
         // Customer credit is part of the stored discount too (docs/CASHBACK_CREDIT_PLAN.md).
         const [previousPromotion, creditSpent] = await Promise.all([
             bookingPromotionService.storedPromotionDiscount(bookingId),
@@ -612,15 +614,19 @@ class AgentInvoiceManagementService {
             return { discount: legacyDiscount, legacyDiscount, promotionDiscount: 0, creditUsed: 0, promotions: [], creditSpent };
         }
         const dueBeforeDiscount = buildPaymentSummaryForBooking(paymentType, { ...summaryInput, discount: 0 }).amountDueNow;
+        // settlePaid: items came off a paid bill. Its offer is priced again on what is left
+        // (only down) and credit it no longer needs goes back to the customer's credit.
         const promo = await bookingPromotionService.priceAtInvoice({
             bookingId,
             allowance: Math.max(0, dueBeforeDiscount - legacyDiscount),
             currency: known.currency,
+            shrinkPaid: settlePaid,
         });
         const creditPriced = await bookingPromotionService.priceCreditAtInvoice({
             bookingId,
             allowance: Math.max(0, parseFloat((dueBeforeDiscount - legacyDiscount - promo.amount).toFixed(2))),
             currency: known.currency,
+            shrinkPaid: settlePaid,
         });
         return {
             discount: parseFloat((legacyDiscount + promo.amount + creditPriced.amount).toFixed(2)),
@@ -663,6 +669,7 @@ class AgentInvoiceManagementService {
             paymentType: bookingRow.paymentType,
             servicesSubtotal,
             storedDiscount: existingBilling?.discount,
+            settlePaid: known.settlePaidDiscounts === true,
             summaryInput: {
                 laundrySubtotal: servicesSubtotal,
                 serviceFee: parsedServiceCharge,

@@ -46,6 +46,8 @@ const keys = {
   prepaid: (bookingId) => `prepaid-booking-${bookingId}`,
   reverse: (lotId) => `reverse-lot-${lotId}`,
   restore: (spendId) => `restore-spend-${spendId}`,
+  // Part of a paid invoice's credit given back (items removed); one per amount kept.
+  restorePart: (spendId, keptMinor) => `restore-part-spend-${spendId}-${keptMinor}`,
   expire: (lotId) => `expire-lot-${lotId}`,
   discountCredit: (bookingId, promotionId) => `discount-credit-booking-${bookingId}-promo-${promotionId}`,
 };
@@ -273,10 +275,13 @@ async function prepaidOnBooking(bookingId, transaction) {
 async function returnableOnBooking(bookingId, transaction) {
   const rows = await Entry.findAll({
     where: { bookingId, type: ['SPEND', 'RESTORE'] },
-    attributes: ['id', 'type', 'status', 'purpose', 'amount', 'sourceEntryId'],
+    attributes: ['id', 'type', 'status', 'purpose', 'amount', 'sourceEntryId', 'idempotencyKey'],
     transaction,
   });
-  const restored = new Set(rows.filter((e) => e.type === 'RESTORE').map((e) => Number(e.sourceEntryId)));
+  // A full restore (refund) closes a spend; a part given back already lowered its amount.
+  const restored = new Set(rows
+    .filter((e) => e.type === 'RESTORE' && !String(e.idempotencyKey || '').startsWith('restore-part-'))
+    .map((e) => Number(e.sourceEntryId)));
   const open = rows.filter((e) => e.type === 'SPEND' && ['HELD', 'COMMITTED'].includes(e.status) && !restored.has(Number(e.id)));
   const sum = (list) => fromMinor(list.reduce((s, e) => s + Math.abs(toMinor(e.amount)), 0));
   return { total: sum(open), atBooking: sum(open.filter((e) => e.purpose === PREPAID)) };
@@ -504,6 +509,56 @@ async function settlePrepaidOnCancel({ bookingId, keepAmount = 0, reason }, tran
   }, transaction);
 }
 
+/**
+ * Items came off a paid invoice: it keeps `keepAmount` of its credit and the rest goes back to
+ * the customer as a new credit lot (fresh expiry, like a refund restore), never to the card.
+ * The spend's amount drops to what is kept, so the invoice discount and a later full refund
+ * (restoreSpendForBooking) count only that. Only goes down; idempotent per amount kept.
+ * @returns {{ kept: number, returned: number }}
+ */
+async function returnUnusedInvoiceCredit({ bookingId, keepAmount = 0, reason }, transaction) {
+  if (!bookingId) return { kept: 0, returned: 0 };
+  return inTransaction(async (t) => {
+    const owner = await Entry.findOne({ where: { bookingId, type: 'SPEND', purpose: INVOICE, status: 'COMMITTED' }, attributes: ['customerId'], transaction: t });
+    if (!owner) return { kept: 0, returned: 0 };
+    await lockCustomerLots(owner.customerId, t);
+    const entry = await Entry.findOne({ where: { bookingId, type: 'SPEND', purpose: INVOICE, status: 'COMMITTED' }, lock: t.LOCK.UPDATE, transaction: t });
+    if (!entry) return { kept: 0, returned: 0 };
+    const spentMinor = Math.abs(toMinor(entry.amount));
+    const keptMinor = Math.min(spentMinor, Math.max(0, toMinor(keepAmount)));
+    const backMinor = spentMinor - keptMinor;
+    if (backMinor <= 0) return { kept: fromMinor(spentMinor), returned: 0 };
+
+    // The spend's allocations shrink by what goes back (latest lots first); the money itself
+    // comes back as a new lot, so credit that expired meanwhile is not revived.
+    let left = backMinor;
+    const allocations = await Allocation.findAll({ where: { spendEntryId: entry.id }, order: [['id', 'DESC']], lock: t.LOCK.UPDATE, transaction: t });
+    for (const a of allocations) {
+      if (left <= 0) break;
+      const cut = Math.min(left, toMinor(a.amount));
+      await a.update({ amount: fromMinor(toMinor(a.amount) - cut) }, { transaction: t });
+      left -= cut;
+    }
+    await entry.update({ amount: -fromMinor(keptMinor) }, { transaction: t });
+    await Entry.create({
+      customerId: entry.customerId,
+      type: 'RESTORE',
+      status: 'POSTED',
+      amount: fromMinor(backMinor),
+      remainingAmount: fromMinor(backMinor),
+      currency: entry.currency,
+      expiresAt: expiresAtFrom(),
+      bookingId,
+      sourceEntryId: entry.id,
+      idempotencyKey: keys.restorePart(entry.id, keptMinor),
+      description: `Credit returned: items taken off order #${bookingId}`,
+      reason: reason || 'Items removed from a paid order',
+      actorType: 'system',
+    }, { transaction: t });
+    return { kept: fromMinor(keptMinor), returned: fromMinor(backMinor) };
+  }, transaction);
+}
+
 // ─── Refunds ────────────────────────────────────────────────────────────────
 
 /**
@@ -554,6 +609,7 @@ async function restoreSpendForBooking(bookingId, reason, transaction) {
       const idempotencyKey = keys.restore(s.id);
       if (await Entry.findOne({ where: { idempotencyKey }, transaction: t })) continue;
       const amountMinor = Math.abs(toMinor(s.amount));
+      if (amountMinor <= 0) continue; // all of it was already given back
       await Entry.create({
         customerId: s.customerId,
         type: 'RESTORE',
@@ -705,6 +761,7 @@ module.exports = {
   commitForBooking,
   reverseCashbackForBooking,
   restoreSpendForBooking,
+  returnUnusedInvoiceCredit,
   expireLots,
   adjust,
 };

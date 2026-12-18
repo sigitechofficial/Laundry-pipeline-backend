@@ -2398,7 +2398,11 @@ class OrderService {
 
         const totals = await invoiceManagementService.calculateInvoiceTotals(
             bookings,
-            bookingId
+            bookingId,
+            undefined,
+            undefined,
+            // A paid bill that got smaller: offer/credit follow what is left.
+            { settlePaidDiscounts: true }
         );
         const {
             servicesSubtotal,

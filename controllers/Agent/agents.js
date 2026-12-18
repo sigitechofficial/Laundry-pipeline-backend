@@ -4072,7 +4072,9 @@ exports.driverAddSerivces = async (req, res) => {
         bookings,
         bookingId,
         serviceCharge,
-        zoneMinimumAmount
+        zoneMinimumAmount,
+        // A paid bill that got smaller: offer/credit follow what is left (see repriceSettlement).
+        { settlePaidDiscounts: true }
     );
 
     const {
@@ -6441,7 +6443,8 @@ exports.updateInvoice = async (req, res) => {
         bookings,
         bookingId,
         parsedServiceCharge,
-        parsedZoneMinimum
+        parsedZoneMinimum,
+        { settlePaidDiscounts: true }
     );
 
     const {

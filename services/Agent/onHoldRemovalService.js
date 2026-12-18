@@ -348,9 +348,12 @@ async function applyCustomerRemovals(bookingId, { keys = null } = {}) {
 
     let refund = null;
     if (removedPieces > 0) {
+        // Offer and credit as if the returned items had never been on the bill: credit it
+        // no longer needs goes back to the customer's credit, the card gets back the rest.
         const { totals } = await invoiceManagementService.finalizeInvoiceDraftTotals({
             bookingId,
             preserveInvoiceStatus: true,
+            settlePaidDiscounts: true,
         });
         // Card money already taken above the new amount goes back to the card.
         refund = await require("./onHoldRemovalRefundService").refundOverpaymentAfterRemoval(bookingId, {
