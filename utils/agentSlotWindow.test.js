@@ -24,15 +24,15 @@ assert.strictEqual(
     bookingFitsAgentSlot({ bookingStatusId: 5, collectionTimeFrom: '09:15:00', collectionTimeTo: '09:45:00' }, '09:00', '10:00', rules(false)),
     true
 );
-// Spanning two slots fits neither (from >= slotFrom AND to <= slotTo).
+// A window belongs to the hour it STARTS in: 09:30-10:30 is in the 09:00 slot only.
 const spanning = { bookingStatusId: 4, collectionTimeFrom: '09:30:00', collectionTimeTo: '10:30:00' };
-assert.strictEqual(bookingFitsAgentSlot(spanning, '09:00', '10:00', rules(true)), false);
+assert.strictEqual(bookingFitsAgentSlot(spanning, '09:00', '10:00', rules(true)), true);
 assert.strictEqual(bookingFitsAgentSlot(spanning, '10:00', '11:00', rules(true)), false);
-// The slot query's column alias "collectiontimeTo" is read too.
-assert.strictEqual(
-    bookingFitsAgentSlot({ bookingStatusId: 3, collectionTimeFrom: '07:00:00', collectiontimeTo: '07:30:00' }, '07:00', '08:00', rules(false)),
-    true
-);
+// A 2-hour window (the most common one) shows in its starting hour.
+const twoHour = { bookingStatusId: 3, collectionTimeFrom: '09:00:00', collectionTimeTo: '11:00:00' };
+assert.strictEqual(bookingFitsAgentSlot(twoHour, '09:00', '10:00', rules(true)), true);
+assert.strictEqual(bookingFitsAgentSlot(twoHour, '10:00', '11:00', rules(true)), false);
+// The slot query's column alias "collectiontimeTo" is not needed any more (only the start is read).
 // NULL never fits.
 assert.strictEqual(bookingFitsAgentSlot({ bookingStatusId: 3, collectionTimeFrom: null, collectionTimeTo: '08:00:00' }, '07:00', '08:00', rules(true)), false);
 // Facility+ phase uses the delivery window, with or without a day.
@@ -43,10 +43,9 @@ assert.strictEqual(bookingFitsAgentSlot(atShop, '14:00', '15:00', rules(false)),
 assert.strictEqual(bookingFitsAgentSlot(atShop, '07:00', '08:00', rules(false)), false);
 // Statuses outside both phases never fit.
 assert.strictEqual(bookingFitsAgentSlot({ ...pickup, bookingStatusId: 1 }, '07:00', '08:00', rules(true)), false);
-// The 12:00 slot ends at "01:00" (getNextHourTime), as in SQL: nothing after noon fits it.
+// The 12:00 slot ends at 13:00: noon orders are no longer lost.
 assert.strictEqual(
-    bookingFitsAgentSlot({ bookingStatusId: 3, collectionTimeFrom: '12:00:00', collectionTimeTo: '13:00:00' }, '12:00', '01:00', rules(true)),
-    false
+    bookingFitsAgentSlot({ bookingStatusId: 3, collectionTimeFrom: '12:00:00', collectionTimeTo: '13:00:00' }, '12:00', '13:00', rules(true)),
+    true
 );
-
 console.log('agentSlotWindow tests passed');

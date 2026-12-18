@@ -1520,13 +1520,13 @@ const agentRelevantDateOrder = [
 const agentSlotWhere = (laundryShopId, slotFrom, slotTo, dayStart, dayEnd) => {
     const pickupBranch = {
         bookingStatusId: { [Op.in]: AGENT_PICKUP_STATUSES },
-        collectionTimeFrom: { [Op.gte]: slotFrom },
-        collectionTimeTo: { [Op.lte]: slotTo },
+        // An order sits in the slot its window STARTS in. A 09:00-11:00 window used to fit
+        // no one-hour slot and vanished from Slots.
+        collectionTimeFrom: { [Op.gte]: slotFrom, [Op.lt]: slotTo },
     };
     const deliveryBranch = {
         bookingStatusId: { [Op.in]: AGENT_POST_PICKUP_STATUSES },
-        deliveryTimeFrom: { [Op.gte]: slotFrom },
-        deliveryTimeTo: { [Op.lte]: slotTo },
+        deliveryTimeFrom: { [Op.gte]: slotFrom, [Op.lt]: slotTo },
     };
     if (dayStart && dayEnd) {
         pickupBranch.collectionDate = { [Op.gte]: dayStart, [Op.lt]: dayEnd };
@@ -6756,7 +6756,7 @@ const getSlotBookings = async (laundryShopId, filterDate, staffScope = null) => 
 
 const getNextHourTime = (time) => {
     const [hour, minute] = time.split(":").map(Number);
-    const nextHour = hour === 12 ? 1 : hour + 1;
+    const nextHour = hour + 1; // 24-hour slots (the 12:00 slot used to end at "01:00")
     return `${nextHour.toString().padStart(2, "0")}:${minute
         .toString()
         .padStart(2, "0")}`;

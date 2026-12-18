@@ -18,7 +18,7 @@ function timeOfDaySeconds(value) {
 
 /**
  * Whether a booking that already matched the day's slot query (shop, phase and date) fits
- * the slot [slotFrom, slotTo]: pickup phase → its collection window; later phases → their
+ * the slot [slotFrom, slotTo) — the hour its window starts in: pickup phase → its collection window; later phases → their
  * delivery window (with or without a day, as in agentSlotWhere).
  * @param {object} plain booking row (plain object)
  * @param {string} slotFrom "HH:MM"
@@ -28,22 +28,17 @@ function timeOfDaySeconds(value) {
 function bookingFitsAgentSlot(plain, slotFrom, slotTo, { withDay, pickupStatuses, postPickupStatuses }) {
     const status = Number(plain.bookingStatusId);
     let fromValue;
-    let toValue;
     if (pickupStatuses.includes(status)) {
         fromValue = plain.collectionTimeFrom;
-        // The slot query selects the column as "collectiontimeTo" (MySQL names are
-        // case-insensitive; the response key is kept as the app reads it).
-        toValue = plain.collectionTimeTo !== undefined ? plain.collectionTimeTo : plain.collectiontimeTo;
     } else if (postPickupStatuses.includes(status)) {
         fromValue = plain.deliveryTimeFrom;
-        toValue = plain.deliveryTimeTo;
     } else {
         return false;
     }
     const from = timeOfDaySeconds(fromValue);
-    const to = timeOfDaySeconds(toValue);
-    if (from == null || to == null) return false;
-    return from >= timeOfDaySeconds(slotFrom) && to <= timeOfDaySeconds(slotTo);
+    if (from == null) return false;
+    // The slot a window starts in (a 2-hour window belongs to the hour it begins).
+    return from >= timeOfDaySeconds(slotFrom) && from < timeOfDaySeconds(slotTo);
 }
 
 module.exports = { timeOfDaySeconds, bookingFitsAgentSlot };
