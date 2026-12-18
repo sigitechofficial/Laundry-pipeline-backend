@@ -24,6 +24,14 @@ const {
 /** Delivered / Completed / Cancelled / Refunded — no staff unassign. */
 const TERMINAL_UNASSIGN_STATUSES = new Set([16, 17, 19, 21]);
 
+// Items are at the shop (8) through out for delivery / delivery failed (15),
+// plus Return to Processing (20): the pickup leg is finished.
+const PICKUP_DONE_STATUSES = new Set([8, 9, 10, 11, 12, 13, 14, 15, 20]);
+// A job is "being done right now" in these statuses (on the road / at the door).
+const ON_THE_ROAD = { pickup: [4, 5, 6, 7], delivery: [13, 14] };
+// Jobs still waiting for the assignee (not yet done).
+const OPEN_LEG = { pickup: [2, 3, 4, 5, 6, 7], delivery: [12, 13, 14, 15] };
+
 const LAUNDRY_SHOP_DRIVER_ROLE_ID = 6;
 const LAUNDRY_SHOP_MANAGER_ROLE_ID = 8;
 const ASSIGNABLE_STAFF_ROLE_IDS = [
@@ -98,6 +106,46 @@ class AgentDriverManagementService {
         return { ...staff.get({ plain: true }), isOwner: false };
     }
 
+    _staffName(staff) {
+        const name = `${staff.firstName || ''} ${staff.lastName || ''}`.trim();
+        return name || 'This staff member';
+    }
+
+    /**
+     * Open jobs per staff member of this shop, so the owner can pick someone who
+     * is free: { [userId]: { activeJobs, onTheRoad } }.
+     */
+    async _staffWorkload(shopAddressId, staffIds) {
+        const out = {};
+        for (const id of staffIds) out[Number(id)] = { activeJobs: 0, onTheRoad: false };
+        if (!shopAddressId || !staffIds.length) return out;
+        const rows = await booking.findAll({
+            where: {
+                laundryShopId: shopAddressId,
+                [Op.or]: [
+                    { driverId: { [Op.in]: staffIds }, bookingStatusId: { [Op.in]: OPEN_LEG.pickup } },
+                    { deliveryDriverId: { [Op.in]: staffIds }, bookingStatusId: { [Op.in]: OPEN_LEG.delivery } },
+                ],
+            },
+            attributes: ['id', 'driverId', 'deliveryDriverId', 'bookingStatusId'],
+            raw: true,
+        });
+        for (const r of rows) {
+            const status = Number(r.bookingStatusId);
+            const pickupBy = Number(r.driverId);
+            const deliveryBy = Number(r.deliveryDriverId);
+            if (out[pickupBy] && OPEN_LEG.pickup.includes(status)) {
+                out[pickupBy].activeJobs += 1;
+                if (ON_THE_ROAD.pickup.includes(status)) out[pickupBy].onTheRoad = true;
+            }
+            if (out[deliveryBy] && OPEN_LEG.delivery.includes(status)) {
+                out[deliveryBy].activeJobs += 1;
+                if (ON_THE_ROAD.delivery.includes(status)) out[deliveryBy].onTheRoad = true;
+            }
+        }
+        return out;
+    }
+
     _assignmentField(assignmentType) {
         const type = String(assignmentType || 'pickup').toLowerCase();
         if (type === 'delivery') {
@@ -139,7 +187,7 @@ class AgentDriverManagementService {
      * List laundry-shop drivers for this agent (fixes hardcoded laundaryShopId: 1).
      */
     async agnetDrivers(agentId) {
-        const { business } = await this._getShopContext(agentId);
+        const { business, shopAddress } = await this._getShopContext(agentId);
 
         const whereZone = business?.id
             ? { laundaryShopId: business.id }
@@ -178,11 +226,21 @@ class AgentDriverManagementService {
             attributes: ['id', 'firstName', 'lastName', 'email', 'image', 'phoneNum', 'status', 'roleId'],
         });
 
+        const workload = await this._staffWorkload(
+            shopAddress?.id,
+            drivers.map((d) => Number(d.id))
+        );
+        const withWorkload = drivers.map((d) => ({
+            ...d.get({ plain: true }),
+            ...(workload[Number(d.id)] || { activeJobs: 0, onTheRoad: false }),
+        }));
+
         return {
             driverFound,
-            drivers,
+            drivers: withWorkload,
         };
     }
+
 
     /**
      * assignmentType maps to booking fields:
@@ -320,6 +378,23 @@ class AgentDriverManagementService {
 
         let legs = this._legsToAssign(assignmentType, { alsoAssignDelivery });
         const statusId = Number(bookingRow.bookingStatusId);
+        // A finished, cancelled or refunded order has no job left to hand out.
+        if (TERMINAL_UNASSIGN_STATUSES.has(statusId)) {
+            throw new ValidationError(
+                'This order is delivered, completed, cancelled or refunded, so it cannot be assigned.'
+            );
+        }
+        // Once the items reached the shop the pickup is over: only delivery is left.
+        if (PICKUP_DONE_STATUSES.has(statusId)) {
+            const wantsPickupOnly =
+                legs.includes('pickup') && !legs.includes('delivery');
+            if (wantsPickupOnly) {
+                throw new ValidationError(
+                    'The pickup for this order is already done. Assign a delivery driver instead.'
+                );
+            }
+            legs = legs.filter((leg) => leg !== 'pickup');
+        }
         // Delivery staff only when the order is ready to send (facility complete+).
         if (statusId < 12) {
             const wantsDeliveryOnly =
@@ -333,6 +408,27 @@ class AgentDriverManagementService {
         }
         if (!legs.length) {
             throw new ValidationError('No assignment to apply');
+        }
+        // Picking the person who already has the job changes nothing: say so
+        // instead of sending them the same "new job" push again.
+        const requestedLegs = legs;
+        legs = legs.filter((leg) => {
+            const { field } = this._assignmentField(leg);
+            return bookingRow[field] == null || Number(bookingRow[field]) !== Number(staff.id);
+        });
+        if (!legs.length) {
+            if (staff.isOwner) {
+                // A new order is already held by the owner: "I'll do it myself" just keeps it.
+                return {
+                    message: 'This job is with you',
+                    bookingId: Number(bookingId),
+                    assignmentType: requestedLegs.length > 1 ? 'both' : requestedLegs[0],
+                    assignedLegs: [],
+                    unchanged: true,
+                    assignedTo: { id: staff.id, firstName: null, lastName: null, isOwner: true },
+                };
+            }
+            throw new ValidationError(`${this._staffName(staff)} already has this job.`);
         }
 
         const results = [];

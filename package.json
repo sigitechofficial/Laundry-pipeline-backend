@@ -42,6 +42,7 @@
     "test:track": "node tests/publicOrderTracking.e2e.test.js",
     "test:support-staff": "node tests/supportStaffTickets.e2e.test.js",
     "test:staff-help": "node tests/staffHelpSupport.e2e.test.js",
+    "test:assign-staff": "node tests/assignStaff.e2e.test.js",
     "test:routing": "node tests/routingRecurring.e2e.test.js",
     "db:seed:local-fixtures": "node scripts/seed-local-fixtures.js",
     "db:seed:local-orders": "node scripts/seed-local-orders.js",
