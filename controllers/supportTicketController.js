@@ -179,6 +179,8 @@ async function adminMeta(req, res) {
     priorities: catalog.PRIORITIES.map((value) => ({ value, label: catalog.PRIORITY_LABELS[value] })),
     sources: catalog.SOURCES.map((value) => ({ value, label: catalog.SOURCE_LABELS[value] })),
     queues: service.QUEUES,
+    safetyCodes: catalog.SAFETY_CODES,
+    staffRoles: Object.entries(catalog.STAFF_ROLE_LABELS).map(([value, label]) => ({ value, label })),
     settings: cfg,
   });
 }

@@ -7,6 +7,18 @@ const {
     ConflictError
 } = require('../../middlewares/universalErrorHandler');
 
+const FAQ_AUDIENCES = Object.freeze(['customer', 'shop', 'all']);
+
+/** "shop" → "shop"; empty → the default; anything else is refused. */
+function audienceOf(value, fallback) {
+    if (value === undefined || value === null || value === '') return fallback;
+    const v = String(value).trim().toLowerCase();
+    if (!FAQ_AUDIENCES.includes(v)) {
+        throw new ValidationError("Audience must be customer, shop or all");
+    }
+    return v;
+}
+
 class FAQService {
     /**
      * Create new FAQ
@@ -15,6 +27,7 @@ class FAQService {
      */
     async createFAQ(faqData) {
         const { question, icon, answer } = faqData;
+        const audience = audienceOf(faqData.audience, 'customer');
 
         // Validate required fields
         if (!question || !question.trim()) {
@@ -41,6 +54,7 @@ class FAQService {
             question: question.trim(),
             icon: icon || null,
             answer: answer.trim(),
+            audience,
             status: true
         });
 
@@ -60,9 +74,16 @@ class FAQService {
             whereClause.status = filters.status;
         }
 
+        // A reader sees the questions for them and the ones for everyone. "any": every
+        // question (the admin page).
+        if (filters.audience && filters.audience !== 'any') {
+            whereClause.audience = { [Op.in]: [audienceOf(filters.audience, 'customer'), 'all'] };
+        }
+
         const faqs = await FAQ.findAll({
             where: whereClause,
-            order: [['createdAt', 'DESC']]
+            // Staff questions read top to bottom in the order they were written.
+            order: [['createdAt', filters.audience === 'shop' ? 'ASC' : 'DESC'], ['id', filters.audience === 'shop' ? 'ASC' : 'DESC']]
         });
 
         return faqs;
@@ -95,6 +116,7 @@ class FAQService {
      */
     async updateFAQ(faqId, faqData) {
         const { question, icon, answer, status } = faqData;
+        const audience = audienceOf(faqData.audience, undefined);
 
         if (!faqId) {
             throw new ValidationError("FAQ ID is required");
@@ -127,6 +149,7 @@ class FAQService {
             question: question ? question.trim() : existingFAQ.question,
             icon: icon !== undefined ? icon : existingFAQ.icon,
             answer: answer ? answer.trim() : existingFAQ.answer,
+            audience: audience !== undefined ? audience : existingFAQ.audience,
             status: status !== undefined ? status : existingFAQ.status
         });
 
@@ -180,4 +203,5 @@ class FAQService {
 }
 
 module.exports = new FAQService();
+module.exports.FAQ_AUDIENCES = FAQ_AUDIENCES;
 

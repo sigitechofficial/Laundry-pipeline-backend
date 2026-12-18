@@ -3047,8 +3047,11 @@ async function createFAQ(req, res) {
  */
 async function getAllFAQs(req, res) {
     try {
-        const { status } = req.query;
+        const { status, audience } = req.query;
         const filters = status !== undefined ? { status: status === 'true' } : {};
+        // The customer app and the website ask without an audience: they get the customer
+        // questions, never the ones written for shops and drivers. The admin page asks "any".
+        filters.audience = audience || 'customer';
         const faqs = await faqService.getAllFAQs(filters);
         return ResponseHelper.success(res, faqs, "FAQs retrieved successfully");
     } catch (error) {

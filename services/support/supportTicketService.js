@@ -1004,7 +1004,7 @@ async function shopReply(viewer, ticketId, { body, uploaded = [] }) {
 
 // ─── admin side ─────────────────────────────────────────────────────────────
 
-const QUEUES = Object.freeze(['all', 'unassigned', 'mine', 'waiting', 'shop', 'manual_review', 'resolved', 'closed']);
+const QUEUES = Object.freeze(['all', 'unassigned', 'mine', 'waiting', 'safety', 'shop', 'manual_review', 'resolved', 'closed']);
 
 function adminScope(authz = {}) {
   const where = {};
@@ -1022,6 +1022,8 @@ function queueWhere(queue, adminId) {
       return { assignedAdminId: adminId, status: { [Op.in]: [...OPEN_STATUSES] } };
     case 'waiting':
       return { status: { [Op.in]: [STATUS.WAITING_CUSTOMER, STATUS.WAITING_SHOP] } };
+    case 'safety':
+      return { raisedBy: 'shop', categoryCode: { [Op.in]: [...catalog.SAFETY_CODES] }, status: { [Op.in]: [...OPEN_STATUSES] } };
     case 'shop':
       return { raisedBy: 'shop', status: { [Op.in]: [...OPEN_STATUSES] } };
     case 'manual_review':
@@ -1040,14 +1042,19 @@ function queueWhere(queue, adminId) {
 
 const PRIORITY_ORDER = literal("FIELD(`supportTicket`.`priority`, 'urgent', 'high', 'normal', 'low')");
 
-async function adminList({ authz = {}, adminId, queue = 'all', status, priority, category, source, raisedBy, shopUserId, zoneId, bookingId, customerId, q, from, to, page = 1, limit = 25 } = {}) {
+async function adminList({ authz = {}, adminId, queue = 'all', status, priority, category, source, raisedBy, raisedByRole, shopUserId, zoneId, bookingId, customerId, q, from, to, page = 1, limit = 25 } = {}) {
   const scope = adminScope(authz);
-  const where = { ...scope, ...queueWhere(QUEUES.includes(queue) || queue === 'any' ? queue : 'all', adminId) };
+  // The zone scope stays apart: a queue or filter on the same column must narrow it, not replace it.
+  const where = { ...queueWhere(QUEUES.includes(queue) || queue === 'any' ? queue : 'all', adminId), [Op.and]: [scope] };
   if (status && catalog.STATUS_LABELS[status]) where.status = status;
   if (priority && catalog.PRIORITIES.includes(priority)) where.priority = priority;
   if (category) where.categoryCode = String(category);
   if (source && catalog.SOURCES.includes(source)) where.source = source;
   if (raisedBy && ['customer', 'shop', 'admin'].includes(raisedBy)) where.raisedBy = raisedBy;
+  if (raisedByRole && Object.values(catalog.STAFF_ROLES).includes(raisedByRole)) {
+    where.raisedBy = 'shop';
+    where.raisedByRole = raisedByRole;
+  }
   if (toId(shopUserId)) where.shopUserId = toId(shopUserId);
   if (toId(bookingId)) where.bookingId = toId(bookingId);
   if (toId(customerId)) where.customerId = toId(customerId);
@@ -1076,7 +1083,7 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
         limit: 200,
       })
     ).map((u) => u.id);
-    where[Op.and] = [
+    where[Op.and].push(
       {
         [Op.or]: [
           { ticketNumber: { [Op.like]: like } },
@@ -1084,8 +1091,8 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
           { raisedByName: { [Op.like]: like } },
           ...(customerIds.length ? [{ customerId: { [Op.in]: customerIds } }] : []),
         ],
-      },
-    ];
+      }
+    );
   }
   const lim = Math.min(Math.max(Number(limit) || 25, 1), 100);
   const pg = Math.max(Number(page) || 1, 1);
@@ -1121,6 +1128,7 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
       raisedBy: t.raisedBy,
       raisedByName: t.raisedByName || null,
       raisedByRole: t.raisedByRole || null,
+      safety: t.raisedBy === 'shop' && catalog.SAFETY_CODES.includes(t.categoryCode),
       manualReview: Boolean(t.manualReview),
       orderTrackId: t.orderTrackId,
       bookingId: t.bookingId,
@@ -1141,7 +1149,7 @@ async function adminQueueCounts({ authz = {}, adminId }) {
   const scope = adminScope(authz);
   const out = {};
   for (const queue of QUEUES) {
-    out[queue] = await supportTicket.count({ where: { ...scope, ...queueWhere(queue, adminId) } });
+    out[queue] = await supportTicket.count({ where: { ...queueWhere(queue, adminId), [Op.and]: [scope] } });
   }
   return out;
 }
@@ -1358,6 +1366,7 @@ async function adminGet(authz, admin, ticketId) {
     sourceLabel: catalog.SOURCE_LABELS[t.source],
     raisedBy: t.raisedBy,
     raisedByStaff: await staffRaiserPanel(t),
+    safety: t.raisedBy === 'shop' && catalog.SAFETY_CODES.includes(t.categoryCode),
     manualReview: Boolean(t.manualReview),
     manualReviewReason: t.manualReviewReason,
     contactPreference: t.contactPreference,

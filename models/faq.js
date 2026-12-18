@@ -24,6 +24,13 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.TEXT,
       allowNull: false
     },
+    // Who reads it: customer (customer app and website), shop (shop app: owners, managers,
+    // drivers) or all.
+    audience: {
+      type: DataTypes.STRING(10),
+      allowNull: false,
+      defaultValue: 'customer'
+    },
     status: {
       type: DataTypes.BOOLEAN,
       allowNull: false,

@@ -120,6 +120,19 @@ const ORDER_OPTIONAL_CODES = Object.freeze([
   'shop_tracking_problem',
   'shop_payout',
   'shop_app_bug',
+  'shop_parking_fine',
+]);
+
+/**
+ * Staff reports about someone's safety. Support sees them in their own "Safety" queue; the
+ * apps put them first, with a call button.
+ */
+const SAFETY_CODES = Object.freeze([
+  'shop_accident',
+  'shop_injury',
+  'shop_abusive_customer',
+  'shop_unsafe_address',
+  'shop_theft',
 ]);
 
 function isOrderOptional(c) {
@@ -217,6 +230,8 @@ const SEED_CATEGORIES = Object.freeze([
   { code: 'shop_wants_other_time', groupCode: 'shop_visit', label: 'Customer wants another time', priority: 'normal', team: 'operations', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us the day and time the customer asked for.' },
   { code: 'shop_customer_refused', groupCode: 'shop_visit', label: 'Customer refused or wants to cancel', priority: 'high', team: 'operations', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us the reason the customer gave.' },
   { code: 'shop_not_received_claim', groupCode: 'shop_visit', label: 'Customer says it was not delivered', priority: 'urgent', team: 'operations', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say where you left it and who took it. Add your photo if you have one.' },
+  { code: 'shop_extra_items', groupCode: 'shop_visit', label: 'Customer wants to add or take back items', priority: 'normal', team: 'operations', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say what the customer wants to add or keep, and how many bags you now have.' },
+  { code: 'shop_change_address', groupCode: 'shop_visit', label: 'Customer wants another address', priority: 'high', team: 'operations', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Write the new address the customer gave you. Do not go there until support agrees.' },
   { code: 'shop_running_late', groupCode: 'shop_visit', label: 'Running late or stuck in traffic', priority: 'high', team: 'operations', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us how late you will be.' },
   { code: 'shop_vehicle_breakdown', groupCode: 'shop_visit', label: 'Vehicle broke down', priority: 'high', team: 'operations', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say where you are and which orders are with you.' },
   { code: 'shop_cannot_do_job', groupCode: 'shop_visit', label: "I can't do this job", priority: 'high', team: 'operations', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us why, so someone else can take it.' },
@@ -227,13 +242,16 @@ const SEED_CATEGORIES = Object.freeze([
   { code: 'shop_item_damaged', groupCode: 'shop_items', label: 'Item damaged or stained', priority: 'high', team: 'support_shop', needsOrder: true, needsItems: false, minPhotos: 1, windowKind: null, audience: 'shop', hint: 'Add a photo of the damage. Say if it was there at collection.' },
   { code: 'shop_item_found', groupCode: 'shop_items', label: 'Something found in a pocket or bag', priority: 'normal', team: 'support_shop', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say what it is and where it is kept now.' },
   { code: 'shop_unsafe_item', groupCode: 'shop_items', label: "Item can't be cleaned or is unsafe", priority: 'high', team: 'support_shop', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: "Needles, mould, heavy soiling or a fabric we can't clean." },
+  { code: 'shop_supplies', groupCode: 'shop_items', label: 'Out of bags, tags or labels', priority: 'normal', team: 'operations', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say what you need and how many.' },
   { code: 'shop_printing', groupCode: 'shop_items', label: 'Tag, label or printer problem', priority: 'normal', team: 'tech', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say which printer you use. A photo helps.' },
   { code: 'shop_cash_problem', groupCode: 'shop_money', label: 'Cash problem (short, refused, no change)', priority: 'high', team: 'finance', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say how much was due and how much you got.' },
   { code: 'shop_payment_failed', groupCode: 'shop_money', label: 'Card payment failed or unpaid order', priority: 'high', team: 'finance', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us what the app or the customer showed you.' },
   { code: 'shop_bill_dispute', groupCode: 'shop_money', label: 'Customer says the bill is wrong', priority: 'normal', team: 'finance', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us which line the customer does not agree with.' },
   { code: 'shop_invoice_wrong', groupCode: 'shop_money', label: 'Invoice sent with a mistake', priority: 'high', team: 'finance', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us what is wrong and what it should be.' },
+  { code: 'shop_parking_fine', groupCode: 'shop_money', label: 'Parking or traffic fine on a job', priority: 'normal', team: 'finance', needsOrder: false, needsItems: false, minPhotos: 1, windowKind: null, audience: 'shop', hint: 'Add a photo of the fine. Say where you parked and why.' },
   { code: 'shop_payout', groupCode: 'shop_money', label: 'Payout or earnings problem', priority: 'normal', team: 'finance', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us the dates and the amount you expected.' },
   { code: 'shop_order_stuck', groupCode: 'shop_app', label: 'Order stuck or wrong status', priority: 'high', team: 'tech', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say what status it shows and what it should be.' },
+  { code: 'shop_step_blocked', groupCode: 'shop_app', label: "App won't let me mark arrived, collected or delivered", priority: 'high', team: 'tech', needsOrder: true, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say which step and what the app said. A screenshot helps.' },
   { code: 'shop_no_jobs', groupCode: 'shop_app', label: 'Not getting orders or notifications', priority: 'high', team: 'tech', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say when it stopped. Check that notifications are on for the app.' },
   { code: 'shop_tracking_problem', groupCode: 'shop_app', label: 'Map or live location not working', priority: 'normal', team: 'tech', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Say what the map shows. A screenshot helps.' },
   { code: 'shop_team_access', groupCode: 'shop_app', label: 'Team, driver or permission problem', priority: 'normal', team: 'operations', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: "Say which person and what they can't do." },
@@ -261,6 +279,7 @@ function promiseText(hours) {
 
 module.exports = {
   isOrderOptional,
+  SAFETY_CODES,
   STAFF_ROLES,
   STAFF_ROLE_LABELS,
   staffRoleMayReport,

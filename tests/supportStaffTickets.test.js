@@ -12,6 +12,7 @@ const catalog = require('../services/support/supportCatalog');
 const service = require('../services/support/supportTicketService');
 const { requireShopStaff } = require('../middlewares/requireShopOwner');
 
+const may = catalog.staffRoleMayReport;
 const staff = catalog.SEED_CATEGORIES.filter((c) => c.audience === 'shop');
 const byCode = Object.fromEntries(staff.map((c) => [c.code, c]));
 
@@ -33,8 +34,24 @@ for (const code of ['shop_accident', 'shop_injury', 'shop_theft']) {
   assert.ok(catalog.isOrderOptional(byCode[code]));
 }
 
+// Safety reports: real types, all urgent, never waiting for an order or a photo.
+for (const code of catalog.SAFETY_CODES) {
+  assert.ok(byCode[code], code);
+  assert.strictEqual(byCode[code].priority, 'urgent', code);
+  assert.strictEqual(byCode[code].groupCode, 'shop_safety', code);
+  assert.strictEqual(byCode[code].minPhotos, 0, code);
+}
+assert.deepStrictEqual(staff.filter((c) => c.groupCode === 'shop_safety').map((c) => c.code).sort(), [...catalog.SAFETY_CODES].sort());
+assert.ok(service.QUEUES.includes('safety'));
+
+// The types added for the help hub: on a job they need the order; a fine needs its photo.
+for (const code of ['shop_extra_items', 'shop_change_address', 'shop_step_blocked']) assert.strictEqual(byCode[code].needsOrder, true, code);
+assert.strictEqual(byCode.shop_change_address.priority, 'high');
+assert.strictEqual(byCode.shop_parking_fine.minPhotos, 1);
+assert.ok(catalog.isOrderOptional(byCode.shop_parking_fine) && catalog.isOrderOptional(byCode.shop_supplies) === false);
+assert.ok(may('shop_parking_fine', 'driver') && may('shop_supplies', 'driver'));
+
 // Who may report what
-const may = catalog.staffRoleMayReport;
 assert.ok(may('shop_accident', 'driver') && may('shop_accident', 'owner'));
 assert.ok(!may('shop_payout', 'driver') && may('shop_payout', 'manager') && may('shop_payout', 'owner'));
 assert.ok(may('shop_staff_problem', 'driver') && may('shop_staff_problem', 'manager') && !may('shop_staff_problem', 'owner'));
