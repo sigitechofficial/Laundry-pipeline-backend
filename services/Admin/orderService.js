@@ -85,6 +85,9 @@ const {
     UnprocessableEntityError
 } = require('../../middlewares/universalErrorHandler');
 
+const ORDER_COUNT_CACHE_MS = 10 * 1000;
+const orderCountCache = new Map();
+
 class OrderService {
     _applyRecurringTypeFilter(whereClause, filters = {}) {
         const mode = String(filters.recurringType || "")
@@ -317,6 +320,24 @@ class OrderService {
      * @returns {Object} Order count metrics
      */
     async getOrderCount(filters = {}) {
+        // The sidebar asks for these counts on every page; ~10 aggregate queries each time.
+        // Same answer for 10 s per filter set.
+        const key = JSON.stringify(filters, Object.keys(filters).sort());
+        const hit = orderCountCache.get(key);
+        if (hit && Date.now() - hit.at < ORDER_COUNT_CACHE_MS) return hit.promise;
+        const promise = this._computeOrderCount(filters);
+        orderCountCache.set(key, { at: Date.now(), promise });
+        promise.catch(() => {
+            if (orderCountCache.get(key)?.promise === promise) orderCountCache.delete(key);
+        });
+        if (orderCountCache.size > 200) {
+            const cutoff = Date.now() - ORDER_COUNT_CACHE_MS;
+            for (const [k, v] of orderCountCache) if (v.at < cutoff) orderCountCache.delete(k);
+        }
+        return promise;
+    }
+
+    async _computeOrderCount(filters = {}) {
         const scoped = {};
         this._applyZoneFilter(scoped, filters);
         this._applyShopFilter(scoped, filters);
@@ -596,7 +617,7 @@ class OrderService {
         if (includeCounts) {
             const [result, counts] = await Promise.all([
                 this.getOptimizedBookings(whereClause, page, limit, filters),
-                this.getOrderCount(filters),
+                this._computeOrderCount(filters),
             ]);
             return {
                 orderDetails: result.bookings,
@@ -642,7 +663,7 @@ class OrderService {
             filters
         );
         const result = includeCounts
-            ? await Promise.all([bookingsPromise, this.getOrderCount(filters)]).then(
+            ? await Promise.all([bookingsPromise, this._computeOrderCount(filters)]).then(
                   ([list, counts]) => ({ ...list, counts })
               )
             : await bookingsPromise;
@@ -678,7 +699,7 @@ class OrderService {
             filters
         );
         const result = includeCounts
-            ? await Promise.all([bookingsPromise, this.getOrderCount(filters)]).then(
+            ? await Promise.all([bookingsPromise, this._computeOrderCount(filters)]).then(
                   ([list, counts]) => ({ ...list, counts })
               )
             : await bookingsPromise;
@@ -714,7 +735,7 @@ class OrderService {
             filters
         );
         const result = includeCounts
-            ? await Promise.all([bookingsPromise, this.getOrderCount(filters)]).then(
+            ? await Promise.all([bookingsPromise, this._computeOrderCount(filters)]).then(
                   ([list, counts]) => ({ ...list, counts })
               )
             : await bookingsPromise;
@@ -2250,7 +2271,7 @@ class OrderService {
             filters
         );
         const result = includeCounts
-            ? await Promise.all([bookingsPromise, this.getOrderCount(filters)]).then(
+            ? await Promise.all([bookingsPromise, this._computeOrderCount(filters)]).then(
                   ([list, counts]) => ({ ...list, counts })
               )
             : await bookingsPromise;

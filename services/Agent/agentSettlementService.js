@@ -925,15 +925,48 @@ async function getAgentSettlementDetail(agentUserId, options = {}) {
  * sortBy (cashDueToPlatform default | shopName | agentName) / sortDir,
  * page / limit (default 20), export=1 → whole filtered set (capped).
  */
-async function listAgentsWithCashDue(options = {}) {
-    try {
-        await agentWalletService.backfillMissingCashLedger({ limit: 200 });
-    } catch (err) {
-        console.warn(
-            "[cash-due] wallet self-heal failed:",
-            err.message
-        );
+// The ledger self-heal used to run (up to 400 queries) on every open of the Cash due page.
+// It now runs in the background, at most once every CASH_LEDGER_REPAIR_EVERY_MS.
+const CASH_LEDGER_REPAIR_EVERY_MS = 5 * 60 * 1000;
+// Wallet summaries are independent per shop; a few at a time keeps the page fast
+// without taking every database connection.
+const CASH_DUE_SUMMARY_CONCURRENCY = 4;
+let lastCashLedgerRepairAt = 0;
+let cashLedgerRepairRunning = false;
+
+function repairCashLedgerInBackground() {
+    const now = Date.now();
+    if (cashLedgerRepairRunning || now - lastCashLedgerRepairAt < CASH_LEDGER_REPAIR_EVERY_MS) {
+        return;
     }
+    cashLedgerRepairRunning = true;
+    lastCashLedgerRepairAt = now;
+    Promise.resolve()
+        .then(() => agentWalletService.backfillMissingCashLedger({ limit: 200 }))
+        .catch((err) => {
+            console.warn("[cash-due] wallet self-heal failed:", err.message);
+        })
+        .finally(() => {
+            cashLedgerRepairRunning = false;
+        });
+}
+
+/** Run fn over items with at most `limit` in flight; results keep the input order. */
+async function mapWithConcurrency(items, limit, fn) {
+    const results = new Array(items.length);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+        while (next < items.length) {
+            const i = next++;
+            results[i] = await fn(items[i], i);
+        }
+    });
+    await Promise.all(workers);
+    return results;
+}
+
+async function listAgentsWithCashDue(options = {}) {
+    repairCashLedgerInBackground();
 
     const shops = await addressDb.findAll({
         where: {
@@ -956,37 +989,37 @@ async function listAgentsWithCashDue(options = {}) {
         ],
     });
 
-    const summaries = [];
-    for (const shop of shops) {
-        if (!shop.userId) continue;
+    const withUser = shops.filter((shop) => shop.userId);
+    const rows = await mapWithConcurrency(withUser, CASH_DUE_SUMMARY_CONCURRENCY, async (shop) => {
         try {
             const summary = await agentWalletService.getWalletSummary(shop.userId);
-            if (agentWalletService.hasSettlementActivity(summary)) {
-                const businessRows = shop.bussinessInformations || shop.bussinessInformation;
-                const businessRow = Array.isArray(businessRows) ? businessRows[0] : businessRows;
-                const shopName = businessRow?.shopName;
-                summaries.push({
-                    agentUserId: shop.userId,
-                    shopId: businessRow?.id || shop.id,
-                    shopAddressId: shop.id,
-                    shopName: shopName || null,
-                    shopAddress: shop.streetAddress,
-                    agentName: shop.user
-                        ? `${shop.user.firstName || ""} ${shop.user.lastName || ""}`.trim()
-                        : null,
-                    agentEmail: shop.user?.email || null,
-                    agentPhone: shop.user?.phoneNum || null,
-                    agentCountryCode: shop.user?.countryCode || null,
-                    ...summary,
-                });
-            }
+            if (!agentWalletService.hasSettlementActivity(summary)) return null;
+            const businessRows = shop.bussinessInformations || shop.bussinessInformation;
+            const businessRow = Array.isArray(businessRows) ? businessRows[0] : businessRows;
+            const shopName = businessRow?.shopName;
+            return {
+                agentUserId: shop.userId,
+                shopId: businessRow?.id || shop.id,
+                shopAddressId: shop.id,
+                shopName: shopName || null,
+                shopAddress: shop.streetAddress,
+                agentName: shop.user
+                    ? `${shop.user.firstName || ""} ${shop.user.lastName || ""}`.trim()
+                    : null,
+                agentEmail: shop.user?.email || null,
+                agentPhone: shop.user?.phoneNum || null,
+                agentCountryCode: shop.user?.countryCode || null,
+                ...summary,
+            };
         } catch (err) {
             console.warn(
                 `[cash-due] skipped shop ${shop.id} user ${shop.userId}:`,
                 err.message
             );
+            return null;
         }
-    }
+    });
+    const summaries = rows.filter(Boolean);
 
     summaries.sort((a, b) => b.cashDueToPlatform - a.cashDueToPlatform);
     const listed = applyCashDueListQuery(summaries, options);

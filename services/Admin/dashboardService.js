@@ -21,6 +21,9 @@ const {
 } = require('../../constants/bookingStatusIds');
 const { resolveDisplayCurrency } = require('../../utils/resolveDisplayCurrency');
 
+const DASHBOARD_CACHE_MS = 20 * 1000;
+const dashboardCache = new Map();
+
 /** Status buckets for Orders Management chart */
 const PIPELINE = {
     pending: [1, 2, 3],
@@ -370,6 +373,23 @@ class DashboardService {
      * @param {Object} filters - { zoneId, cityId, countryId, period, startDate, endDate }
      */
     async getDashboardData(filters = {}) {
+        // Same numbers for 20 s: the dashboard is opened often and every open ran ~25 queries.
+        const key = JSON.stringify(filters, Object.keys(filters).sort());
+        const hit = dashboardCache.get(key);
+        if (hit && Date.now() - hit.at < DASHBOARD_CACHE_MS) return hit.promise;
+        const promise = this._computeDashboardData(filters);
+        dashboardCache.set(key, { at: Date.now(), promise });
+        promise.catch(() => {
+            if (dashboardCache.get(key)?.promise === promise) dashboardCache.delete(key);
+        });
+        if (dashboardCache.size > 200) {
+            const cutoff = Date.now() - DASHBOARD_CACHE_MS;
+            for (const [k, v] of dashboardCache) if (v.at < cutoff) dashboardCache.delete(k);
+        }
+        return promise;
+    }
+
+    async _computeDashboardData(filters = {}) {
         const zoneIds = await this.resolveZoneIds(filters);
         const bookingWhere = this.buildBookingWhere(filters, zoneIds, 'createdAt');
         const emptyGeo = Array.isArray(zoneIds) && zoneIds.length === 0;
@@ -448,85 +468,53 @@ class DashboardService {
             topServicesYtd,
         };
 
-        const totalBookings = emptyGeo ? 0 : await booking.count({ where: bookingWhere });
-
-        const totalUsers = await users.count();
-        const totalCustomers = await users.count({
-            where: { userTypeId: 2, status: true },
-        });
-        const totalAgents = await users.count({
-            where: { userTypeId: 4 },
-        });
-        const totalAgentActive = await users.count({
-            where: { userTypeId: 4, status: true },
-        });
-
-        const countByStatuses = async (statusIds) => {
-            if (emptyGeo) return 0;
-            return booking.count({
-                where: {
-                    ...bookingWhere,
-                    bookingStatusId: { [Op.in]: statusIds },
-                },
-            });
-        };
+        // Everything below is independent of the revenue block, so it runs at the same
+        // time. All per-status order counts come from ONE grouped query (they used to be
+        // ten separate counts over the same rows).
+        const zoneSql =
+            Array.isArray(zoneIds) && zoneIds.length
+                ? `AND zoneId IN (${zoneIds.map((id) => parseInt(id, 10)).join(',')})`
+                : '';
+        const avgRange = buildPeriodDateRange(
+            filters.period,
+            filters.startDate,
+            filters.endDate
+        );
+        const avgDateSql = avgRange
+            ? `AND createdAt BETWEEN '${sqlDateTime(avgRange.start)}' AND '${sqlDateTime(avgRange.end)}'`
+            : '';
 
         const [
-            pendingOrders,
-            inProgressOrders,
-            outForDeliveryOrders,
-            completedOrders,
-            cancelledOrders,
-            onHoldOrders,
-            newOrders,
+            statusRows,
+            totalUsers,
+            totalCustomers,
+            totalAgents,
+            totalAgentActive,
+            avgRows,
+            assigned,
+            paymentFailureCount,
+            needsAssignmentCount,
         ] = await Promise.all([
-            countByStatuses(PIPELINE.pending),
-            countByStatuses(PIPELINE.inProgress),
-            countByStatuses(PIPELINE.outForDelivery),
-            countByStatuses(PIPELINE.completed),
             emptyGeo
-                ? 0
-                : booking.count({
-                      where: { ...bookingWhere, bookingStatusId: CANCELLED },
+                ? []
+                : booking.findAll({
+                      where: bookingWhere,
+                      attributes: [
+                          'bookingStatusId',
+                          [sequelize.fn('COUNT', sequelize.col('id')), 'n'],
+                      ],
+                      group: ['bookingStatusId'],
+                      raw: true,
                   }),
+            users.count(),
+            users.count({ where: { userTypeId: 2, status: true } }),
+            users.count({ where: { userTypeId: 4 } }),
+            users.count({ where: { userTypeId: 4, status: true } }),
             emptyGeo
-                ? 0
-                : booking.count({
-                      where: { ...bookingWhere, bookingStatusId: { [Op.in]: ON_HOLD } },
-                  }),
-            emptyGeo
-                ? 0
-                : booking.count({
-                      where: { ...bookingWhere, bookingStatusId: ORDER_CREATED },
-                  }),
-        ]);
-
-        const openPipeline = emptyGeo
-            ? 0
-            : await booking.count({
-                  where: {
-                      ...bookingWhere,
-                      bookingStatusId: { [Op.notIn]: PENDING_EXCLUDED },
-                  },
-              });
-
-        let averageOrderCompletionTimeHours = 0;
-        let completedOrdersCount = 0;
-        if (!emptyGeo) {
-            const zoneSql =
-                Array.isArray(zoneIds) && zoneIds.length
-                    ? `AND zoneId IN (${zoneIds.map((id) => parseInt(id, 10)).join(',')})`
-                    : '';
-            const range = buildPeriodDateRange(
-                filters.period,
-                filters.startDate,
-                filters.endDate
-            );
-            let dateSql = '';
-            if (range) {
-                dateSql = `AND createdAt BETWEEN '${sqlDateTime(range.start)}' AND '${sqlDateTime(range.end)}'`;
-            }
-            const [avgRows] = await sequelize.query(`
+                ? null
+                : sequelize
+                      .query(
+                          `
                 SELECT
                     COUNT(*) AS completedCount,
                     AVG(TIMESTAMPDIFF(SECOND, createdAt, updatedAt)) / 3600 AS avgHours
@@ -534,28 +522,71 @@ class DashboardService {
                 WHERE deletedAt IS NULL
                   AND bookingStatusId = ${COMPLETED}
                   ${zoneSql}
-                  ${dateSql}
-            `);
-            completedOrdersCount = Number(avgRows?.[0]?.completedCount) || 0;
-            averageOrderCompletionTimeHours =
-                completedOrdersCount > 0
-                    ? Math.round((Number(avgRows[0].avgHours) || 0) * 100) / 100
-                    : 0;
+                  ${avgDateSql}
+            `
+                      )
+                      .then(([rows]) => rows),
+            emptyGeo
+                ? 0
+                : booking.count({
+                      where: { ...bookingWhere, laundryShopId: { [Op.ne]: null } },
+                  }),
+            emptyGeo
+                ? 0
+                : booking.count({
+                      where: {
+                          ...bookingWhere,
+                          paymentType: 'card',
+                          paymentDeliveryGate: 'waiting_admin',
+                          bookingStatusId: { [Op.lt]: COMPLETED },
+                      },
+                  }),
+            emptyGeo
+                ? 0
+                : booking.count({
+                      where: {
+                          ...bookingWhere,
+                          laundryShopId: null,
+                          bookingStatusId: { [Op.in]: [1, 2, 3] },
+                      },
+                  }),
+        ]);
+
+        const byStatus = new Map();
+        let totalBookings = 0;
+        for (const row of statusRows) {
+            const n = Number(row.n) || 0;
+            totalBookings += n;
+            if (row.bookingStatusId != null) {
+                byStatus.set(Number(row.bookingStatusId), n);
+            }
+        }
+        const countByStatuses = (statusIds) =>
+            statusIds.reduce((sum, id) => sum + (byStatus.get(Number(id)) || 0), 0);
+
+        const pendingOrders = countByStatuses(PIPELINE.pending);
+        const inProgressOrders = countByStatuses(PIPELINE.inProgress);
+        const outForDeliveryOrders = countByStatuses(PIPELINE.outForDelivery);
+        const completedOrders = countByStatuses(PIPELINE.completed);
+        const cancelledOrders = countByStatuses([CANCELLED]);
+        const onHoldOrders = countByStatuses(ON_HOLD);
+        const newOrders = countByStatuses([ORDER_CREATED]);
+        const excluded = new Set(PENDING_EXCLUDED.map(Number));
+        let openPipeline = 0;
+        for (const [id, n] of byStatus) {
+            if (!excluded.has(id)) openPipeline += n;
         }
 
-        let agentAcceptanceRate = 0;
-        if (!emptyGeo && totalBookings > 0) {
-            const assigned = await booking.count({
-                where: {
-                    ...bookingWhere,
-                    laundryShopId: { [Op.ne]: null },
-                },
-            });
-            agentAcceptanceRate = Math.min(
-                100,
-                Math.round((assigned / totalBookings) * 10000) / 100
-            );
-        }
+        const completedOrdersCount = Number(avgRows?.[0]?.completedCount) || 0;
+        const averageOrderCompletionTimeHours =
+            completedOrdersCount > 0
+                ? Math.round((Number(avgRows[0].avgHours) || 0) * 100) / 100
+                : 0;
+
+        const agentAcceptanceRate =
+            !emptyGeo && totalBookings > 0
+                ? Math.min(100, Math.round((assigned / totalBookings) * 10000) / 100)
+                : 0;
 
         let attention = {
             actionRequiredCount: 0,
@@ -565,23 +596,6 @@ class DashboardService {
             needsAssignmentCount: 0,
         };
         if (!emptyGeo) {
-            const [paymentFailureCount, needsAssignmentCount] = await Promise.all([
-                booking.count({
-                    where: {
-                        ...bookingWhere,
-                        paymentType: 'card',
-                        paymentDeliveryGate: 'waiting_admin',
-                        bookingStatusId: { [Op.lt]: COMPLETED },
-                    },
-                }),
-                booking.count({
-                    where: {
-                        ...bookingWhere,
-                        laundryShopId: null,
-                        bookingStatusId: { [Op.in]: [1, 2, 3] },
-                    },
-                }),
-            ]);
             attention = {
                 paymentFailureCount,
                 needsAssignmentCount,
