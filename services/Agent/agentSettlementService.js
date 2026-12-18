@@ -600,7 +600,7 @@ async function recordAgentPayout(agentUserId, { amount, note, adminUserId }) {
     await resolveAgentShop(agentUserId);
     // Check + reserve under the shop lock: a second click / second admin waits,
     // then sees this payout as in-flight and cannot send the same money again.
-    const { credit, currency } = await withShopMoneyLock(agentUserId, async (transaction) => {
+    const { credit, currency, summary: payoutSummary } = await withShopMoneyLock(agentUserId, async (transaction) => {
         const recent = await findRecentSameAmount(agentUserId, {
             referenceType: "agent_payout",
             type: "credit",
@@ -638,7 +638,11 @@ async function recordAgentPayout(agentUserId, { amount, note, adminUserId }) {
             ...pendingPair.credit,
             status: "pending",
         }, { transaction });
-        return { credit: row, currency: currencyCode };
+        return { credit: row, currency: currencyCode, summary };
+    });
+    const statement = await agentWithdrawalService.buildShopPayoutStatement(agentUserId, {
+        excludeWalletId: credit.id,
+        summary: payoutSummary,
     });
 
     let transfer;
@@ -653,6 +657,7 @@ async function recordAgentPayout(agentUserId, { amount, note, adminUserId }) {
                 note: note || null,
                 transferKind: "admin_payout",
                 withdrawalType: "admin_payout",
+                statement,
             }
         ));
     } catch (error) {

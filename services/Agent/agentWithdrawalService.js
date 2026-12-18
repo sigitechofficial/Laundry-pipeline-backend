@@ -29,6 +29,7 @@ const agentWalletService = require("./agentWalletService");
 const { AGENT_WITHDRAWAL_REQUEST_PREFIX } = require("../../utils/adminPayoutLedger");
 const { zoneCurrency, zoneCurrencyCode } = require("../../utils/zoneCurrency");
 const runtimeSettings = require("../Admin/runtimeSettingsService");
+const { buildPayoutStatement, mergeStripeMetadata } = require("../../utils/payoutStatement");
 
 const {
     AGENT_PAYOUT_REFERENCE,
@@ -246,7 +247,7 @@ function fullName(user) {
  * Never throws: money movement must not be blocked by a lookup failure, so on
  * any error it falls back to ids only.
  */
-async function buildTransferPresentation({ shop, businessInfo, walletId, adminUserId, note, kind }) {
+async function buildTransferPresentation({ shop, businessInfo, walletId, adminUserId, note, kind, amount = null, currency = null, statement = null }) {
     const kindLabel = kind === "agent_withdrawal" ? "Agent withdrawal" : "Admin payout";
     const shopId = businessInfo?.id || null;
     const fallback = {
@@ -283,10 +284,7 @@ async function buildTransferPresentation({ shop, businessInfo, walletId, adminUs
             .filter(Boolean)
             .join(" · ");
 
-        return {
-            description,
-            transferGroup: fallback.transferGroup,
-            metadata: {
+        const machine = {
                 kind,
                 shopName,
                 shopId,
@@ -302,7 +300,28 @@ async function buildTransferPresentation({ shop, businessInfo, walletId, adminUs
                 note: cleanNote || null,
                 source: kind === "agent_withdrawal" ? "agent_app_withdrawal" : "admin_panel_payout",
                 env: process.env.NODE_ENV || "development",
-            },
+        };
+        if (amount == null || !currency) {
+            return { description, transferGroup: fallback.transferGroup, metadata: machine };
+        }
+        // Readable statement for both Stripe records (transfer + the shop's payment).
+        const readable = buildPayoutStatement({
+            kind,
+            shopName,
+            shopId: shopId || shop.id,
+            ownerName,
+            ownerEmail: owner?.email || null,
+            amount,
+            currency,
+            walletId,
+            adminName: admin ? fullName(admin) || admin.email || null : null,
+            note: cleanNote || null,
+            statement,
+        });
+        return {
+            description: readable.description,
+            transferGroup: fallback.transferGroup,
+            metadata: mergeStripeMetadata(readable.metadata, machine),
         };
     } catch (error) {
         console.warn("[stripe transfer] presentation lookup failed, using ids only:", error?.message || error);
@@ -311,10 +330,54 @@ async function buildTransferPresentation({ shop, businessInfo, walletId, adminUs
 }
 
 /**
+ * The shop's position just before a payout, for the readable Stripe details:
+ * what it was owed, its earnings, and the period since the last payout.
+ * Never throws: a missing number only leaves that line out on Stripe.
+ */
+async function buildShopPayoutStatement(agentUserId, { excludeWalletId = null, summary = null } = {}) {
+    try {
+        const sum = summary || (await agentWalletService.getWalletSummary(agentUserId));
+        const lastPayout = await wallet.findOne({
+            where: {
+                userId: agentUserId,
+                referenceType: { [Op.in]: [AGENT_PAYOUT_REFERENCE, WITHDRAWAL_REFERENCE] },
+                status: "completed",
+                ...(excludeWalletId ? { id: { [Op.ne]: excludeWalletId } } : {}),
+            },
+            order: [["createdAt", "DESC"]],
+            attributes: ["createdAt"],
+        });
+        const firstEntry = lastPayout
+            ? null
+            : await wallet.findOne({
+                  where: { userId: agentUserId },
+                  order: [["createdAt", "ASC"]],
+                  attributes: ["createdAt"],
+              });
+        return {
+            periodFrom: lastPayout?.createdAt || firstEntry?.createdAt || null,
+            periodTo: new Date(),
+            owedBefore: Number(sum?.platformOwesAgent),
+            cardEarnings: sum?.totalEarningCard,
+            cashEarnings: sum?.totalEarningCash,
+            tips: sum?.totalExtraTips,
+            customerFees: sum?.customerFeesOwedToShop,
+            cashDueToPlatform: sum?.cashDueToPlatform,
+            paidBefore: sum?.totalAgentPayouts ?? sum?.totalPayouts,
+        };
+    } catch (error) {
+        console.warn("[stripe transfer] payout statement lookup failed:", error?.message || error);
+        return null;
+    }
+}
+
+/**
  * Transfer platform funds to the shop owner's Stripe Connect account.
  * Used by admin payout (pay now) and by approve-withdrawal.
  */
-async function transferToAgentConnectAccount(agentUserId, amount, idempotencyKey, metadata = {}) {
+async function transferToAgentConnectAccount(agentUserId, amount, idempotencyKey, metadataIn = {}) {
+    // `statement` feeds the readable Stripe details; it is not sent as metadata.
+    const { statement = null, ...metadata } = metadataIn || {};
     const shop = await resolveShopByUserId(agentUserId);
     let businessInfo = await loadBusinessInfo(shop.id);
     if (!businessInfo?.connectAccountId) {
@@ -322,6 +385,7 @@ async function transferToAgentConnectAccount(agentUserId, amount, idempotencyKey
         businessInfo = await loadBusinessInfo(shop.id);
     }
     await assertConnectReadyForTransfer(businessInfo?.connectAccountId);
+    const transferCurrency = await zoneCurrencyCode(shop.zoneId);
     const presentation = await buildTransferPresentation({
         shop,
         businessInfo,
@@ -329,20 +393,22 @@ async function transferToAgentConnectAccount(agentUserId, amount, idempotencyKey
         adminUserId: metadata.adminUserId || null,
         note: metadata.note || null,
         kind: metadata.transferKind || "admin_payout",
+        amount,
+        currency: transferCurrency,
+        statement,
     });
     const transfer = await stripeService.transferToConnectAccount(
         amount,
         businessInfo.connectAccountId,
         idempotencyKey,
-        {
-            ...presentation.metadata,
+        mergeStripeMetadata(presentation.metadata, {
             agentUserId,
             shopId: shop.id,
             ...metadata,
-        },
+        }),
         {
             // The shop's money is in its zone's currency (as its wallet rows are).
-            currency: await zoneCurrencyCode(shop.zoneId),
+            currency: transferCurrency,
             description: presentation.description,
             transferGroup: presentation.transferGroup,
         }
@@ -714,6 +780,9 @@ async function approveWithdrawal(withdrawalId, options = {}) {
         adminUserId: options.adminUserId || null,
         note: options.note || null,
         kind: "agent_withdrawal",
+        amount,
+        currency: entry.currency || (await zoneCurrencyCode(shop.zoneId)),
+        statement: await buildShopPayoutStatement(entry.userId, { excludeWalletId: entry.id }),
     });
     let transfer = null;
     try {
@@ -721,14 +790,13 @@ async function approveWithdrawal(withdrawalId, options = {}) {
             amount,
             businessInfo.connectAccountId,
             `agent-withdrawal-wallet-${entry.id}`,
-            {
-                ...presentation.metadata,
+            mergeStripeMetadata(presentation.metadata, {
                 agentUserId: entry.userId,
                 walletId: entry.id,
                 withdrawalType: "agent_wallet",
                 transferKind: "agent_withdrawal",
                 approvedByAdminId: options.adminUserId || null,
-            },
+            }),
             {
                 currency: entry.currency, // the withdrawal's own currency
                 description: presentation.description,
@@ -853,6 +921,7 @@ module.exports = {
     ensureShopConnectAccount,
     createShopPayoutOnboardingLink,
     transferToAgentConnectAccount,
+    buildShopPayoutStatement,
     assertConnectReadyForTransfer,
     buildTransferPresentation,
 };

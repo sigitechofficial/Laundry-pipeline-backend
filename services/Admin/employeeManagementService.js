@@ -2,6 +2,7 @@ const { users, zone, addressDb, bussinessInformation, driverInZones, roles } = r
 const { UniqueConstraintError, ValidationError: SequelizeValidationError, Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const { ACCOUNT_KIND, assertEmailFree, emailForUpdate } = require('../shared/accountEmail');
+const { phoneFormatError } = require('../shared/accountPhone');
 const { ValidationError, NotFoundError, ConflictError } = require('../../middlewares/universalErrorHandler');
 const {
     CLASSIFIED_AS,
@@ -38,7 +39,7 @@ async function assertAgentShopStaffRole(roleId) {
     }
     if (!isAgentShopStaffRoleId(numericRoleId)) {
         throw new ValidationError(
-            'Agent shop employees must use Laundry Shop Driver (6) or Laundry Shop Manager (8) only'
+            'A shop employee can only be a Laundry Shop Driver or a Laundry Shop Manager.'
         );
     }
     const roleRecord = await roles.findByPk(numericRoleId, {
@@ -394,82 +395,116 @@ class EmployeeManagementService {
      * @returns {Object} Created employee data
      */
     async addAgentEmployee(employeeData, profileImg, agentId) {
-        try {
-            // Validate agentId
-            if (!agentId) {
-                throw new ValidationError('Agent ID is required');
-            }
-
-            await assertAgentShopStaffRole(employeeData.roleId);
-
-            // Check if employee already exists
-            const userFind = await users.findOne({
-                where: {
-                    classifiedAsId: CLASSIFIED_AS.LAUNDRY_SHOP_EMPLOYEE,
-                    roleId: employeeData.roleId,
-                    firstName: employeeData.firstName,
-                    lastName: employeeData.lastName,
-                    email: employeeData.email
-                },
+        // The admin form picks a shop from the shop list, whose ids are
+        // bussinessInformation ids; employees hang off the shop OWNER's user id
+        // (users.employeeOff). Resolve the owner from the shop when it is given.
+        let shopUserId = Number(agentId);
+        const shopBusinessId = Number(employeeData.shopBusinessId);
+        if (Number.isFinite(shopBusinessId) && shopBusinessId > 0) {
+            const shopRow = await bussinessInformation.findByPk(shopBusinessId, {
+                attributes: ['id', 'agentId'],
             });
-
-            if (userFind) {
-                throw new ValidationError('Employee Already Exists');
+            if (!shopRow || !shopRow.agentId) {
+                throw new NotFoundError('This shop was not found. Please refresh and choose the shop again.');
             }
-            // Any other holder of the address (any account type, deleted included) is a 409,
-            // never a unique-index 500 (services/shared/accountEmail.js).
-            await assertEmailFree(users, employeeData.email, ACCOUNT_KIND.SHOP_STAFF);
+            shopUserId = Number(shopRow.agentId);
+        }
+        if (!Number.isFinite(shopUserId) || shopUserId <= 0) {
+            throw new ValidationError('Please choose the shop this employee works for.');
+        }
 
-            // Hash password if provided
-            const createData = { ...employeeData };
-            if (createData.password) {
-                createData.password = await bcrypt.hash(createData.password, 10);
-            }
-            createData.status = true;
-            createData.classifiedAsId = CLASSIFIED_AS.LAUNDRY_SHOP_EMPLOYEE;
-            createData.image = profileImg;
-            createData.verifiedAt = Date.now();
-            createData.employeeOff = agentId; // Set employeeOff during creation
+        const firstName = String(employeeData.firstName ?? '').trim();
+        const lastName = String(employeeData.lastName ?? '').trim();
+        const email = String(employeeData.email ?? '').trim();
+        const password = String(employeeData.password ?? '');
+        const phoneNum = String(employeeData.phoneNum ?? '').trim();
+        if (!firstName || !lastName) {
+            throw new ValidationError('First name and last name are required.');
+        }
+        if (!email) throw new ValidationError('Email is required.');
+        if (password.length < 6) {
+            throw new ValidationError('Password must be at least 6 characters.');
+        }
+        if (phoneNum) {
+            const problem = phoneFormatError(phoneNum, employeeData.countryCode);
+            if (problem) throw new ValidationError(problem);
+        }
 
-            // Create employee
-            const user = await users.create(createData);
+        const roleRecord = await assertAgentShopStaffRole(employeeData.roleId);
+        const roleId = Number(roleRecord?.id ?? employeeData.roleId);
+        const isDriver = roleId === SYSTEM_ROLES.LAUNDRY_SHOP_DRIVER;
 
-            // Handle driver assignment and zone mapping
-            if (Number(user.roleId) === SYSTEM_ROLES.LAUNDRY_SHOP_DRIVER) {
-                const agentAddress = await addressDb.findOne({
-                    where: {
-                        userId: agentId,
-                    },
+        // The shop must be a real shop owner account with a shop address. A
+        // driver also needs the shop's zone, or they would never see a job.
+        const shopOwner = await users.findOne({
+            where: { id: shopUserId },
+            attributes: ['id', 'classifiedAsId', 'status'],
+        });
+        if (!shopOwner || Number(shopOwner.classifiedAsId) === CLASSIFIED_AS.LAUNDRY_SHOP_EMPLOYEE) {
+            throw new NotFoundError('This shop was not found. Please refresh and choose the shop again.');
+        }
+        const shopAddress = await addressDb.findOne({
+            where: { userId: shopUserId, addressType: 'LaundaryShopAddress' },
+        });
+        if (!shopAddress) {
+            throw new ValidationError('This shop has no shop address yet. Add the shop address before adding employees.');
+        }
+        if (isDriver && shopAddress.zoneId == null) {
+            throw new ValidationError('This shop is not in a zone yet. Set the shop\'s zone before adding a driver.');
+        }
+
+        // Any other holder of the address (any account type, deleted included)
+        // is a clear 409, never a 500 (services/shared/accountEmail.js).
+        await assertEmailFree(users, email, ACCOUNT_KIND.SHOP_STAFF);
+
+        const t = await users.sequelize.transaction();
+        try {
+            const user = await users.create(
+                {
+                    firstName,
+                    lastName,
+                    email,
+                    password: await bcrypt.hash(password, 10),
+                    phoneNum: phoneNum || null,
+                    countryCode: employeeData.countryCode || null,
+                    roleId,
+                    status: true,
+                    classifiedAsId: CLASSIFIED_AS.LAUNDRY_SHOP_EMPLOYEE,
+                    image: profileImg,
+                    verifiedAt: Date.now(),
+                    employeeOff: shopUserId,
+                    ...(isDriver ? { driverType: 'laundary Shop Driver' } : {}),
+                },
+                { transaction: t }
+            );
+
+            if (isDriver) {
+                const businessInfo = await bussinessInformation.findOne({
+                    where: { agentId: shopUserId },
+                    transaction: t,
                 });
-
-                if (agentAddress) {
-                    const businessInfo = await bussinessInformation.findOne({
-                        where: {
-                            agentId: agentId,
-                        },
-                    });
-
-                    const zoneId = agentAddress.zoneId;
-                    const countryId = agentAddress.countryId;
-                    const cityId = agentAddress.cityId;
-                    const driverId = user.id;
-
-                    await driverInZones.create({
-                        driverId: driverId,
-                        zoneId: zoneId,
+                await driverInZones.create(
+                    {
+                        driverId: user.id,
+                        zoneId: shopAddress.zoneId,
                         laundaryShopId: businessInfo ? businessInfo.id : null,
-                        countryId: countryId,
-                        cityId: cityId,
-                    });
-                }
+                        countryId: shopAddress.countryId,
+                        cityId: shopAddress.cityId,
+                    },
+                    { transaction: t }
+                );
             }
 
-            return user;
+            await t.commit();
+            const plain = user.toJSON ? user.toJSON() : { ...user };
+            delete plain.password;
+            return plain;
         } catch (error) {
-            if (error instanceof ValidationError || error instanceof NotFoundError) {
-                throw error;
+            await t.rollback();
+            if (error instanceof UniqueConstraintError) {
+                throw new ConflictError('An account with this email already exists. Please use a different email.');
             }
-            throw new Error(`Add agent employee error: ${error.message}`);
+            throw error;
         }
     }
 

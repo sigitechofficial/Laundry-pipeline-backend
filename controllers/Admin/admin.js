@@ -783,10 +783,11 @@ async function addAgentEmployee(req, res) {
         countryCode,
         roleId,
         agentId,
+        shopBusinessId,
     } = req.body;
 
-    if (!agentId) {
-        return ResponseHelper.error(res, "Agent ID is required", 400);
+    if (!agentId && !shopBusinessId) {
+        return ResponseHelper.error(res, "Please choose the shop this employee works for.", 400);
     }
 
     let profileImg = null;

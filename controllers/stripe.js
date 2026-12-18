@@ -29,6 +29,8 @@ function sanitizeStripeMetadata(metadata) {
         if (value === null || value === undefined || value === "") {
             continue;
         }
+        // Stripe accepts at most 50 metadata keys.
+        if (Object.keys(normalized).length >= 50) break;
         normalized[String(key).slice(0, 40)] = String(value).slice(0, 500);
     }
 
@@ -841,13 +843,40 @@ async function transferToConnectAccount(
         params.transfer_group = String(stripeOptions.transferGroup).slice(0, 255);
     }
 
+    let transfer;
     try {
-        return await stripe.transfers.create(params, {
+        transfer = await stripe.transfers.create(params, {
             idempotencyKey: String(idempotencyKey).slice(0, 255),
         });
     } catch (error) {
         throw new customError(`Stripe transfer failed: ${error.message}`, 400);
     }
+
+    // The shop sees this money as a payment (py_…) on its own Stripe account,
+    // which Stripe creates without any description. Copy the readable details
+    // onto it so the shop's dashboard says what the money is for. The money has
+    // already moved, so a failure here is only logged.
+    const destinationPayment =
+        typeof transfer?.destination_payment === "string"
+            ? transfer.destination_payment
+            : transfer?.destination_payment?.id;
+    if (destinationPayment && (stripeOptions?.description || params.metadata)) {
+        try {
+            await stripe.charges.update(
+                destinationPayment,
+                {
+                    description: params.description,
+                    ...(params.metadata ? { metadata: params.metadata } : {}),
+                },
+                { stripeAccount: accountId }
+            );
+        } catch (error) {
+            console.warn(
+                `[stripe transfer] ${transfer.id}: could not label the shop's payment ${destinationPayment}: ${error?.message || error}`
+            );
+        }
+    }
+    return transfer;
 }
 
 /*
