@@ -1512,9 +1512,10 @@ const agentRelevantDateOrder = [
 
 /**
  * Slot bucket where: pickup phase uses collection time(+date); facility+ uses delivery time(+date).
- * When dayStart/dayEnd are omitted (current Flutter slots call), only pickup-phase rows are
- * returned so client OR-date merge cannot put status>=8 orders back on Today. Day tabs
- * (today/tomorrow) already return facility+ via agentDayTabWhere / deliveryDate.
+ * With a day (Today / Tomorrow / a picked date) both branches are limited to that day.
+ * Without a day (the Orders tab) there is no date limit: every active order is placed by
+ * its own phase — pickup phase by collection window, later phases by delivery window —
+ * the same set the ALL tab lists (it used to return only pickup-phase rows here).
  */
 const agentSlotWhere = (laundryShopId, slotFrom, slotTo, dayStart, dayEnd) => {
     const pickupBranch = {
@@ -1522,23 +1523,19 @@ const agentSlotWhere = (laundryShopId, slotFrom, slotTo, dayStart, dayEnd) => {
         collectionTimeFrom: { [Op.gte]: slotFrom },
         collectionTimeTo: { [Op.lte]: slotTo },
     };
+    const deliveryBranch = {
+        bookingStatusId: { [Op.in]: AGENT_POST_PICKUP_STATUSES },
+        deliveryTimeFrom: { [Op.gte]: slotFrom },
+        deliveryTimeTo: { [Op.lte]: slotTo },
+    };
     if (dayStart && dayEnd) {
         pickupBranch.collectionDate = { [Op.gte]: dayStart, [Op.lt]: dayEnd };
-        const deliveryBranch = {
-            bookingStatusId: { [Op.in]: AGENT_POST_PICKUP_STATUSES },
-            deliveryDate: { [Op.gte]: dayStart, [Op.lt]: dayEnd },
-            deliveryTimeFrom: { [Op.gte]: slotFrom },
-            deliveryTimeTo: { [Op.lte]: slotTo },
-        };
-        return {
-            laundryShopId,
-            bookingStatusId: { [Op.in]: AGENT_ALL_ACTIVE_STATUSES },
-            [Op.or]: [pickupBranch, deliveryBranch],
-        };
+        deliveryBranch.deliveryDate = { [Op.gte]: dayStart, [Op.lt]: dayEnd };
     }
     return {
         laundryShopId,
-        ...pickupBranch,
+        bookingStatusId: { [Op.in]: AGENT_ALL_ACTIVE_STATUSES },
+        [Op.or]: [pickupBranch, deliveryBranch],
     };
 };
 

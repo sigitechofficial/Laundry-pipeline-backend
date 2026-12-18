@@ -35,11 +35,12 @@ assert.strictEqual(
 );
 // NULL never fits.
 assert.strictEqual(bookingFitsAgentSlot({ bookingStatusId: 3, collectionTimeFrom: null, collectionTimeTo: '08:00:00' }, '07:00', '08:00', rules(true)), false);
-// Facility+ phase uses the delivery window, and only when a day is given.
+// Facility+ phase uses the delivery window, with or without a day.
 const atShop = { bookingStatusId: 12, collectionTimeFrom: '07:00:00', collectionTimeTo: '08:00:00', deliveryTimeFrom: '14:00:00', deliveryTimeTo: '15:00:00' };
 assert.strictEqual(bookingFitsAgentSlot(atShop, '14:00', '15:00', rules(true)), true);
 assert.strictEqual(bookingFitsAgentSlot(atShop, '07:00', '08:00', rules(true)), false);
-assert.strictEqual(bookingFitsAgentSlot(atShop, '14:00', '15:00', rules(false)), false);
+assert.strictEqual(bookingFitsAgentSlot(atShop, '14:00', '15:00', rules(false)), true);
+assert.strictEqual(bookingFitsAgentSlot(atShop, '07:00', '08:00', rules(false)), false);
 // Statuses outside both phases never fit.
 assert.strictEqual(bookingFitsAgentSlot({ ...pickup, bookingStatusId: 1 }, '07:00', '08:00', rules(true)), false);
 // The 12:00 slot ends at "01:00" (getNextHourTime), as in SQL: nothing after noon fits it.
