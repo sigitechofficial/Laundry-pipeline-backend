@@ -701,6 +701,15 @@ async function issueDiscountCreditForBooking(bookingId) {
       return 0;
     }
     const { creditBack } = leftoverCreditBack({ summary, leftover, separateTips: position.separateTips });
+    // Credit this order already got for its leftover (earlier code credited all of it): that
+    // much is not refunded to the card as well.
+    const earlier = await CreditEntry.findAll({
+      where: { bookingId, type: 'ADJUST', idempotencyKey: { [Op.like]: `discount-credit-booking-${bookingId}-promo-%` } },
+      attributes: ['amount'],
+    });
+    const alreadyCredited = fromMinor(earlier.reduce((s, e) => s + toMinor(e.amount), 0));
+    // The card gets what is left after credit (the new credit back, or more credit given earlier).
+    const cardBack = Math.min(position.held, Math.max(0, fromMinor(toMinor(leftover) - Math.max(toMinor(creditBack), toMinor(alreadyCredited)))));
 
     let done = 0;
     if (creditBack > 0) {
@@ -718,11 +727,11 @@ async function issueDiscountCreditForBooking(bookingId) {
         notifyDiscountCredit(first.customerId, bookingId, creditBack);
       }
     }
-    const cardBack = Math.min(position.held, Math.max(0, fromMinor(toMinor(leftover) - toMinor(creditBack))));
     if (cardBack > 0.009) {
       const r = await refunds.refundCardOverpayment(bookingId, {
         summary,
-        offerLeftover: leftover,
+        // Worked out from what the card holds: refunds cardBack once, nothing on a re-run.
+        offerLeftover: cardBack,
         reason: 'Offer discount on money paid at booking',
         why: 'the part of your offer that was already paid',
         stripeType: 'offer_leftover_refund',
