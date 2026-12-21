@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('assert');
-const { pendingLegs, doneLegs } = require('../services/Admin/shopEmployeeOverviewService');
+const { pendingLegs, doneLegs } = require('../utils/shopEmployeeLegs');
 
 const E = 39;
 
