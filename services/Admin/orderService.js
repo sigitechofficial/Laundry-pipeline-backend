@@ -1714,6 +1714,7 @@ class OrderService {
             laundryShopId,
             cashCollected,
             cancelReason,
+            couponCode,
         } = orderData;
 
         // Check if order exists
@@ -1771,6 +1772,16 @@ class OrderService {
         const statusPlan = await statusChange.prepareAdminStatusChange(existingOrder, bookingStatusId, {
             cashCollected: cashCollected === true,
         });
+
+        // A Promotions code the admin adds in Edit order: checked on the lines being saved
+        // before anything is written (services/promotions/adminOrderCode.js).
+        const adminOrderCode = require('../promotions/adminOrderCode');
+        const newCouponCode = String(couponCode ?? '').trim();
+        const couponLines = Array.isArray(services) && services.length ? services : undefined;
+        if (newCouponCode) {
+            const preview = await adminOrderCode.previewCodeForBooking(orderId, newCouponCode, { services: couponLines });
+            if (!preview.ok) throw new ValidationError(preview.message);
+        }
 
         // Prepare update data object (only include fields that are provided)
         const orderUpdateData = {};
@@ -1866,14 +1877,32 @@ class OrderService {
 
         let syncedInvoiceLines = false;
 
+        // Hold the code first; if the lines then fail to save, the hold is given back.
+        let couponAdded = null;
+        if (newCouponCode) {
+            couponAdded = await adminOrderCode.addCodeToBooking(orderId, newCouponCode, {
+                services: couponLines,
+                actorId: options.adminUserId || null,
+            });
+        }
+
         if (hasInvoiceLineDetails) {
             const { date: currentDate, time: currentTime } = await bookingWallClockNow(orderId);
-            await invoiceManagementService.syncInvoiceDraftServiceLines({
-                bookingId: orderId,
-                services,
-                currentDate,
-                currentTime,
-            });
+            try {
+                await invoiceManagementService.syncInvoiceDraftServiceLines({
+                    bookingId: orderId,
+                    services,
+                    currentDate,
+                    currentTime,
+                });
+            } catch (err) {
+                if (couponAdded) {
+                    await adminOrderCode
+                        .undoAddedCode(couponAdded, { actorId: options.adminUserId || null })
+                        .catch((e) => console.error(`[editOrder] code hold not released for ${orderId}:`, e.message));
+                }
+                throw err;
+            }
             syncedInvoiceLines = true;
         }
 
@@ -1911,8 +1940,8 @@ class OrderService {
             }
         }
 
-        // After line/tip changes, recompute invoice like agent updateInvoice
-        if (syncedInvoiceLines || tipAmount !== undefined) {
+        // After line/tip/code changes, recompute invoice like agent updateInvoice
+        if (syncedInvoiceLines || tipAmount !== undefined || couponAdded) {
             const refreshedBooking = await booking.findByPk(orderId, {
                 include: [
                     {
@@ -2190,6 +2219,10 @@ class OrderService {
 
         if (updatedOrder && statusChangeResult) {
             updatedOrder.setDataValue('statusChange', statusChangeResult);
+        }
+        if (updatedOrder && couponAdded) {
+            const { redemptionId, ...couponView } = couponAdded;
+            updatedOrder.setDataValue('couponAdded', couponView);
         }
         return updatedOrder;
     }

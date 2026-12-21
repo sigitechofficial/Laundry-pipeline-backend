@@ -5,6 +5,7 @@ const { NotFoundError } = require('../../middlewares/universalErrorHandler');
 const { restrictedZoneOf } = require('../../services/Admin/promotionAdminService');
 const { bookingPromotions } = require('../../services/promotions/promotionReportService');
 const { removeFromBooking } = require('../../services/promotions/bookingPromotionService');
+const { previewCodeForBooking } = require('../../services/promotions/adminOrderCode');
 
 /** The booking, if this admin may see it (zone staff: own zone only). */
 async function bookingInScope(req) {
@@ -20,6 +21,18 @@ module.exports = {
   async get(req, res) {
     const row = await bookingInScope(req);
     res.json({ success: true, data: await bookingPromotions(row.id) });
+  },
+
+  /**
+   * POST /admin/orderPromotions/:bookingId/checkCode { code, services? } — nothing is saved.
+   * Edit order checks a code with its unsaved lines (`services`, same shape as editOrder);
+   * the code is added when the order is saved (PATCH /admin/editOrder { couponCode }).
+   */
+  async checkCode(req, res) {
+    const row = await bookingInScope(req);
+    const { code, services } = req.body || {};
+    const { promotion, codeRow, ...data } = await previewCodeForBooking(row.id, code, { services });
+    res.json({ success: true, data });
   },
 
   /** POST /admin/orderPromotions/:bookingId/remove/:promotionId { reason } — unpaid orders only. */

@@ -1233,6 +1233,7 @@ router.delete('/campaigns/:id', asyncMiddleware(campaignController.remove));
 const orderPromotionController = require('../controllers/Admin/orderPromotionController');
 router.get('/orderPromotions/:bookingId', asyncMiddleware(orderPromotionController.get));
 router.post('/orderPromotions/:bookingId/remove/:promotionId', asyncMiddleware(orderPromotionController.remove));
+router.post('/orderPromotions/:bookingId/checkCode', asyncMiddleware(orderPromotionController.checkCode));
 const customerCreditController = require('../controllers/Admin/customerCreditController');
 router.get('/customerCredit/:customerId', asyncMiddleware(customerCreditController.get));
 router.post('/customerCredit/:customerId/adjust', asyncMiddleware(customerCreditController.adjust));

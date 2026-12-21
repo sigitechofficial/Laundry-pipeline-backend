@@ -384,6 +384,27 @@ function capApplied(applied, allowanceMinor) {
 }
 
 /**
+ * The engine context an invoice is priced with: the booking's lines, judged as of the
+ * booking (its time, its customer history; later orders do not count).
+ * @param {{ id, customerId, zoneId, paymentType, createdAt, collectionDate, deliveryDate }} b
+ * @param {Array} lineItems invoice lines in engine form (invoiceLineItems)
+ */
+function invoicePricingContext(b, lineItems) {
+  return buildPromotionContext({
+    zoneId: b.zoneId,
+    customerId: b.customerId,
+    allowRawBasket: true,
+    basket: { lineItems, deliveryFee: 0 },
+    paymentMethod: normalizePaymentType(b.paymentType),
+    collectionDate: b.collectionDate,
+    deliveryDate: b.deliveryDate,
+    allowClockOverride: true,
+    currentTime: b.createdAt,
+    customerAsOf: { excludeBookingId: b.id, before: b.createdAt },
+  });
+}
+
+/**
  * Price the booking's held promotions on the real invoice lines.
  *
  * @param {{ bookingId: number, allowance: number, currency?: string }} params allowance = most
@@ -428,19 +449,7 @@ async function priceAtInvoice({ bookingId, allowance, currency, shrinkPaid = fal
   await targetNamesByPromotion(promotions); // fills requiredItemNames for "Not applied: no … in this order"
   const promoById = new Map(promotions.map((p) => [Number(p.id), p]));
   const coupons = new Map(holds.filter((h) => h.couponCodeId).map((h) => [h.promotionId, { id: h.couponCodeId, code: h.couponCode }]));
-  const context = await buildPromotionContext({
-    zoneId: b.zoneId,
-    customerId: b.customerId,
-    allowRawBasket: true,
-    basket: { lineItems: await invoiceLineItems(bookingId), deliveryFee: 0 },
-    paymentMethod: normalizePaymentType(b.paymentType),
-    collectionDate: b.collectionDate,
-    deliveryDate: b.deliveryDate,
-    // Judged as of the booking: its time, its customer history (later orders do not count).
-    allowClockOverride: true,
-    currentTime: b.createdAt,
-    customerAsOf: { excludeBookingId: b.id, before: b.createdAt },
-  });
+  const context = await invoicePricingContext(b, await invoiceLineItems(bookingId));
   const result = await evaluatePromotions(context, { promotions, coupons });
   const { applied, totalMinor, capped } = capApplied(result.applied, Math.max(0, toMinor(allowance)));
 
@@ -1256,8 +1265,9 @@ async function removeFromBooking(bookingId, promotionId, { actorId = null, reaso
   if (rows.some((r) => r.status === 'COMMITTED')) {
     throw new ValidationError('This order is already paid. Issue a refund instead of removing the promotion.');
   }
-  const why = String(reason || '').trim().slice(0, 400) || 'Removed by admin';
-  for (const r of rows) await ledger.releaseRedemption(r.id, `Removed by admin: ${why}`);
+  const given = String(reason || '').trim().slice(0, 400);
+  const why = given || 'Removed by admin';
+  for (const r of rows) await ledger.releaseRedemption(r.id, given ? `Removed by admin: ${given}` : why);
   await AuditLog.create({
     entityType: 'redemption',
     entityId: rows[0].id,
@@ -1291,6 +1301,7 @@ module.exports = {
   settleClosedBookings,
   storedPromotionDiscount,
   invoiceLineItems,
+  invoicePricingContext,
   capApplied,
   stripePromoSnapshot,
 };
