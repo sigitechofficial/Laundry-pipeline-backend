@@ -31,5 +31,18 @@ no(11, 21, true, /Refund/);
 no(21, 11, true, /refunded/);
 no(3, 0, true, /valid/);
 
+// Invoice already finalised by the shop: no going back before the invoice (order 2299).
+const fin = (from, to) => () => assertAdminStatusTransition({ from, to, pickedUp: true, invoiceFinalized: true });
+assert.throws(fin(11, 8), (err) => err.statusCode === 400 && /finalised the invoice/.test(err.message));
+assert.throws(fin(11, 3), /finalised the invoice/);
+assert.throws(fin(12, 7), /finalised the invoice/);
+assert.doesNotThrow(fin(11, 9));
+assert.doesNotThrow(fin(11, 19));
+assert.doesNotThrow(fin(11, 12));
+assert.doesNotThrow(fin(14, 17));
+assert.doesNotThrow(fin(8, 8));
+// A draft invoice is still open work at status 8.
+ok(11, 8);
+
 console.log('adminOrderStatusTransition.test.js: all passed');
 process.exit(0);
