@@ -3,6 +3,17 @@
 const ResponseHelper = require('../../utils/responseHelper');
 const shopManagementService = require('../../services/Admin/shopManagementService');
 const customerShopExclusionService = require('../../services/Admin/customerShopExclusionService');
+const shopEmployeeOverviewService = require('../../services/Admin/shopEmployeeOverviewService');
+
+/**
+ * GET /admin/shopEmployees/:employeeId/overview
+ * One shop employee's full page: profile, shop, live jobs, finished legs,
+ * attempts, assignment changes, status updates and tickets.
+ */
+async function getShopEmployeeOverview(req, res) {
+  const data = await shopEmployeeOverviewService.getOverview(req.params.employeeId);
+  return ResponseHelper.success(res, 'Shop employee overview', data);
+}
 
 /**
  * GET /admin/singleShopData/:shopId/customers
@@ -139,4 +150,5 @@ module.exports = {
   clearCustomerShopAssignment,
   listCustomerRoutingEvents,
   listShopRoutingEvents,
+  getShopEmployeeOverview,
 };

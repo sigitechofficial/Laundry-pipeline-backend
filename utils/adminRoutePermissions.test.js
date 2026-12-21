@@ -49,6 +49,10 @@ function run() {
         ADMIN_FEATURE_KEYS.SHOP_MANAGEMENT
     );
     assert.strictEqual(
+        resolveAdminFeatureKey({ path: '/shopEmployees/488/overview' }),
+        ADMIN_FEATURE_KEYS.SHOP_MANAGEMENT
+    );
+    assert.strictEqual(
         resolveAdminFeatureKey({ path: '/shops/111/settlement-detail' }),
         ADMIN_FEATURE_KEYS.SHOP_MANAGEMENT
     );

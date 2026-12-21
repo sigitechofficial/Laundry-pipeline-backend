@@ -964,6 +964,8 @@ router.delete('/deleteShop/:shopId', asyncMiddleware(adminController.deleteShop)
 router.get('/getShopEmployees/:bussinessId', asyncMiddleware(adminController.getShopEmployees))
 //Get All Employees with Shop Information
 router.get('/getAllEmployeesWithShopInfo', asyncMiddleware(adminController.getAllEmployeesWithShopInfo))
+//One shop employee: full page (jobs, history, attempts, tickets)
+router.get('/shopEmployees/:employeeId/overview', asyncMiddleware(shopCustomersController.getShopEmployeeOverview))
 //Shop routing restrictions (preferred head-start / marketplace hold)
 router.get('/shopAssignmentPolicy/:shopUserId', asyncMiddleware(adminController.getShopAssignmentPolicy))
 router.patch('/shopAssignmentPolicy/:shopUserId', asyncMiddleware(adminController.updateShopAssignmentPolicy))
