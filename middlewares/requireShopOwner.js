@@ -247,6 +247,57 @@ function requireShopOwner(req, res, next) {
     return next();
 }
 
+
+const MANAGER_ROLE_ID = 8;
+
+/**
+ * A shop manager who may manage the team works on drivers only, as in business apps:
+ * no adding or promoting managers, no changing another manager or their own account,
+ * and no permission changes (the shop owner or the admin panel sets those).
+ * The shop owner is not limited. Runs after the body is parsed (after multer).
+ */
+function limitManagerTeamActions({ permissions = false } = {}) {
+    return async function limitManagerTeamActionsMiddleware(req, res, next) {
+        try {
+            const user = req.user || {};
+            if (isShopOwner(user) || !isShopManager(user)) return next();
+
+            if (permissions) {
+                return next(new ForbiddenError(
+                    'Only the shop owner can change what team members are allowed to do.'
+                ));
+            }
+            const roleId = req.body?.roleId;
+            if (roleId !== undefined && roleId !== null && roleId !== '' && Number(roleId) === MANAGER_ROLE_ID) {
+                return next(new ForbiddenError(
+                    'Only the shop owner can add or promote a manager.'
+                ));
+            }
+            const targetId = req.params?.employeeId ?? req.body?.employeeId;
+            if (targetId !== undefined && targetId !== null && targetId !== '') {
+                if (Number(targetId) === Number(user.id)) {
+                    return next(new ForbiddenError(
+                        'You cannot change your own team account. Ask the shop owner.'
+                    ));
+                }
+                const { users } = require('../models');
+                const target = await users.findOne({
+                    where: { id: Number(targetId) },
+                    attributes: ['id', 'roleId'],
+                });
+                if (target && Number(target.roleId) === MANAGER_ROLE_ID) {
+                    return next(new ForbiddenError(
+                        'Only the shop owner can change or remove a manager.'
+                    ));
+                }
+            }
+            return next();
+        } catch (err) {
+            return next(err);
+        }
+    };
+}
+
 module.exports = requireShopOwner;
 module.exports.requireShopOwner = requireShopOwner;
 module.exports.requireShopManagerOrOwner = requireShopManagerOrOwner;
@@ -254,3 +305,4 @@ module.exports.requireShopStaff = requireShopStaff;
 module.exports.requireCapability = requireCapability;
 module.exports.requireAnyCapability = requireAnyCapability;
 module.exports.requireBookingAssignee = requireBookingAssignee;
+module.exports.limitManagerTeamActions = limitManagerTeamActions;

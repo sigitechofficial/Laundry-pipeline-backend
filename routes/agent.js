@@ -24,6 +24,7 @@ const {
     requireCapability,
     requireAnyCapability,
     requireBookingAssignee,
+    limitManagerTeamActions,
 } = require("../middlewares/requireShopOwner");
 const {
     postcodeAutocompleteRateLimit,
@@ -675,12 +676,14 @@ router.put(
     "/employeeCapabilities/:employeeId",
     validateAccessToken,
     requireCapability("canManageTeam"),
+    limitManagerTeamActions({ permissions: true }),
     asyncMiddleware(agentController.putEmployeeCapabilities)
 );
 router.patch(
     "/employeeCapabilities/:employeeId",
     validateAccessToken,
     requireCapability("canManageTeam"),
+    limitManagerTeamActions({ permissions: true }),
     asyncMiddleware(agentController.putEmployeeCapabilities)
 );
 //!--------------------------------------------Agent Add,roles,classifiedAs------------------------------------------//
@@ -737,6 +740,7 @@ router.post(
     validateAccessToken,
     requireCapability("canManageTeam"),
     uploadProfile.single("profileImage"),
+    limitManagerTeamActions(),
     asyncMiddleware(agentController.addEmployee)
 );
 //update Employee
@@ -746,6 +750,7 @@ router.patch(
     requireCapability("canManageTeam"),
     checkPermissions,
     uploadProfile.single("profileImage"),
+    limitManagerTeamActions(),
     asyncMiddleware(agentController.updateEmployee)
 );
 //update Employee Status
@@ -754,6 +759,7 @@ router.patch(
     validateAccessToken,
     requireCapability("canManageTeam"),
     checkPermissions,
+    limitManagerTeamActions(),
     asyncMiddleware(agentController.changeEmployeeStatus)
 );
 // Soft-delete employee
@@ -761,6 +767,7 @@ router.delete(
     "/deleteEmployee/:employeeId",
     validateAccessToken,
     requireCapability("canManageTeam"),
+    limitManagerTeamActions(),
     asyncMiddleware(agentController.deleteEmployee)
 );
 //Get All Employees

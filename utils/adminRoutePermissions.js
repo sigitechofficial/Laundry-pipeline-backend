@@ -246,6 +246,7 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/updateDriver', K.DRIVER_MANAGEMENT],
     ['/deleteDriver', K.DRIVER_MANAGEMENT],
     ['/addDriverByLaundryShop', K.DRIVER_MANAGEMENT],
+    ['/driverCapabilities', K.DRIVER_MANAGEMENT],
 
     ['/getAdminEmployess', K.EMPLOYEE_MANAGEMENT],
     ['/adinEmployeeAdd', K.EMPLOYEE_MANAGEMENT],

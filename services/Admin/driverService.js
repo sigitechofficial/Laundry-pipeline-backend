@@ -10,6 +10,9 @@ const {
     UnprocessableEntityError
 } = require('../../middlewares/universalErrorHandler');
 
+/** Shop staff roles the admin panel manages: 6 Laundry Shop Driver, 8 Laundry Shop Manager. */
+const SHOP_STAFF_ROLE_IDS = [6, 8];
+
 class DriverService {
     /**
      * Get driver count statistics
@@ -69,7 +72,12 @@ class DriverService {
      */
     async getAllDriversWithStats(opts = {}) {
         try {
-            const where = { roleId: 6, classifiedAsId: 1 };
+            // Directory view (includeInactive) lists shop managers too, so the admin can
+            // edit, block or set permissions for them; pickers stay drivers only.
+            const where = {
+                roleId: opts.includeInactive ? SHOP_STAFF_ROLE_IDS : 6,
+                classifiedAsId: 1,
+            };
             if (!opts.includeInactive) where.status = true;
             const findDrivers = await users.findAll({
                 where,
@@ -320,7 +328,7 @@ class DriverService {
         const driverExists = await users.findOne({
             where: {
                 id: driverId,
-                roleId: 6,
+                roleId: SHOP_STAFF_ROLE_IDS,
                 classifiedAsId: 1
             }
         });
@@ -332,8 +340,16 @@ class DriverService {
         const email = await emailForUpdate(users, driverExists, updateData.email, ACCOUNT_KIND.SHOP_STAFF);
 
         // Remove driverId from updateData if present
-        const { driverId: _, ...updateFields } = updateData;
+        const { driverId: _, roleId: newRoleId, ...updateFields } = updateData;
         updateFields.email = email;
+        // Driver ↔ manager: the only roles a shop staff member can have.
+        if (newRoleId !== undefined && newRoleId !== null && newRoleId !== '') {
+            const roleNum = Number(newRoleId);
+            if (!SHOP_STAFF_ROLE_IDS.includes(roleNum)) {
+                throw new ValidationError('Choose Laundry Shop Driver or Laundry Shop Manager.');
+            }
+            updateFields.roleId = roleNum;
+        }
 
         // Hash password if provided
         if (updateFields.password && updateFields.password.trim() !== '') {
@@ -351,7 +367,7 @@ class DriverService {
         const updatedDriver = await users.update(updateFields, {
             where: {
                 id: driverId,
-                roleId: 6,
+                roleId: SHOP_STAFF_ROLE_IDS,
                 classifiedAsId: 1
             }
         });
@@ -364,7 +380,7 @@ class DriverService {
         const updatedDriverData = await users.findOne({
             where: {
                 id: driverId,
-                roleId: 6,
+                roleId: SHOP_STAFF_ROLE_IDS,
                 classifiedAsId: 1
             },
             attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum', 'status', 'image', 'countryCode', 'createdAt', 'updatedAt'],
@@ -526,7 +542,7 @@ class DriverService {
         const driverExists = await users.findOne({
             where: {
                 id: driverId,
-                roleId: 6,
+                roleId: SHOP_STAFF_ROLE_IDS,
                 classifiedAsId: 1
             }
         });
@@ -567,7 +583,7 @@ class DriverService {
             {
                 where: {
                     id: driverId,
-                    roleId: 6,
+                    roleId: SHOP_STAFF_ROLE_IDS,
                     classifiedAsId: 1
                 }
             }

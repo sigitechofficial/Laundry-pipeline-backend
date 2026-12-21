@@ -302,6 +302,21 @@ async function specificdriverDetail(req, res) {
 /*
  * Update Driver
 */
+/** What a shop staff member (driver / manager) may do in the shop app: role limit, saved switches, result. */
+async function getDriverCapabilities(req, res) {
+    const employeeCapabilityService = require('../../services/Agent/employeeCapabilityService');
+    const result = await employeeCapabilityService.getForAdmin(req.params.driverId);
+    return ResponseHelper.success(res, 'Staff permissions fetched', result);
+}
+
+/** Sets what a shop staff member may do, within the role's limit. Body: { capabilities: { key: bool } }. */
+async function putDriverCapabilities(req, res) {
+    const employeeCapabilityService = require('../../services/Agent/employeeCapabilityService');
+    const capsMap = req.body?.capabilities || {};
+    const result = await employeeCapabilityService.setForAdmin(req.params.driverId, capsMap);
+    return ResponseHelper.success(res, 'Staff permissions saved', result);
+}
+
 async function updateDriver(req, res) {
     const { driverId } = req.params;
     const { 
@@ -311,7 +326,8 @@ async function updateDriver(req, res) {
         password,
         phoneNum, 
         countryCode,
-        status 
+        status,
+        roleId
     } = req.body;
 
     // Handle profile image upload
@@ -328,7 +344,8 @@ async function updateDriver(req, res) {
         password,
         phoneNum,
         countryCode,
-        status
+        status,
+        roleId
     };
 
     const result = await driverService.updateDriver(driverId, data, profileImg);
@@ -3364,6 +3381,8 @@ module.exports = {
     driverStatusChange,
     specificdriverDetail,
     updateDriver,
+    getDriverCapabilities,
+    putDriverCapabilities,
     deleteDriver,
     addDriverByLaundryShop,
     //!----------Order Management------------//
