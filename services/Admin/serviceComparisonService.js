@@ -85,7 +85,7 @@ exports.getServiceComparison = async (bookingId) => {
                     required: false,
                     separate: true,
                     order: [['lineNum', 'ASC']],
-                    attributes: ['id', 'lineNum', 'items'],
+                    attributes: ['id', 'lineNum', 'items', 'instructions'],
                     include: [
                         {
                             model: customerSelectedServiceAddOn,

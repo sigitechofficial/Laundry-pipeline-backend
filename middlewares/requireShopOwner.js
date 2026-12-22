@@ -131,6 +131,20 @@ function requireBookingAssignee({ types = ['either'] } = {}) {
                 (caps.canViewShopOrders === true || caps.canAssignStaff === true);
 
             if (canBypassAssignee) {
+                // Owner/manager rights reach only their own shop's bookings
+                // (404 like a missing id, so other shops' ids cannot be probed).
+                const { resolveShopOwnerUserId } = require('../services/Agent/agentWalletService');
+                const ownerId = row.laundryShopId
+                    ? await resolveShopOwnerUserId(row.laundryShopId)
+                    : null;
+                const callerShopId = Number(req.shopAgentId);
+                if (
+                    ownerId == null ||
+                    !Number.isFinite(callerShopId) ||
+                    Number(ownerId) !== callerShopId
+                ) {
+                    return next(new NotFoundError('Booking not found'));
+                }
                 req.bookingAssigneeContext = { booking: row, bypassed: true };
                 return next();
             }

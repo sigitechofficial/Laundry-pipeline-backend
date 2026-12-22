@@ -3005,6 +3005,15 @@ class CustomerOrderService {
                             paranoid: false,
                         },
                         {
+                            // The shop's split of this service into lines, with its note per line.
+                            model: customerSelectedServiceLine,
+                            as: 'serviceLines',
+                            required: false,
+                            separate: true,
+                            order: [['lineNum', 'ASC']],
+                            attributes: ['id', 'lineNum', 'items', 'instructions'],
+                        },
+                        {
                             model: customerSelectedServiceAddOn,
                             as: 'addOns',
                             required: false,

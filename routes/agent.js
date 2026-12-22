@@ -4,6 +4,7 @@ const router = express();
 //const agentAuthController = require("../controllers/Agent/agentAuth");
 const agentAuthController = require("../controllers/Agent/authController");
 const agentController = require("../controllers/Agent/agents");
+const bagTagController = require("../controllers/Agent/bagTagController");
 const bookingAttemptController = require("../controllers/Agent/bookingAttemptController");
 const shopReviewAgentController = require("../controllers/Agent/shopReviewController");
 const printerController = require("../controllers/Agent/printerController");
@@ -405,6 +406,13 @@ router.get(
     validateAccessToken,
     checkPermissions,
     asyncMiddleware(agentController.orderDetailsById)
+);
+//Bag tag QR scanned in the shop: which order, and what to do next
+router.get(
+    "/scanTag",
+    validateAccessToken,
+    checkPermissions,
+    asyncMiddleware(bagTagController.scanTag)
 );
 //Driver made delivery to the Laundry Shop
 router.patch(
