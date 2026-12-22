@@ -9,6 +9,8 @@ const { TooManyRequestsError } = require("./universalErrorHandler");
 const LIMITS = {
     validateCode: { windowSec: 10 * 60, max: 10, prefix: "rl:promo:code" },
     evaluate: { windowSec: 60, max: 60, prefix: "rl:promo:eval" },
+    // Referral code checks and links (services/referrals): no guessing codes one by one.
+    referral: { windowSec: 10 * 60, max: 20, prefix: "rl:promo:ref" },
 };
 
 async function hit(key, config) {
@@ -54,4 +56,5 @@ function createPromotionRateLimit(type) {
 module.exports = {
     promoCodeRateLimit: createPromotionRateLimit("validateCode"),
     promoEvaluateRateLimit: createPromotionRateLimit("evaluate"),
+    referralRateLimit: createPromotionRateLimit("referral"),
 };

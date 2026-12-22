@@ -74,7 +74,7 @@ async function run(customerId, { params = {}, query = {}, body = {} } = {}) {
         '../middlewares/requireOwnBooking': { requireOwnBooking: () => ownBooking },
         '../middlewares/asyncHandler': (fn) => fn,
         '../middlewares/otpRateLimit': { otpIssueIpLimit: passThrough, otpVerifyIpLimit: passThrough, passwordResetIpLimit: passThrough },
-        '../middlewares/promotionRateLimit': { promoCodeRateLimit: passThrough, promoEvaluateRateLimit: passThrough },
+        '../middlewares/promotionRateLimit': { promoCodeRateLimit: passThrough, promoEvaluateRateLimit: passThrough, referralRateLimit: passThrough },
         '../middlewares/postcodeRateLimit': { postcodeAutocompleteRateLimit: passThrough, postcodeValidateRateLimit: passThrough },
         './driver': {},
     };

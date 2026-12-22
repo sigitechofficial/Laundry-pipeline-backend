@@ -1104,18 +1104,29 @@ async function applyCoupon(req, res) {
     const resolvedZoneId = zoneId ?? req.body?.zone?.id;
     // One code box: a Promotions code (flag on for the zone) answers in the legacy shape below.
     const bookingPromotionService = require('../../services/promotions/bookingPromotionService');
-    await bookingPromotionService.assertLegacyCodeAllowed(code, resolvedZoneId);
-    const result = (await bookingPromotionService.usesPromotionCode(code, resolvedZoneId))
-        ? await bookingPromotionService.validateCodeForCheckout({
-              code,
-              customerId: userId,
-              zoneId: resolvedZoneId,
-              laundryCartAmount: laundry,
-              serviceIds: Array.isArray(req.body?.serviceIds) ? req.body.serviceIds : undefined,
-          })
-        : await couponService.validateCoupon(code, laundry, userId, {
-              zoneId: resolvedZoneId,
-          });
+    const serviceIds = Array.isArray(req.body?.serviceIds) ? req.body.serviceIds : undefined;
+    // A friend's referral code (services/referrals/referralService.js) works in the same box.
+    let result = await bookingPromotionService.referralCheckoutOffer({
+        code,
+        customerId: userId,
+        zoneId: resolvedZoneId,
+        laundryCartAmount: laundry,
+        serviceIds,
+    });
+    if (!result) {
+        await bookingPromotionService.assertLegacyCodeAllowed(code, resolvedZoneId);
+        result = (await bookingPromotionService.usesPromotionCode(code, resolvedZoneId))
+            ? await bookingPromotionService.validateCodeForCheckout({
+                  code,
+                  customerId: userId,
+                  zoneId: resolvedZoneId,
+                  laundryCartAmount: laundry,
+                  serviceIds,
+              })
+            : await couponService.validateCoupon(code, laundry, userId, {
+                  zoneId: resolvedZoneId,
+              });
+    }
 
     return ResponseHelper.success(res, result.customerMessage || 'Coupon reserved', {
         couponId: result.couponId,
@@ -1135,6 +1146,8 @@ async function applyCoupon(req, res) {
         customerMessage: result.customerMessage,
         // Promotions code only (new optional field): ready badge text, e.g. "20% OFF (up to £10.00)".
         offerLabel: result.offerLabel,
+        // New optional field: the code was a friend's referral code (the offer is automatic).
+        ...(result.referral ? { referral: true } : {}),
     });
 }
 

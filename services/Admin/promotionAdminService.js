@@ -10,6 +10,7 @@ const {
   coupon: LegacyCoupon,
   campaign: Campaign,
   promotionAuditLog: AuditLog,
+  users: User,
   sequelize,
 } = require('../../models');
 const { ValidationError, NotFoundError, ForbiddenError } = require('../../middlewares/universalErrorHandler');
@@ -592,12 +593,24 @@ async function assertCodesAvailable(codes, promotionId, transaction) {
 
 /** Legacy coupons (coupons table) share the customer's code box, so a code may live in only one system. */
 async function assertNotLegacyCoupon(codes, transaction) {
+  // Customers' referral codes use the same box too (services/referrals/referralService.js).
+  const referral = await User.findOne({ where: { referralCode: codes.map((c) => String(c).toUpperCase()) }, attributes: ['referralCode'], transaction });
+  if (referral) {
+    throw new ValidationError(`Code "${referral.referralCode}" is a customer's referral code. Please use a different code.`);
+  }
   const legacy = await LegacyCoupon.findAll({ where: { code: codes }, attributes: ['code'], transaction });
   if (legacy.length) {
     const list = [...new Set(legacy.map((c) => c.code))];
     throw new ValidationError(list.length === 1
       ? `Code "${list[0]}" is already used in Coupons (Legacy). Please use a different code.`
       : `These codes are already used in Coupons (Legacy): ${list.join(', ')}. Please use different codes.`);
+  }
+}
+
+/** Offers made by another screen (Referrals → Settings) are changed only there. */
+function assertNotSystemOffer(promo) {
+  if (promo?.systemKey) {
+    throw new ValidationError('This offer is managed in Referrals → Settings. Change it there.');
   }
 }
 
@@ -825,7 +838,8 @@ async function withBookedCount(rows) {
 }
 
 async function listPromotions({ page = 1, limit = 50, status, campaignId, benefitType, search } = {}, scope) {
-  const where = {};
+  // Referral offers live on the Referrals page (systemKey), not in this list.
+  const where = { systemKey: null };
   if (status) where.status = status;
   if (campaignId) where.campaignId = Number(campaignId);
   if (benefitType) where.benefitType = benefitType;
@@ -879,6 +893,7 @@ async function updatePromotion(id, payload, adminUserId, scope) {
   });
   if (!promo) throw new NotFoundError('Promotion not found');
   assertInScope(promo, scope);
+  assertNotSystemOffer(promo);
 
   if (LIVE_STATUSES.includes(promo.status)) return updateLiveOffer(promo, payload, adminUserId);
   if (!EDITABLE.includes(promo.status)) {
@@ -1010,6 +1025,7 @@ async function changeStatus(id, newStatus, adminUserId, reason, scope) {
   const promo = await Promotion.findByPk(id);
   if (!promo) throw new NotFoundError('Promotion not found');
   assertInScope(promo, scope);
+  assertNotSystemOffer(promo);
 
   const oldStatus = promo.status;
   if (['active', 'scheduled'].includes(newStatus)) {
@@ -1095,6 +1111,7 @@ async function addCouponCode(promotionId, payload, adminUserId, scope) {
   const promo = await Promotion.findByPk(promotionId);
   if (!promo) throw new NotFoundError('Promotion not found');
   assertInScope(promo, scope);
+  assertNotSystemOffer(promo);
 
   const [cc] = normalizePayload({ couponCodes: [payload || {}] }).couponCodes;
   validatePromotion({ ...rowData(promo), couponCodes: [cc] });
@@ -1127,6 +1144,7 @@ async function removeCouponCode(couponCodeId, adminUserId, scope) {
 
 async function clonePromotion(id, adminUserId, scope) {
   const source = await getPromotionById(id, scope);
+  assertNotSystemOffer(source);
   const plain = source.toJSON();
   const payload = {};
   for (const key of SCALAR_FIELDS) payload[key] = plain[key];

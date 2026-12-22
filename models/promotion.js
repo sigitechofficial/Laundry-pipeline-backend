@@ -130,6 +130,8 @@ module.exports = (sequelize, DataTypes) => {
       },
 
       currentVersionId: { type: DataTypes.INTEGER, allowNull: true },
+      // 'referral' = a friend's offer made and managed by Referral settings (not the Promotions page).
+      systemKey: { type: DataTypes.STRING(32), allowNull: true },
       tags: jsonColumn(DataTypes, 'tags', { allowNull: true }),
       createdBy: { type: DataTypes.INTEGER, allowNull: true },
       updatedBy: { type: DataTypes.INTEGER, allowNull: true },

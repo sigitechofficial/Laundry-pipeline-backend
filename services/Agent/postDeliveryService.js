@@ -64,6 +64,10 @@ async function runPostDeliverySteps(bookingId, opts = {}) {
 
     const walletResult = await creditShopWallet(bookingId, opts.walletOptions || {});
 
+    // A referred friend's first order delivered and paid: the inviter's reward (never throws;
+    // an unpaid order is picked up by the sweep in services/promotions/promotionJobs.js).
+    await require('../referrals/referralService').onBookingCompleted(bookingId);
+
     requestReview({
         customerId: opts.customerId,
         bookingId,

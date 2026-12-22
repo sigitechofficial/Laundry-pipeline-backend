@@ -15,6 +15,8 @@
  * - The shop never pays more than its laundry earning on the order (never below £0).
  * - New-shop ramp orders (step 1–3) already share the discount through their commission
  *   base (laundry after discount), so nothing more is moved on them.
+ * - A referral offer's discount (platformOnlyDiscount, services/referrals) is always the
+ *   platform's: the shop's % is taken only from the rest.
  */
 
 function round2(n) {
@@ -31,15 +33,16 @@ const isRampOrder = (step) => [1, 2, 3].includes(Number(step));
 
 /**
  * @param {object} amounts from calculateAgentCommissionAmounts
- * @param {{ promotionDiscount: number, shopSharePercent: number, revenueRampStep?: number|null }} opts
+ * @param {{ promotionDiscount: number, shopSharePercent: number, revenueRampStep?: number|null, platformOnlyDiscount?: number }} opts
  * @returns {object} amounts with the shop's part moved, plus promotionShopShare /
  *   promotionPlatformShare / promotionShopSharePercent
  */
-function applyPromotionFunding(amounts, { promotionDiscount, shopSharePercent, revenueRampStep = null } = {}) {
+function applyPromotionFunding(amounts, { promotionDiscount, shopSharePercent, revenueRampStep = null, platformOnlyDiscount = 0 } = {}) {
   const discount = Math.max(0, round2(promotionDiscount));
+  const shared = Math.max(0, round2(discount - Math.max(0, Number(platformOnlyDiscount) || 0)));
   const pct = isRampOrder(revenueRampStep) ? 0 : clampPercent(shopSharePercent);
   const laundryShare = Math.max(0, Number(amounts?.laundryAgentShare) || 0);
-  const shopShare = Math.min(laundryShare, round2((discount * pct) / 100));
+  const shopShare = Math.min(laundryShare, round2((shared * pct) / 100));
   return {
     ...amounts,
     laundryAgentShare: round2(laundryShare - shopShare),

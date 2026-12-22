@@ -290,6 +290,7 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/serviceDiscounts', K.PROMOTION],
     ['/campaigns', K.PROMOTION],
     ['/promotions', K.PROMOTION],
+    ['/referrals', K.PROMOTION],
 
     ['/getSupportContact', K.CUSTOMER_SUPPORT],
     ['/updateSupportContact', K.CUSTOMER_SUPPORT],
