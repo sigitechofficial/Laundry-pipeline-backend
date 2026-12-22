@@ -1299,10 +1299,11 @@ exports.orderDetailsById = async (req, res) => {
 
     if (bookingId) {
         whereCondition.id = bookingId;
+    } else if (orderTrackId) {
+        whereCondition.orderTrackId = String(orderTrackId).trim();
     } else {
-        whereCondition.orderTrackId = orderTrackId;
+        throw new ValidationError('bookingId or orderTrackId is required');
     }
-    console.log("orderDetailsById whereCondition:", whereCondition);
 
     const shopAddress = await addressDb.findOne({
         where: { userId: agentId, addressType: 'LaundaryShopAddress' },
