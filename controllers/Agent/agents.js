@@ -5545,10 +5545,15 @@ exports.addEmployee = async (req, res) => {
         profileImg = tempProfileImg.replace(/\\/g, '/');
     }
 
+    // Admin-only fields never come from the app body.
+    const body = { ...req.body };
+    delete body.createdVia;
+    delete body.createdByUserId;
     const result = await agentEmployeeManagementService.addEmployee(
-        req.body,
+        body,
         profileImg,
-        agentId
+        agentId,
+        actorUserIdFromReq(req)
     );
 
     return ResponseHelper.success(res, result.message, result.data);

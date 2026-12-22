@@ -74,7 +74,7 @@ class AgentEmployeeManagementService {
      * @param {number} agentId - Agent ID
      * @returns {Object} Employee creation result (no password in payload)
      */
-    async addEmployee(data, profileImg, agentId) {
+    async addEmployee(data, profileImg, agentId, createdByUserId = null) {
         const {
             firstName,
             lastName,
@@ -164,6 +164,9 @@ class AgentEmployeeManagementService {
                     countryCode,
                     verifiedAt: Date.now(),
                     employeeOff: agentId,
+                    // Owner or manager, from the shop app.
+                    createdVia: 'shop',
+                    createdByUserId: Number(createdByUserId) || Number(agentId) || null,
                     ...(isDriver ? { driverType: 'laundary Shop Driver' } : {}),
                 },
                 { transaction: t }
