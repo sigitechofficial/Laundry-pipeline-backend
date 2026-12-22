@@ -239,7 +239,7 @@ async function main() {
       check('code', 'customer gets a code JDC + 6', /^JDC[A-Z2-9]{6}$/.test(codeA || ''), codeA);
       const again = await A.api('GET', '/referral');
       check('code', 'the code stays the same', again.json?.data?.code === codeA);
-      check('code', 'share link and message use the code', again.json.data.link.endsWith(`?ref=${codeA}`) && again.json.data.shareMessage.includes(codeA), again.json.data.shareMessage);
+      check('code', 'share link and message use the code', again.json.data.link.endsWith(`/invite/${codeA}`) && again.json.data.shareMessage.includes(codeA), again.json.data.shareMessage);
       const ok = await pub('GET', `/referral/check?code=${codeA.toLowerCase()}`);
       check('code', 'public check: valid, any letter case, inviter first name only', ok.json?.data?.valid === true && ok.json.data.inviterFirstName === 'Amina' && !JSON.stringify(ok.json.data).includes('Tester'), JSON.stringify(ok.json?.data));
       const unknown = await pub('GET', '/referral/check?code=JDCZZZZZZ');

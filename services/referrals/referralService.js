@@ -993,7 +993,9 @@ async function customerView(userId) {
   const sym = currencySymbolOf(program?.currency) || '£';
   const enabled = Boolean(program?.enabled);
   const code = enabled ? await ensureCode(userId) : null;
-  const link = code ? `${WEBSITE_URL()}/?ref=${code}` : null;
+  // Opens the app when installed (App Links / Universal Links), else the website's
+  // invite page, which sends phones to the right store with the code.
+  const link = code ? `${WEBSITE_URL()}/invite/${code}` : null;
   const friendOffer = enabled ? rules.friendOfferLabel(program, sym) : null;
 
   const [mine, friendRows, orders] = await Promise.all([

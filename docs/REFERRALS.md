@@ -50,7 +50,7 @@ as for any offer, and:
 | Sign-up (Google/Apple) | `POST /customer/loginUser` `referralCode` — new accounts only; a bad code never blocks sign-in. |
 | App / website after joining | `POST /customer/referral/apply { code }` |
 | Checkout code box | `/customer/applyCoupon`, `/promotions/validate-code`, `/promotions/evaluate`, `createBooking` — a referral code links the customer; the order carries no code, the offer applies by itself. Works on old app builds. |
-| Website link | `https://www.justdrycleans.com/?ref=CODE` → `GET /customer/referral/check?code=` (public, rate limited) |
+| Invite link | `https://www.justdrycleans.com/invite/CODE` (shared from the app and website). App installed → opens the app (Android App Links, iOS Universal Links). Not installed → website invite page: Android goes to Google Play with `referrer=ref=CODE` (the app reads it after install), iPhone gets the App Store and sees the code, computers sign up on the website. Older `/?ref=CODE` links still work on the website. The page checks the code with `GET /customer/referral/check?code=` (public, rate limited) |
 
 Refused (400, `details.code`): referrals off (`REFERRAL_OFF`), unknown code or inviter
 blocked / unverified (`REFERRAL_INVALID`), own code (`REFERRAL_SELF`), a second code
