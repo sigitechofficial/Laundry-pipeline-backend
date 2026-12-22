@@ -1886,8 +1886,13 @@ class OrderService {
             });
         }
 
+        // Automatic promotions for the items this edit adds (services/promotions/adminAutoPromotions.js).
+        let promotionsAdded = [];
+
         if (hasInvoiceLineDetails) {
             const { date: currentDate, time: currentTime } = await bookingWallClockNow(orderId);
+            const { invoiceLineItems } = require('../promotions/bookingPromotionService');
+            const linesBefore = await invoiceLineItems(orderId);
             try {
                 await invoiceManagementService.syncInvoiceDraftServiceLines({
                     bookingId: orderId,
@@ -1904,6 +1909,16 @@ class OrderService {
                 throw err;
             }
             syncedInvoiceLines = true;
+            try {
+                promotionsAdded = await require('../promotions/adminAutoPromotions').attachAutomaticAfterEdit({
+                    bookingId: orderId,
+                    linesBefore,
+                    actorId: options.adminUserId || null,
+                });
+            } catch (promoErr) {
+                // An offer that cannot be checked never blocks saving the order.
+                console.error(`[editOrder] automatic promotions not checked for ${orderId}:`, promoErr.message);
+            }
         }
 
         // Update tip if provided (tips table only — bookings has no tipId column)
@@ -2219,6 +2234,9 @@ class OrderService {
 
         if (updatedOrder && statusChangeResult) {
             updatedOrder.setDataValue('statusChange', statusChangeResult);
+        }
+        if (updatedOrder && promotionsAdded.length) {
+            updatedOrder.setDataValue('promotionsAdded', promotionsAdded);
         }
         if (updatedOrder && couponAdded) {
             const { redemptionId, ...couponView } = couponAdded;

@@ -5,7 +5,7 @@ const { NotFoundError } = require('../../middlewares/universalErrorHandler');
 const { restrictedZoneOf } = require('../../services/Admin/promotionAdminService');
 const { bookingPromotions } = require('../../services/promotions/promotionReportService');
 const { removeFromBooking } = require('../../services/promotions/bookingPromotionService');
-const { previewCodeForBooking } = require('../../services/promotions/adminOrderCode');
+const { previewCodeForBooking, codeBlockedReason } = require('../../services/promotions/adminOrderCode');
 
 /** The booking, if this admin may see it (zone staff: own zone only). */
 async function bookingInScope(req) {
@@ -17,10 +17,14 @@ async function bookingInScope(req) {
 }
 
 module.exports = {
-  /** GET /admin/orderPromotions/:bookingId — discount lines on the invoice + ledger history. */
+  /**
+   * GET /admin/orderPromotions/:bookingId — discount lines on the invoice + ledger history.
+   * codeBlocked: why no code can be added to this order (paid, closed…), else null.
+   */
   async get(req, res) {
     const row = await bookingInScope(req);
-    res.json({ success: true, data: await bookingPromotions(row.id) });
+    const [data, codeBlocked] = await Promise.all([bookingPromotions(row.id), codeBlockedReason(row.id)]);
+    res.json({ success: true, data: { ...data, codeBlocked } });
   },
 
   /**

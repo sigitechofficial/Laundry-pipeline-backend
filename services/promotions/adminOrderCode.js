@@ -213,6 +213,9 @@ async function orderProblem(b) {
   return null;
 }
 
+/** Why this order can take no code at all (paid, closed, promotions off), or null. */
+const codeBlockedReason = async (bookingId) => orderProblem(await loadBooking(bookingId));
+
 /**
  * Check a code against one order. Nothing is saved.
  * @param {number} bookingId
@@ -419,6 +422,9 @@ async function undoAddedCode(added, { actorId = null, reason = 'Order edit faile
 }
 
 module.exports = {
+  loadBooking,
+  orderProblem,
+  codeBlockedReason,
   undoAddedCode,
   previewCodeForBooking,
   addCodeToBooking,
