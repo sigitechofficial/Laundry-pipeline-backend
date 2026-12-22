@@ -34,6 +34,7 @@ const STUBS = {
     '../middlewares/promotionRateLimit': {
         promoCodeRateLimit: passThrough,
         promoEvaluateRateLimit: passThrough,
+        referralRateLimit: passThrough,
     },
     '../middlewares/postcodeRateLimit': {
         postcodeAutocompleteRateLimit: passThrough,

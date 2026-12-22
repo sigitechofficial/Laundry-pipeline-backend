@@ -907,6 +907,8 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
     );
     // Full refund: the promotions it used count as unused again (usage + campaign budget).
     await require("../promotions/bookingPromotionService").reverseForBooking(bookingId, "Full refund");
+    // A referred friend's first order refunded: the inviter's reward is not given / taken back.
+    await require("../referrals/referralService").onBookingRefunded(bookingId);
     const now = new Date();
     try {
       await bookingHistory.create({

@@ -1741,11 +1741,12 @@ class CustomerOrderService {
             stripeCustomerId: clientStripeCustomerId,
             tipAmount,
             clientTimeZone,
-            couponCode,
+            couponCode: sentCouponCode,
             paymentType: rawPaymentType,
             repairItems,
             collectionImageUrls,
         } = data;
+        let couponCode = sentCouponCode;
 
         const paymentType = normalizePaymentType(rawPaymentType);
 
@@ -1849,6 +1850,14 @@ class CustomerOrderService {
             normalizedDeliveryDate,
             ValidationError
         );
+
+        // A friend's referral code in the code box (services/referrals/referralService.js): the
+        // customer is linked to the inviter and the referral offer applies by itself, so the
+        // order carries no code. Never fails the order (the code box already told them why).
+        if (couponCode && (await require('../referrals/referralService').isReferralCode(couponCode))) {
+            await require('../referrals/referralService').checkoutCode({ customerId: userId, code: couponCode, soft: true });
+            couponCode = null;
+        }
 
         // A Promotions code (flag on) is checked before anything is written; legacy codes keep their path
         // below, except where Promotions run: there Coupons (Legacy) are off.

@@ -28,7 +28,7 @@ const { ValidationError } = require('../../middlewares/universalErrorHandler')
   * Combine Register with OTP
 */
 async function registerCustomerWithOTP(req, res) {
-    const { firstName, lastName, password, deviceId, dvToken, firebaseProjectId, phoneNum, confirmPassword, countryId, cityId, email, countryCode } = req.body;
+    const { firstName, lastName, password, deviceId, dvToken, firebaseProjectId, phoneNum, confirmPassword, countryId, cityId, email, countryCode, referralCode } = req.body;
 
     let profileImg = null;
     if (req.file) {
@@ -49,7 +49,9 @@ async function registerCustomerWithOTP(req, res) {
         countryId,
         cityId,
         email,
-        countryCode
+        countryCode,
+        // Optional friend's referral code (services/referrals/referralService.js).
+        referralCode,
     }, profileImg);
 
     // Return response using ResponseHelper with legacy format for compatibility
@@ -113,6 +115,7 @@ async function loginUser(req, res) {
         lng,
         guestUser,
         isGuest,
+        referralCode,
     } = req.body;
 
     // Call service to handle business logic
@@ -132,6 +135,8 @@ async function loginUser(req, res) {
         lng,
         guestUser,
         isGuest,
+        // Optional friend's referral code, used when this social sign-in makes a new account.
+        referralCode,
     });
 
     // Handle success case

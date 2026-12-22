@@ -202,6 +202,12 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: true,
       defaultValue: null,
     },
+    // Customer's own refer-a-friend code (services/referrals/referralService.js); made on first use.
+    referralCode: {
+      type: DataTypes.STRING(16),
+      allowNull: true,
+      defaultValue: null,
+    },
     countryCode:{
       type:DataTypes.STRING,
       allowNull:true

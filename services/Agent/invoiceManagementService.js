@@ -632,6 +632,10 @@ class AgentInvoiceManagementService {
             discount: parseFloat((legacyDiscount + promo.amount + creditPriced.amount).toFixed(2)),
             legacyDiscount,
             promotionDiscount: promo.amount,
+            // The referral offer's part (always the platform's, utils/promotionFunding.js).
+            referralDiscount: promo.amount > 0
+                ? Math.min(promo.amount, await require("../referrals/referralService").referralDiscountOnBooking(bookingId))
+                : 0,
             creditUsed: creditPriced.amount,
             promotions: promo.applied,
         };
@@ -751,6 +755,8 @@ class AgentInvoiceManagementService {
                 promotionDiscount: resolved.promotionDiscount,
                 shopSharePercent: promoShopSharePercent,
                 revenueRampStep: terms.revenueRampStep,
+                // A referral offer is always paid by the platform.
+                platformOnlyDiscount: resolved.referralDiscount || 0,
             }
         );
 

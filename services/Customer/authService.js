@@ -106,6 +106,7 @@ const {
     ownAccountForEmail,
 } = require('../shared/accountEmail');
 const { assertPhoneFree, phoneForUpdate, phoneFormatError } = require('../shared/accountPhone');
+const referralService = require('../referrals/referralService');
 
 /**
  * Customer Authentication Service
@@ -121,6 +122,20 @@ class CustomerAuthService {
             this.socialIdentity = createSocialIdentityVerifier();
         }
         return this.socialIdentity;
+    }
+
+    /** Link a new account to an inviter's code. Never throws: the account already exists. */
+    async _linkSignupReferral(userId, referralCode, identity) {
+        try {
+            await referralService.linkReferral({
+                refereeId: userId,
+                code: referralCode,
+                source: 'signup',
+                deviceId: identity && identity.deviceId ? identity.deviceId : null,
+            });
+        } catch (err) {
+            console.warn(`[referrals] sign-up code not linked for user ${userId}: ${err.message}`);
+        }
     }
 
     _socialSignInRequiredMessage(signedFrom) {
@@ -186,6 +201,11 @@ class CustomerAuthService {
         // An address of a shop, driver or staff account (or of a deleted account) is a 409:
         // this flow only ever updates a customer's own unverified row (services/shared/accountEmail.js).
         await ownAccountForEmail(users, email, USER_TYPE.CUSTOMER, ACCOUNT_KIND.CUSTOMER);
+
+        // Optional friend's referral code (services/referrals/referralService.js): checked before
+        // the account is touched, so a typo can be fixed and sent again.
+        const referralCode = String(data.referralCode ?? '').trim();
+        if (referralCode) await referralService.assertSignupCode(referralCode, { email });
 
         const userfindByEmail = await users.findOne({
             where: {
@@ -274,6 +294,8 @@ class CustomerAuthService {
                 identity,
             });
 
+            if (referralCode) await this._linkSignupReferral(userfindByEmail.id, referralCode, identity);
+
             return {
                 otpId: otpRow.id,
                 userId: userfindByEmail.id,
@@ -307,6 +329,7 @@ class CustomerAuthService {
             deviceId: identity ? identity.deviceId : null,
         });
         await sendSignupOtpEmail({ email, otpCode: otp.code, userName: firstName });
+        if (referralCode) await this._linkSignupReferral(user.id, referralCode, identity);
 
         return {
             otpId: otpRow.id,
@@ -363,6 +386,8 @@ class CustomerAuthService {
                 id: userData.id
             }
         });
+        // A referral given at sign-up starts now that the email is confirmed.
+        await referralService.activateAfterSignup(userData.id, identity ? identity.deviceId : null);
 
         // Send welcome email after successful verification
         try {
@@ -559,6 +584,12 @@ class CustomerAuthService {
                 // Only with a number of its own; '' from the first call of the two-step sign-up is not a code.
                 ...(String(countryCode || '').trim() ? { countryCode: String(countryCode).trim() } : {})
             });
+
+            // Optional friend's referral code: best effort, a bad one never blocks the sign-in
+            // (it can be added later in the app while the customer has no order).
+            if (String(data.referralCode ?? '').trim()) {
+                await this._linkSignupReferral(createUser.id, String(data.referralCode).trim(), { deviceId: data.deviceId || null });
+            }
 
             // Send welcome email for social signup
             try {

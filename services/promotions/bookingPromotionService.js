@@ -169,6 +169,11 @@ async function validateCodeForCheckout({ code, customerId, zoneId, laundryCartAm
 
   const promo = hit.promotion;
   await assertOrderHasOfferService(promo, serviceIds);
+  return codeOfferResponse(promo, { zoneId, laundryCartAmount, code: hit.coupon.code });
+}
+
+/** What the checkout shows for a code that is accepted (legacy applyCoupon shape). */
+async function codeOfferResponse(promo, { zoneId, laundryCartAmount = 0, code, referral = false }) {
   const zoneOverride = zoneOverrideOf(promo, zoneId);
   const values = effectiveValues(promo, zoneOverride);
   const ids = zoneIdsOf(promo);
@@ -192,11 +197,37 @@ async function validateCodeForCheckout({ code, customerId, zoneId, laundryCartAm
     benefitType: promo.benefitType,
     customerMessage: `${label}. ${promo.benefitType === 'cashback' ? CASHBACK_RESERVE_MESSAGE : CUSTOMER_RESERVE_MESSAGE}`,
     couponData: {
-      code: hit.coupon.code,
+      code,
       discountType: resolveDiscountMode(promo) === 'percent' ? 'percentage' : 'flat',
       discountValue: values.discountValue,
     },
+    ...(referral ? { referral: true } : {}),
   };
+}
+
+/**
+ * A friend's referral code typed in the checkout code box (services/referrals/referralService.js).
+ * Not a referral code → null, and the normal code checks run. Otherwise the customer is linked
+ * to the inviter (if not yet) and gets the referral offer's answer, or a ValidationError
+ * saying why it cannot be used. The offer itself is automatic: the order needs no code.
+ */
+async function referralCheckoutOffer({ code, customerId, zoneId, laundryCartAmount = 0, paymentType, collectionDate, deliveryDate, serviceIds }) {
+  const referrals = require('../referrals/referralService');
+  const hit = await referrals.checkoutCode({ customerId, code });
+  if (!hit) return null;
+  if (zoneId == null || zoneId === '') {
+    throw new ValidationError('Choose a collection address in a valid zone to use this code.');
+  }
+  if (!isPromotionsCheckoutEnabled(zoneId)) throw new ValidationError('Referral offers are not available in your area yet.');
+  const context = await bookingContext({ zoneId, customerId, couponCode: null, paymentType, collectionDate, deliveryDate });
+  const { eligible, rejected } = await evaluateBookingEligibility(context);
+  const own = eligible.find((e) => Number(e.promotion.id) === Number(hit.promotionId));
+  if (!own) {
+    const why = rejected.find((r) => Number(r.promotion?.id ?? r.promotionId) === Number(hit.promotionId));
+    throw new ValidationError(customerReason(why?.reasons?.[0], why?.promotion) || 'Your referral offer is not available right now.');
+  }
+  await assertOrderHasOfferService(own.promotion, serviceIds);
+  return codeOfferResponse(own.promotion, { zoneId, laundryCartAmount, code: hit.code, referral: true });
 }
 
 /**
@@ -994,7 +1025,7 @@ async function customerPromotionSummary(bookingId) {
   const [holds, adjustments, lines, creditView] = await Promise.all([
     Redemption.findAll({
       where: { bookingId, status: ['RESERVED', 'COMMITTED'] },
-      include: [{ association: 'promotion', attributes: ['id', 'name', 'visibility', 'benefitType', 'discountMode', 'discountValue', 'maxDiscountCap', 'minSubtotal', 'benefitConfig', 'currency', 'targetType', 'targetIds'] }],
+      include: [{ association: 'promotion', attributes: ['id', 'name', 'visibility', 'systemKey', 'benefitType', 'discountMode', 'discountValue', 'maxDiscountCap', 'minSubtotal', 'benefitConfig', 'currency', 'targetType', 'targetIds'] }],
       order: [['id', 'ASC']],
     }),
     OrderAdjustment.findAll({
@@ -1031,7 +1062,7 @@ async function customerPromotionSummary(bookingId) {
   const nameMap = await targetNamesByPromotion(holds.map((h) => h.promotion).filter(Boolean));
   const promotions = holds.map((h) => {
     const p = h.promotion;
-    const shown = p && (h.couponCode || ['public', 'private_code'].includes(p.visibility));
+    const shown = p && (h.couponCode || ['public', 'private_code'].includes(p.visibility) || p.systemKey === 'referral');
     const benefitType = p?.benefitType || null;
     const amountMinor = discountByPromotion.get(Number(h.promotionId)) || 0;
     // Priced on the invoice (discountAmount written) — null while only held at booking.
@@ -1193,7 +1224,7 @@ async function stripePromoSnapshot(bookingId) {
     const [holds, discountAmount, creditView] = await Promise.all([
       Redemption.findAll({
         where: { bookingId, status: ['RESERVED', 'COMMITTED'] },
-        include: [{ association: 'promotion', attributes: ['id', 'name', 'visibility'] }],
+        include: [{ association: 'promotion', attributes: ['id', 'name', 'visibility', 'systemKey'] }],
         order: [['id', 'ASC']],
         attributes: ['promotionId', 'couponCode', 'discountAmount', 'cashbackAmount', 'status'],
       }),
@@ -1216,7 +1247,7 @@ async function stripePromoSnapshot(bookingId) {
       if (Number.isFinite(id) && !ids.includes(id)) ids.push(id);
       const shown =
         h.promotion &&
-        (h.couponCode || ['public', 'private_code'].includes(h.promotion.visibility));
+        (h.couponCode || ['public', 'private_code'].includes(h.promotion.visibility) || h.promotion.systemKey === 'referral');
       const name = shown ? h.promotion.name : h.promotion ? 'Special discount' : null;
       if (name && !names.includes(name)) names.push(name);
       const code = normalizeCode(h.couponCode);
@@ -1281,6 +1312,7 @@ async function removeFromBooking(bookingId, promotionId, { actorId = null, reaso
 }
 
 module.exports = {
+  referralCheckoutOffer,
   customerPromotionSummary,
   assertLegacyCodeAllowed,
   removeFromBooking,

@@ -79,8 +79,10 @@ function startPromotionJobs() {
       const cleanup = await cleanupExpiredReservations();
       const { settleClosedBookings } = require('./bookingPromotionService');
       const bookings = await settleClosedBookings();
-      if (lifecycle.activated || lifecycle.expired || lifecycle.campaignsCompleted || cleanup.cleaned || bookings.settled || bookings.reversed) {
-        console.log(`[promotionJobs] activated=${lifecycle.activated} expired=${lifecycle.expired} campaignsCompleted=${lifecycle.campaignsCompleted} releasedReservations=${cleanup.cleaned} settled=${bookings.settled} reversed=${bookings.reversed}`);
+      // Referral rewards a delivery hook missed (paid later) and rewards of refunded orders.
+      const referrals = await require('../referrals/referralService').sweep();
+      if (lifecycle.activated || lifecycle.expired || lifecycle.campaignsCompleted || cleanup.cleaned || bookings.settled || bookings.reversed || referrals.rewarded || referrals.reversed) {
+        console.log(`[promotionJobs] activated=${lifecycle.activated} expired=${lifecycle.expired} campaignsCompleted=${lifecycle.campaignsCompleted} releasedReservations=${cleanup.cleaned} settled=${bookings.settled} reversed=${bookings.reversed} referralRewards=${referrals.rewarded} referralReversed=${referrals.reversed}`);
       }
     } catch (err) {
       console.error('[promotionJobs] failed:', err.message);

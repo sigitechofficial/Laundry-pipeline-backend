@@ -50,6 +50,7 @@ const keys = {
   restorePart: (spendId, keptMinor) => `restore-part-spend-${spendId}-${keptMinor}`,
   expire: (lotId) => `expire-lot-${lotId}`,
   discountCredit: (bookingId, promotionId) => `discount-credit-booking-${bookingId}-promo-${promotionId}`,
+  referralReward: (referralId) => `referral-reward-${referralId}`,
 };
 
 /** Days until new credit expires: CUSTOMER_CREDIT_EXPIRY_DAYS, 0 = never. */
@@ -361,6 +362,69 @@ async function creditUnusedDiscount({ customerId, bookingId, promotionId, amount
       actorType: 'system',
     }, { transaction: t });
     return { entry, created: true };
+  }, transaction);
+}
+
+/**
+ * The inviter's refer-a-friend reward (services/referrals/referralService.js): a system ADJUST
+ * lot with no booking, so cashback reports and an order's credit view never count it.
+ * Idempotent per referral. `expiresAt` undefined = the platform credit expiry.
+ * @returns {{ entry: object|null, created: boolean }}
+ */
+async function earnReferralReward({ customerId, referralId, amount, currency, expiresAt, description }, transaction) {
+  const amountMinor = toMinor(amount);
+  if (!customerId || !referralId || amountMinor <= 0) return { entry: null, created: false };
+  const code = requireCurrencyCode(currency, 'earnReferralReward');
+  return inTransaction(async (t) => {
+    const idempotencyKey = keys.referralReward(referralId);
+    const existing = await Entry.findOne({ where: { idempotencyKey }, transaction: t });
+    if (existing) return { entry: existing, created: false };
+    const entry = await Entry.create({
+      customerId,
+      type: 'ADJUST',
+      status: 'POSTED',
+      amount: fromMinor(amountMinor),
+      remainingAmount: fromMinor(amountMinor),
+      currency: code,
+      expiresAt: expiresAt === undefined ? expiresAtFrom() : expiresAt,
+      idempotencyKey,
+      description: description || 'Referral reward',
+      actorType: 'system',
+    }, { transaction: t });
+    return { entry, created: true };
+  }, transaction);
+}
+
+/**
+ * Take back what is still unspent of one credit lot (a referral reward whose friend's order
+ * was refunded). The part already spent stays spent: the balance never goes negative.
+ * Idempotent per lot. @returns {{ reversed: number, spent: number }}
+ */
+async function reverseLot(lotId, { reason, description } = {}, transaction) {
+  if (!lotId) return { reversed: 0, spent: 0 };
+  return inTransaction(async (t) => {
+    const lot = await Entry.findByPk(lotId, { lock: t.LOCK.UPDATE, transaction: t });
+    if (!lot || !LOT_TYPES.includes(lot.type)) return { reversed: 0, spent: 0 };
+    const idempotencyKey = keys.reverse(lot.id);
+    const spentMinor = toMinor(lot.amount) - toMinor(lot.remainingAmount);
+    if (await Entry.findOne({ where: { idempotencyKey }, transaction: t })) {
+      return { reversed: 0, spent: fromMinor(spentMinor) };
+    }
+    const leftMinor = toMinor(lot.remainingAmount);
+    await Entry.create({
+      customerId: lot.customerId,
+      type: 'REVERSE',
+      status: 'POSTED',
+      amount: -fromMinor(leftMinor),
+      currency: lot.currency,
+      sourceEntryId: lot.id,
+      idempotencyKey,
+      description: description || 'Credit taken back',
+      reason: reason || null,
+      actorType: 'system',
+    }, { transaction: t });
+    await lot.update({ remainingAmount: 0 }, { transaction: t });
+    return { reversed: fromMinor(leftMinor), spent: fromMinor(spentMinor) };
   }, transaction);
 }
 
@@ -754,6 +818,8 @@ module.exports = {
   returnableOnBooking,
   earnCashback,
   creditUnusedDiscount,
+  earnReferralReward,
+  reverseLot,
   holdForBooking,
   holdPrepaidForBooking,
   settlePrepaidOnCancel,

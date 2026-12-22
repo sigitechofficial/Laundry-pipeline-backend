@@ -40,9 +40,11 @@ async function loadCustomerFacts(customerId, asOf = {}) {
   if (asOf.excludeBookingId) where.id = { [Op.ne]: Number(asOf.excludeBookingId) };
   const before = toDate(asOf.before);
   if (before) where.createdAt = { [Op.lt]: before };
-  const [orderCount, last] = await Promise.all([
+  const [orderCount, last, segments] = await Promise.all([
     Booking.count({ where }),
     Booking.findOne({ where, attributes: ['createdAt'], order: [['createdAt', 'DESC']] }),
+    // A referred friend's offer (services/referrals/referralService.js), as it was when ordered.
+    require('../referrals/referralService').referralSegments(customerId, before || new Date()),
   ]);
   const reference = before ? before.getTime() : Date.now();
   let type = 'new';
@@ -51,7 +53,7 @@ async function loadCustomerFacts(customerId, asOf = {}) {
     type = reference - lastAt > INACTIVE_AFTER_DAYS * 86400000 ? 'inactive' : 'returning';
   }
   // No segment system exists yet; CUSTOMER_SEGMENT rules never match until one does.
-  return { id: Number(customerId), orderCount, isFirstOrder: orderCount === 0, type, segments: [] };
+  return { id: Number(customerId), orderCount, isFirstOrder: orderCount === 0, type, segments };
 }
 
 async function loadZoneFacts(zoneId) {

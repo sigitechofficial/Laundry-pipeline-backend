@@ -13,7 +13,8 @@ const path=require('path')
 const crypto=require('crypto')
 const validateAccessToken=require('../middlewares/accessToken')
 const customerPromotionController = require('../controllers/Customer/promotionController')
-const { promoCodeRateLimit, promoEvaluateRateLimit } = require('../middlewares/promotionRateLimit')
+const { promoCodeRateLimit, promoEvaluateRateLimit, referralRateLimit } = require('../middlewares/promotionRateLimit')
+const customerReferralController = require('../controllers/Customer/referralController')
 const validateGuestAccessToken=require('../middlewares/guestAccessToken')
 const validateAccessTokenOrGuest=require('../middlewares/accessTokenOrGuest')
 // A route that names a booking answers only for the signed-in customer's own (404 otherwise).
@@ -317,6 +318,11 @@ router.get('/credit', validateAccessToken, asyncMiddleware(customerPromotionCont
 router.get('/credit/booking-quote', validateAccessToken, asyncMiddleware(customerPromotionController.creditBookingQuote))
 router.post('/promotions/validate-code', validateAccessToken, promoCodeRateLimit, asyncMiddleware(customerPromotionController.validateCode))
 router.post('/promotions/evaluate', validateAccessToken, promoEvaluateRateLimit, asyncMiddleware(customerPromotionController.evaluate))
+
+// Refer a friend (services/referrals/referralService.js, docs/REFERRALS.md)
+router.get('/referral/check', referralRateLimit, asyncMiddleware(customerReferralController.check))
+router.get('/referral', validateAccessToken, asyncMiddleware(customerReferralController.mine))
+router.post('/referral/apply', validateAccessToken, referralRateLimit, asyncMiddleware(customerReferralController.apply))
 
 //!----------------------------Banners---------------------//
 //Get active banners for customer (optionally filter by zoneId or showOnHome)

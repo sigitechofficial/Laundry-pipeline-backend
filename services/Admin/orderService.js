@@ -1028,6 +1028,8 @@ class OrderService {
                     promotionDiscount,
                     shopSharePercent: promoShopSharePercent,
                     revenueRampStep: plain.commercialTerms.revenueRampStep,
+                    // A referral offer is always paid by the platform.
+                    platformOnlyDiscount: await require('../referrals/referralService').referralDiscountOnBooking(orderId),
                 }
             );
             plain.commercialTerms.promotionDiscount = promotionDiscount;

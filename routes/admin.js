@@ -1292,4 +1292,16 @@ router.get('/promotions/:id/analytics', asyncMiddleware(promotionController.anal
 router.post('/promotions/:id/coupons', asyncMiddleware(promotionController.addCoupon));
 router.delete('/promotions/coupons/:couponId', asyncMiddleware(promotionController.removeCoupon));
 
+//!-----------------------------------Refer a friend------------------------------------>>>>
+// services/referrals/referralService.js, docs/REFERRALS.md
+const referralAdminController = require('../controllers/Admin/referralController');
+router.get('/referrals/summary', asyncMiddleware(referralAdminController.summary));
+router.get('/referrals/referrers', asyncMiddleware(referralAdminController.referrers));
+router.get('/referrals/settings', asyncMiddleware(referralAdminController.getSettings));
+router.put('/referrals/settings', asyncMiddleware(referralAdminController.saveSettings));
+router.get('/referrals/customer/:customerId', asyncMiddleware(referralAdminController.customer));
+router.get('/referrals', asyncMiddleware(referralAdminController.list));
+router.get('/referrals/:id', asyncMiddleware(referralAdminController.getOne));
+router.post('/referrals/:id/review', asyncMiddleware(referralAdminController.review));
+
 module.exports = router
