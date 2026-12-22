@@ -35,6 +35,8 @@ const DELIVERED_STATUSES = new Set([STATUS.DELIVERED, STATUS.COMPLETED]);
 const ISSUE_STATUSES = new Set([STATUS.ISSUE_RESOLVING, STATUS.ISSUE_RESOLVED]);
 /** Statuses that mean the laundry has been collected from the customer. */
 const PICKED_UP_STATUSES = new Set([7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 20]);
+/** Last status before the shop builds the invoice (8 = Delivered Laundry to Shop). */
+const LAST_PRE_INVOICE_STATUS = 8;
 
 const sid = (v) => Number(v);
 
@@ -42,7 +44,7 @@ const sid = (v) => Number(v);
  * Throws a readable ValidationError (400) for a move the edit must not make.
  * Pure: `pickedUp` says whether the laundry has been collected (history / pickup stamp).
  */
-function assertAdminStatusTransition({ from, to, pickedUp }) {
+function assertAdminStatusTransition({ from, to, pickedUp, invoiceFinalized = false }) {
     from = sid(from);
     to = sid(to);
     if (!Number.isInteger(to) || to <= 0) {
@@ -70,6 +72,15 @@ function assertAdminStatusTransition({ from, to, pickedUp }) {
             to === STATUS.CANCELLED
                 ? 'This order has already been delivered, so it cannot be cancelled. Use Refund on the order page instead.'
                 : 'This order has already been delivered, so it cannot go back to an active status.'
+        );
+    }
+    // Once the shop has finalised the invoice the order cannot go back to a status before
+    // the invoice: the shop app would show "Add Services" with an empty list while the
+    // finalised lines still count on the bill (order 2299, 21 Dec 2026: an Edit order
+    // page opened at status 8 saved its stale status after the shop had confirmed).
+    if (invoiceFinalized && to <= LAST_PRE_INVOICE_STATUS) {
+        throw new ValidationError(
+            'The shop has already finalised the invoice for this order, so it cannot go back to a status before the invoice. Reload the order to see its current status.'
         );
     }
     if (DELIVERED_STATUSES.has(to) && !pickedUp) {
@@ -200,7 +211,12 @@ async function prepareAdminStatusChange(bookingRow, nextStatusId, { cashCollecte
     const to = sid(nextStatusId);
     if (from === to) return null;
 
-    assertAdminStatusTransition({ from, to, pickedUp: await hasBeenPickedUp(bookingRow) });
+    assertAdminStatusTransition({
+        from,
+        to,
+        pickedUp: await hasBeenPickedUp(bookingRow),
+        invoiceFinalized: bookingRow.invoiceStatus === 'finalized',
+    });
 
     const plan = { from, to };
     if (DELIVERED_STATUSES.has(to) && !DELIVERED_STATUSES.has(from)) {
