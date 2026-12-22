@@ -624,7 +624,8 @@ class AgentOrderManagementService {
                     range[Op.lte] = end;
                 }
             }
-            if (Object.keys(range).length) {
+            // Op.gte / Op.lte are Symbol keys: Object.keys() never sees them.
+            if (Object.getOwnPropertySymbols(range).length) {
                 shopBaseWhere.createdAt = range;
             }
         }
