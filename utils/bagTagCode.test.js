@@ -1,6 +1,6 @@
 'use strict';
 const assert = require('assert');
-const { parseBagTagCode: p, bagTagUrl } = require('./bagTagCode');
+const { parseBagTagCode: p, bagTagUrl, receiptUrl } = require('./bagTagCode');
 
 const ok = (raw, track, bag) => {
     const r = p(raw);
@@ -23,6 +23,8 @@ ok('justdrycleansagent://t/2277-123456/4', '2277-123456', 4);
 ok('justdrycleansagent://t/2277-123456', '2277-123456', null);
 ok('  2277-123456 \n', '2277-123456', null);
 ok('9-0001', '9-0001', null);
+ok('https://www.justdrycleans.com/r/2277-123456', '2277-123456', null);
+ok('https://www.justdrycleans.com/r/2277-123456/', '2277-123456', null);
 
 // Rejected
 [
@@ -44,6 +46,8 @@ ok('9-0001', '9-0001', null);
     'ftp://www.justdrycleans.com/t/2277-123456',
     'justdrycleans://invite/JDC7AK7Y8',
     'justdrycleansagent://x/2277-123456',
+    'https://www.justdrycleans.com/r/2277-123456/2',
+    'https://www.justdrycleans.com/r/',
     'https://www.justdrycleans.com/t/%E0%A4%A/1',
     'https://www.justdrycleans.com/t/' + '1'.repeat(400),
 ].forEach(no);
@@ -52,5 +56,8 @@ assert.strictEqual(bagTagUrl('2277-123456', 2), 'https://www.justdrycleans.com/t
 assert.strictEqual(bagTagUrl('2277-123456'), 'https://www.justdrycleans.com/t/2277-123456');
 assert.strictEqual(bagTagUrl('nope', 2), null);
 assert.deepStrictEqual(p(bagTagUrl('2277-123456', 7)), { orderTrackId: '2277-123456', bookingId: 2277, bag: 7 });
+
+assert.strictEqual(receiptUrl('2277-123456'), 'https://www.justdrycleans.com/r/2277-123456');
+assert.strictEqual(receiptUrl('x'), null);
 
 console.log('bagTagCode: all tests passed');

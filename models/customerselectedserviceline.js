@@ -38,6 +38,12 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false,
       defaultValue: 1,
       comment: 'Units in this line; sum of all lines === service.items'
+    },
+    instructions: {
+      type: DataTypes.TEXT,
+      allowNull: true,
+      defaultValue: null,
+      comment: "Shop's note for this line (with or without add-ons); on receipt and tags"
     }
   }, {
     sequelize,

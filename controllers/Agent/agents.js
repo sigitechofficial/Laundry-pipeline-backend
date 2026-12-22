@@ -4469,7 +4469,7 @@ exports.invoiceCreation = async (req, res) => {
                         required: false,
                         separate: true,
                         order: [['lineNum', 'ASC']],
-                        attributes: ['id', 'lineNum', 'items'],
+                        attributes: ['id', 'lineNum', 'items', 'instructions'],
                         include: [
                             {
                                 model: customerSelectedServiceAddOn,
@@ -5994,7 +5994,7 @@ exports.printLabelData = async (req, res) => {
                         required: false,
                         separate: true,
                         order: [['lineNum', 'ASC']],
-                        attributes: ['id', 'lineNum', 'items'],
+                        attributes: ['id', 'lineNum', 'items', 'instructions'],
                         include: [
                             {
                                 model: customerSelectedServiceAddOn,
@@ -6106,6 +6106,11 @@ exports.printLabelData = async (req, res) => {
                     copyIndexWithinSubCategory,
                     addOns,
                     addOnsDisplay,
+                    // The shop's note for this line (with or without add-ons).
+                    lineInstructions:
+                        typeof line.instructions === 'string' && line.instructions.trim()
+                            ? line.instructions.trim()
+                            : null,
                     customerPreferences: preferenceLinesFor(
                         selectedService.serviceId,
                         selectedService.category?.name

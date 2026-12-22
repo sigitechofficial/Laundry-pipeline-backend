@@ -5,6 +5,9 @@
  * The agent app also sends a bare order number (typed, or a 1-D barcode) and its
  * own scheme justdrycleansagent://t/<orderTrackId>/<bag>.
  *
+ * Receipts carry https://www.justdrycleans.com/r/<orderTrackId> (the customer's link; the
+ * agent app's scanner reads it too).
+ *
  * parseBagTagCode(raw) → { orderTrackId, bookingId, bag } or null when the text
  * is not one of those forms (other sites, customer invite links, junk).
  */
@@ -68,8 +71,13 @@ function parseBagTagCode(raw) {
         if (!WEB_HOSTS.has(url.hostname.toLowerCase())) return null;
         if (url.username || url.password || url.port) return null;
         const segments = url.pathname.split('/').slice(1);
-        if (segments[0] !== 't') return null;
-        return fromSegments(segments.slice(1));
+        if (segments[0] === 't') return fromSegments(segments.slice(1));
+        // Receipt QR: /r/<orderTrackId> (no bag).
+        if (segments[0] === 'r') {
+            const r = fromSegments(segments.slice(1));
+            return r && r.bag == null ? r : null;
+        }
+        return null;
     }
     if (protocol === APP_SCHEME) {
         // justdrycleansagent://t/<track>/<bag> → host "t", path "/<track>/<bag>"
@@ -87,4 +95,10 @@ function bagTagUrl(orderTrackId, bag) {
     return `https://www.justdrycleans.com/t/${track.orderTrackId}${n ? `/${n}` : ''}`;
 }
 
-module.exports = { parseBagTagCode, bagTagUrl, TRACK_RE };
+/** The text printed in a receipt's QR. */
+function receiptUrl(orderTrackId) {
+    const track = trackParts(orderTrackId);
+    return track ? `https://www.justdrycleans.com/r/${track.orderTrackId}` : null;
+}
+
+module.exports = { parseBagTagCode, bagTagUrl, receiptUrl, TRACK_RE };

@@ -808,7 +808,7 @@ class OrderService {
                             required: false,
                             separate: true,
                             order: [['lineNum', 'ASC']],
-                            attributes: ['id', 'lineNum', 'items'],
+                            attributes: ['id', 'lineNum', 'items', 'instructions'],
                             include: [
                                 {
                                     model: customerSelectedServiceAddOn,
@@ -1591,7 +1591,7 @@ class OrderService {
                     model: customerSelectedServiceLine,
                     as: 'serviceLines',
                     required: false,
-                    attributes: ['id', 'lineNum', 'items'],
+                    attributes: ['id', 'lineNum', 'items', 'instructions'],
                 },
                 {
                     model: bookingPreference,

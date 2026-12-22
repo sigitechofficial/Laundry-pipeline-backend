@@ -36,3 +36,14 @@ The driver prints one tag per bag at pickup (agent app). Each tag carries a QR:
   query on `orderTrackId: undefined`).
 
 Tests: `node utils/bagTagCode.test.js`, `node tests/bagTagScan.test.js` (both in `npm test`).
+
+## Receipt QR and shop notes per line (2026-12-22)
+
+- Receipts carry `https://www.justdrycleans.com/r/<orderTrackId>` (`receiptUrl` in `utils/bagTagCode.js`).
+  The customer app claims `/r/*` (opens that order); without the app the website `/r/...` page opens
+  the order (signed in) or the public tracking page. The agent scanner (and `scanTag`) also accepts it.
+- `customerSelectedServiceLines.instructions` (migration 20261222160000): the shop's note for one
+  service line, with or without add-ons. Sent as `serviceLines[].instructions` (trimmed, max 500,
+  blank = none) on AgentAddSerivces / updateInvoice / invoice drafts; returned in every
+  `serviceLines` read (agent invoice, admin, customer booking details) and on each garment tag as
+  `lineInstructions` (`printLabelData`). Add-on notes stay in `customerSelectedServiceAddOns.instructions`.

@@ -224,8 +224,7 @@ function normalizeLineAddOns(rawAddOns, lineItems) {
         } else {
             id = Number(a.addOnServiceId ?? a.id ?? a.addOnId);
             items = getLineQuantity(a.items ?? a.qty ?? a.quantity ?? 1);
-            const note = a.instructions ?? a.note ?? '';
-            instructions = note === '' ? null : note;
+            instructions = normalizeLineInstructions(a.instructions ?? a.note);
             if (lineItems != null && a.pieces != null) {
                 pieces = normalizePieces(a.pieces, lineItems);
                 if (pieces) items = pieces.length;
@@ -237,6 +236,16 @@ function normalizeLineAddOns(rawAddOns, lineItems) {
     }
 
     return result;
+}
+
+const LINE_INSTRUCTIONS_MAX = 500;
+
+/** A shop note (line or add-on): trimmed text, at most 500 characters; blank → null. */
+function normalizeLineInstructions(value) {
+    if (value == null) return null;
+    const text = String(value).replace(/\r\n?/g, '\n').trim();
+    if (!text) return null;
+    return text.length > LINE_INSTRUCTIONS_MAX ? text.slice(0, LINE_INSTRUCTIONS_MAX) : text;
 }
 
 /**
@@ -254,6 +263,7 @@ function resolveServiceLinesFromPayload(service) {
             lineNum:
                 Number(line?.lineNum) > 0 ? Number(line.lineNum) : idx + 1,
             items: getLineQuantity(line?.items),
+            instructions: normalizeLineInstructions(line?.instructions ?? line?.note),
             addOns: normalizeLineAddOns(line?.addOns, getLineQuantity(line?.items)),
         }));
     }
@@ -266,7 +276,7 @@ function resolveServiceLinesFromPayload(service) {
         pieces: null,
     }));
 
-    return [{ lineNum: 1, items: totalItems, addOns: flat }];
+    return [{ lineNum: 1, items: totalItems, instructions: null, addOns: flat }];
 }
 
 /**
@@ -342,6 +352,7 @@ async function replaceServiceLinesForSelectedService(
             customerSelectedServiceId,
             lineNum: line.lineNum,
             items: line.items,
+            instructions: line.instructions || null,
         });
 
         for (const addOn of line.addOns) {
@@ -534,6 +545,8 @@ module.exports = {
     serviceLineHasAddOnPayload,
     replaceAddOnsForServiceLine,
     normalizeLineAddOns,
+    normalizeLineInstructions,
+    LINE_INSTRUCTIONS_MAX,
     resolveServiceLinesFromPayload,
     replaceServiceLinesForSelectedService,
     validateServiceLineItems,
