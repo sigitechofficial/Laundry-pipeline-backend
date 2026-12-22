@@ -476,7 +476,9 @@ class DriverService {
             classifiedAsId: 1,
             image: profileImg,
             countryCode,
-            verifiedAt: Date.now()
+            verifiedAt: Date.now(),
+            createdVia: 'admin',
+            createdByUserId: Number(data.createdByUserId) || null,
         });
 
         // Update user with employeeOff (agent ID)

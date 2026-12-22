@@ -473,6 +473,8 @@ class EmployeeManagementService {
                     image: profileImg,
                     verifiedAt: Date.now(),
                     employeeOff: shopUserId,
+                    createdVia: 'admin',
+                    createdByUserId: Number(employeeData.createdByUserId) || null,
                     ...(isDriver ? { driverType: 'laundary Shop Driver' } : {}),
                 },
                 { transaction: t }

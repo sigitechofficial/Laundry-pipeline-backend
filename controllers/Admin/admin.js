@@ -394,6 +394,7 @@ async function addDriverByLaundryShop(req, res) {
         laundaryShopId
     };
 
+    data.createdByUserId = req.user?.id || null;
     const result = await driverService.addDriverByLaundryShop(data, profileImg);
     return ResponseHelper.success(res, "Driver added successfully", result);
 }
@@ -813,7 +814,8 @@ async function addAgentEmployee(req, res) {
         profileImg = tempProfileImg.replace(/\\/g, "/");
     }
 
-    const data = { ...req.body };
+    const data = { ...req.body, createdByUserId: req.user?.id || null };
+    delete data.createdVia;
     const result = await employeeManagementService.addAgentEmployee(data, profileImg, agentId);
     return ResponseHelper.success(res, "Employee Added Successfully", result);
 }

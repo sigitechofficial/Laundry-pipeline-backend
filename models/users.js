@@ -191,6 +191,17 @@ module.exports = (sequelize, DataTypes) => {
       allowNull:true,
       defaultValue:null
     },
+    // Shop staff: who made the account ('admin' panel or 'shop' app) and which user.
+    createdVia: {
+      type: DataTypes.STRING(16),
+      allowNull: true,
+      defaultValue: null,
+    },
+    createdByUserId: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      defaultValue: null,
+    },
     countryCode:{
       type:DataTypes.STRING,
       allowNull:true

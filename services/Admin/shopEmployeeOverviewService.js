@@ -60,6 +60,28 @@ const ORDER_JOINS = `
     LEFT JOIN users c ON c.id = b.customerId
     LEFT JOIN addressDbs pa ON pa.id = b.pickupAddresId`;
 
+
+/**
+ * Who made this staff account. Older accounts (before 2026-12-22) have
+ * nothing recorded: via is null.
+ */
+function createdByInfo(emp) {
+    const via = emp.createdVia || null;
+    if (!via) return { via: null, userId: null, name: null, email: null, as: null };
+    const userId = emp.createdByUserId ? Number(emp.createdByUserId) : null;
+    let as;
+    if (via === 'admin') as = emp.cbRoleName || 'Admin';
+    else if (userId && Number(emp.employeeOff) === userId) as = 'Shop owner';
+    else as = emp.cbRoleName || 'Shop staff';
+    return {
+        via,
+        userId,
+        name: fullName(emp.cbFirstName, emp.cbLastName, null),
+        email: emp.cbEmail || null,
+        as,
+    };
+}
+
 class ShopEmployeeOverviewService {
     constructor(deps = {}) {
         this.models = deps.models || models;
@@ -78,9 +100,14 @@ class ShopEmployeeOverviewService {
         const [emp] = await this._query(
             `SELECT u.id, u.firstName, u.lastName, u.email, u.phoneNum, u.countryCode, u.image,
                     u.status, u.roleId, u.driverType, u.employeeOff, u.createdAt, u.updatedAt,
-                    r.name AS roleName
+                    u.createdVia, u.createdByUserId,
+                    r.name AS roleName,
+                    cb.firstName AS cbFirstName, cb.lastName AS cbLastName, cb.email AS cbEmail,
+                    cbr.name AS cbRoleName
                FROM users u
                LEFT JOIN roles r ON r.id = u.roleId
+               LEFT JOIN users cb ON cb.id = u.createdByUserId
+               LEFT JOIN roles cbr ON cbr.id = cb.roleId
               WHERE u.id = :employeeId AND u.classifiedAsId = :classified AND u.deletedAt IS NULL
               LIMIT 1`,
             { employeeId, classified: CLASSIFIED_AS.LAUNDRY_SHOP_EMPLOYEE }
@@ -341,6 +368,7 @@ class ShopEmployeeOverviewService {
                 createdAt: emp.createdAt,
                 updatedAt: emp.updatedAt,
                 lastActiveAt,
+                createdBy: createdByInfo(emp),
             },
             shop: shopRow
                 ? {
