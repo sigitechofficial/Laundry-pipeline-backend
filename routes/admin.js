@@ -566,6 +566,9 @@ router.patch('/driverStatusChange/:driverId', asyncMiddleware(adminController.dr
 //Specific Drive Details
 router.get('/specificdriverDetail/:driverId', asyncMiddleware(adminController.specificdriverDetail))
 //Update Driver
+//What a shop driver / manager may do in the shop app (role limit + switches)
+router.get('/driverCapabilities/:driverId', asyncMiddleware(adminController.getDriverCapabilities))
+router.put('/driverCapabilities/:driverId', asyncMiddleware(adminController.putDriverCapabilities))
 router.patch('/updateDriver/:driverId', uploadDriverProfile.single('profileImg'), asyncMiddleware(adminController.updateDriver))
 //Delete Driver
 router.delete('/deleteDriver/:driverId', asyncMiddleware(adminController.deleteDriver))

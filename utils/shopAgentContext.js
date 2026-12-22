@@ -173,7 +173,8 @@ function getRoleCapabilityCeiling(user) {
 /**
  * Hard capability matrix for shop actors (role presets, no DB overrides).
  * Owner: all YES.
- * Manager: accept/assign/team/invoice/processing/staffActivity/viewShopOrders YES;
+ * Manager: accept/assign/invoice/processing/staffActivity/viewShopOrders YES;
+ *          team NO by default (owner / admin may turn it on, drivers only);
  *          shopOps edit NO; finance NO; autoAssign config NO.
  * Driver: runAssignedPickup + Delivery YES; everything else NO.
  */
@@ -187,11 +188,13 @@ function getShopCapabilities(user) {
     }
 
     if (isShopManager(user)) {
+        // Team management is off unless the shop owner or the admin turns it on
+        // (the role allows it: ROLE_CAPABILITY_CEILINGS.manager).
         return withDerivedRunAssignedJobs({
             canManageShopOps: false,
             canAcceptOrders: true,
             canAssignStaff: true,
-            canManageTeam: true,
+            canManageTeam: false,
             canRunAssignedPickup: true,
             canRunAssignedDelivery: true,
             canRunAssignedJobs: true,
@@ -239,7 +242,8 @@ function applyCapabilityOverrides(base, overridesArray, ceiling = null) {
             // Derived from pickup/delivery; ignore direct overrides of this key
             continue;
         }
-        let allowed = row.allowed === true;
+        // MySQL / MariaDB return the BOOLEAN column as 1 / 0 on raw reads.
+        let allowed = row.allowed === true || Number(row.allowed) === 1;
         if (ceiling && ceiling[key] === false) {
             allowed = false;
         }

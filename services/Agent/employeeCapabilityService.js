@@ -73,7 +73,44 @@ class EmployeeCapabilityService {
         }
 
         const employee = await this._assertEmployeeOfShop(employeeId, shopOwnerId);
-        const plain = employee.get({ plain: true });
+        const managerActor = isShopManager(actorUser) && !isShopOwner(actorUser);
+        await this._writeOverrides(employee.get({ plain: true }), capsMap, { managerActor });
+        return this.getForEmployee(employeeId, shopOwnerId);
+    }
+
+    /** A shop employee (driver / manager) by id, for the admin panel (any shop). */
+    async _findShopEmployee(employeeId) {
+        const employee = await users.findOne({
+            where: {
+                id: Number(employeeId),
+                classifiedAsId: CLASSIFIED_AS.LAUNDRY_SHOP_EMPLOYEE,
+            },
+            attributes: ['id', 'roleId', 'classifiedAsId', 'employeeOff', 'status'],
+        });
+        if (!employee || employee.employeeOff == null) {
+            throw new NotFoundError('Shop staff member not found');
+        }
+        return employee;
+    }
+
+    /** Admin panel: what this staff member may do (role limit, own settings, result). */
+    async getForAdmin(employeeId) {
+        const employee = await this._findShopEmployee(employeeId);
+        return this.getForEmployee(employee.id, employee.employeeOff);
+    }
+
+    /** Admin panel: set what this staff member may do, within the role's limit. */
+    async setForAdmin(employeeId, capsMap) {
+        const employee = await this._findShopEmployee(employeeId);
+        await this._writeOverrides(employee.get({ plain: true }), capsMap, { managerActor: false });
+        return this.getForEmployee(employee.id, employee.employeeOff);
+    }
+
+    /**
+     * Saves the given switches for one employee, clamped by the role's limit.
+     * A switch above the limit is refused, not silently dropped.
+     */
+    async _writeOverrides(plain, capsMap, { managerActor = false } = {}) {
         const ceiling = getRoleCapabilityCeiling(plain);
         const map = capsMap && typeof capsMap === 'object' ? capsMap : {};
 
@@ -104,7 +141,7 @@ class EmployeeCapabilityService {
             }
 
             // Manager actor cannot grant above their own ceiling either
-            if (isShopManager(actorUser) && !isShopOwner(actorUser)) {
+            if (managerActor) {
                 const actorCeiling = ROLE_CAPABILITY_CEILINGS.manager;
                 if (actorCeiling[key] === false && allowed) {
                     throw new ForbiddenError(
@@ -127,8 +164,6 @@ class EmployeeCapabilityService {
                 allowed: row.allowed,
             });
         }
-
-        return this.getForEmployee(employeeId, shopOwnerId);
     }
 }
 

@@ -32,6 +32,7 @@ const STUBS = {
     requireCapability: () => passThrough,
     requireAnyCapability: () => passThrough,
     requireBookingAssignee: () => passThrough,
+    limitManagerTeamActions: () => passThrough,
   },
   '../middlewares/postcodeRateLimit': {
     postcodeAutocompleteRateLimit: passThrough,
