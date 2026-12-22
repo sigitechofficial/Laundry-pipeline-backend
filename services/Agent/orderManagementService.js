@@ -49,6 +49,12 @@ const {
     hideShopFinanceOnBooking,
 } = require('../../utils/fieldDriverPrivacy');
 const { summarizeTips } = require('../../utils/bookingTips');
+const {
+    STAFF_HISTORY_COLUMNS,
+    CANCELLED_STATUS,
+    classifyStaffHistory,
+    staffHistoryMatches,
+} = require('../../utils/staffHistoryLegs');
 const { netAgentEarning } = require('../../utils/agentEarningNet');
 const { isRepricedRefund } = require('../../utils/refundKinds');
 const { paidOrderTotal } = require('../../utils/keptMinimum');
@@ -86,6 +92,14 @@ class AgentOrderManagementService {
                     bookingStatusId: { [Op.in]: HISTORY_PICKUP_LIVE_STATUSES },
                 },
                 { pickupCompletedByUserId: staffUserId },
+                // Pickups done before the completion stamp existed.
+                {
+                    driverId: staffUserId,
+                    pickupCompletedByUserId: null,
+                    bookingStatusId: { [Op.gt]: 7, [Op.ne]: CANCELLED_STATUS },
+                },
+                // Their pickup job that was cancelled.
+                { driverId: staffUserId, bookingStatusId: CANCELLED_STATUS },
                 {
                     deliveryDriverId: staffUserId,
                     bookingStatusId: { [Op.in]: HISTORY_DELIVERY_VISIBLE_STATUSES },
@@ -661,17 +675,53 @@ class AgentOrderManagementService {
             'revenueRampStep',
         ];
 
-        const [statusCounts, orders] = await Promise.all([
-            this._countOrderHistoryByStatus(shopBaseWhere, ORDER_HISTORY_STATUSES),
-            booking.findAll({
-                where: listWhere,
+        const isStaff = Boolean(staffUserId) && !Number.isNaN(staffUserId);
+        let statusCounts;
+        let orders;
+        /** bookingId → the driver's own view of the order (staff only). */
+        const staffViews = new Map();
+        if (isStaff) {
+            // A driver's tabs and status follow their OWN pickup / delivery,
+            // not the whole order: judge light rows first, then load one page.
+            const lightRows = await booking.findAll({
+                where: shopBaseWhere,
+                attributes: STAFF_HISTORY_COLUMNS,
                 order: [['id', 'DESC']],
-                limit,
-                offset,
-                attributes: historyAttributes,
-                include: this._getOrderHistoryIncludes(),
-            }),
-        ]);
+                raw: true,
+            });
+            statusCounts = Object.fromEntries(ORDER_HISTORY_STATUSES.map((s) => [s, 0]));
+            const matching = [];
+            for (const row of lightRows) {
+                const view = classifyStaffHistory(row, staffUserId);
+                if (!view) continue;
+                staffViews.set(Number(row.id), view);
+                for (const s of ORDER_HISTORY_STATUSES) {
+                    if (staffHistoryMatches(view, s)) statusCounts[s] += 1;
+                }
+                if (staffHistoryMatches(view, status)) matching.push(Number(row.id));
+            }
+            const pageIds = matching.slice(offset, offset + limit);
+            orders = pageIds.length
+                ? await booking.findAll({
+                    where: { id: { [Op.in]: pageIds } },
+                    order: [['id', 'DESC']],
+                    attributes: historyAttributes,
+                    include: this._getOrderHistoryIncludes(),
+                })
+                : [];
+        } else {
+            [statusCounts, orders] = await Promise.all([
+                this._countOrderHistoryByStatus(shopBaseWhere, ORDER_HISTORY_STATUSES),
+                booking.findAll({
+                    where: listWhere,
+                    order: [['id', 'DESC']],
+                    limit,
+                    offset,
+                    attributes: historyAttributes,
+                    include: this._getOrderHistoryIncludes(),
+                }),
+            ]);
+        }
         // listWhere is shopBaseWhere + this status's filter.
         const total = statusCounts[status];
         const allCount = statusCounts.all;
@@ -698,10 +748,11 @@ class AgentOrderManagementService {
                 staffName(plain.deliveryDriver);
             plain.pickupCompletedByName = staffName(plain.pickupCompletedBy);
             plain.deliveryCompletedByName = staffName(plain.deliveryCompletedBy);
-            if (staffUserId && !Number.isNaN(staffUserId)) {
+            if (isStaff) {
                 this._redactHistoryForFieldDriver(plain, staffUserId, {
                     canAccessInvoice: options.canAccessInvoice === true,
                 });
+                plain.staffHistory = staffViews.get(Number(plain.id)) || null;
             }
             if (options.canAccessInvoice === true) {
                 if (plain.customer) {
