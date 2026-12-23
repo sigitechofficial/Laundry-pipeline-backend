@@ -9,6 +9,6 @@ const ResponseHelper = require("../../utils/responseHelper");
  *        sessionStatus, startDate, endDate, page, limit
  */
 exports.getNotifyLogs = async (req, res) => {
-    const data = await notifyLogsService.listNotifyLogs(req.query);
+    const data = await notifyLogsService.listNotifyLogs(req.query, req.scopedZoneId);
     return ResponseHelper.success(res, "Notify / call logs", data);
 };

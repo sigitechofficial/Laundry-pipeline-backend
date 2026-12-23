@@ -157,6 +157,9 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/singleShopData', K.SHOP_MANAGEMENT],
     ['/adminEarnings', K.SHOP_MANAGEMENT],
     ['/deleteShop', K.SHOP_MANAGEMENT],
+    ['/updateLaundryShop', K.SHOP_MANAGEMENT],
+    ['/shopLiveOps', K.SHOP_MANAGEMENT],
+    ['/customerShopExclusions', K.CUSTOMER_MANAGEMENT],
     ['/getShopEmployees', K.SHOP_MANAGEMENT],
     ['/getAllEmployeesWithShopInfo', K.SHOP_MANAGEMENT],
     ['/shopEmployees', K.SHOP_MANAGEMENT],
@@ -306,6 +309,7 @@ const ROUTE_FEATURE_PREFIXES = [
 
     ['/getReviewReasonCodes', K.REVIEW_REASON_CODES],
     ['/createReviewReasonCode', K.REVIEW_REASON_CODES],
+    ['/reorderReviewReasonCodes', K.REVIEW_REASON_CODES],
     ['/updateReviewReasonCode', K.REVIEW_REASON_CODES],
     ['/deleteReviewReasonCode', K.REVIEW_REASON_CODES],
 

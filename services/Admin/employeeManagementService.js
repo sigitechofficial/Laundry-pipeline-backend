@@ -1,4 +1,6 @@
 const { users, zone, addressDb, bussinessInformation, driverInZones, roles } = require('../../models');
+const { staffZonesOf } = require('./staffZoneService');
+const checkPermission = require('../../middlewares/checkPermission');
 const { UniqueConstraintError, ValidationError: SequelizeValidationError, Op } = require('sequelize');
 const bcrypt = require('bcryptjs');
 const { ACCOUNT_KIND, assertEmailFree, emailForUpdate } = require('../shared/accountEmail');
@@ -51,6 +53,28 @@ async function assertAgentShopStaffRole(roleId) {
     return roleRecord;
 }
 
+/** Zone staff may only give roles that are limited to one zone, never an all-zones role. */
+function assertRoleForScopedStaff(roleRecord, scopedZoneId) {
+    if (scopedZoneId && !isZoneScopedRole({ roleId: roleRecord.id, scope: roleRecord.scope })) {
+        throw new ValidationError('You work in one zone, so you can only give a role that is limited to one zone.');
+    }
+}
+
+/** Zone Admin (role 7) is the one head of a zone; custom one-zone roles may share it. */
+const headsZone = (roleId) => Number(roleId) === SYSTEM_ROLES.ZONE_ADMIN;
+
+/** The chosen zone, checked. A zone can only have one Zone Admin. */
+async function usableZone(zoneId, roleId, employeeId = null) {
+    const zoneRecord = await zone.findOne({ where: { id: zoneId } });
+    if (!zoneRecord) {
+        throw new NotFoundError('Zone not found. Please select a valid zone.');
+    }
+    if (headsZone(roleId) && zoneRecord.zoneAdminId && Number(zoneRecord.zoneAdminId) !== Number(employeeId)) {
+        throw new ConflictError('This zone already has a Zone Admin. Choose another zone, or give this person a role limited to one zone.');
+    }
+    return zoneRecord;
+}
+
 class EmployeeManagementService {
     /**
      * Get all admin employees
@@ -60,7 +84,7 @@ class EmployeeManagementService {
      * @param {{ includeInactive?: boolean }} [opts] includeInactive=true also returns
      *   deactivated staff (status=false) so the directory can filter Active/Inactive
      *   and admins can re-activate someone. Default keeps legacy active-only output
-     *   for dropdown consumers.
+     *   for dropdown consumers. zoneId: only that zone's staff.
      */
     async getAdminEmployees(opts = {}) {
         const where = { classifiedAsId: 2 };
@@ -70,17 +94,28 @@ class EmployeeManagementService {
             where,
             attributes: [
                 'id', 'firstName', 'lastName', 'email', 'classifiedAsId', 'roleId',
-                'phoneNum', 'countryCode', 'status', 'createdAt', 'updatedAt',
+                'phoneNum', 'countryCode', 'status', 'createdAt', 'updatedAt', 'adminZoneId',
             ],
-            include: [{ model: roles, attributes: ['id', 'name'], required: false }],
+            include: [{ model: roles, attributes: ['id', 'name', 'scope'], required: false }],
             order: [['createdAt', 'DESC'], ['id', 'DESC']],
         });
 
+        const zones = await staffZonesOf(adminEmployees);
+        const list = adminEmployees.map((row) => {
+            const { adminZoneId, ...plain } = row.toJSON();
+            const oneZone = isZoneScopedRole({ roleId: plain.roleId, scope: plain.role?.scope });
+            const own = oneZone ? zones.get(Number(plain.id)) : null;
+            return {
+                ...plain,
+                roleName: plain.role?.name ?? null,
+                roleScope: oneZone ? 'zone' : 'platform',
+                zoneId: own?.id ?? null,
+                zoneName: own?.name ?? null,
+            };
+        });
+        // Zone staff only see the staff of their own zone.
         return {
-            adminEmployees: adminEmployees.map((row) => {
-                const plain = row.toJSON();
-                return { ...plain, roleName: plain.role?.name ?? null };
-            }),
+            adminEmployees: opts.zoneId ? list.filter((e) => e.zoneId === Number(opts.zoneId)) : list,
         };
     }
 
@@ -91,8 +126,9 @@ class EmployeeManagementService {
      * @param {number} adminId - Admin ID who is creating the employee
      * @returns {Object} Created employee data
      */
-    async addEmployee(employeeData, adminId) {
-        const { firstName, lastName, email, password, phoneNum, roleId, zoneId } = employeeData;
+    async addEmployee(employeeData, adminId, scopedZoneId = null) {
+        const { firstName, lastName, email, password, phoneNum, roleId } = employeeData;
+        const zoneId = scopedZoneId || employeeData.zoneId;
 
         // Validate required fields
         if (!firstName || !lastName || !email || !password || !roleId) {
@@ -105,26 +141,18 @@ class EmployeeManagementService {
             scope: roleRecord.scope,
         });
 
+        assertRoleForScopedStaff(roleRecord, scopedZoneId);
         if (zoneScoped && !zoneId) {
-            throw new ValidationError('Zone is required for Zone Manager roles');
+            throw new ValidationError('Choose the zone this person works in. This role is limited to one zone.');
         }
 
         // Check email is not already taken anywhere in the system (deleted accounts included:
         // the unique index still holds their address)
         await assertEmailFree(users, email, ACCOUNT_KIND.STAFF);
 
-        // Zone is only assigned to zone-scoped staff. Platform Admin Manager never
-        // writes zone.zoneAdminId.
-        const assignZoneId = zoneScoped ? zoneId : null;
-        if (assignZoneId) {
-            const zoneRecord = await zone.findOne({ where: { id: assignZoneId } });
-            if (!zoneRecord) {
-                throw new NotFoundError('Zone not found. Please select a valid zone.');
-            }
-            if (zoneRecord.zoneAdminId) {
-                throw new ConflictError('This zone already has an admin assigned. Please choose a different zone.');
-            }
-        }
+        // Zone is only assigned to zone-scoped staff.
+        const assignZoneId = zoneScoped ? Number(zoneId) : null;
+        if (assignZoneId) await usableZone(assignZoneId, roleId);
 
         // Hash password
         const hashedPassword = await bcrypt.hash(password, 10);
@@ -142,7 +170,8 @@ class EmployeeManagementService {
                 classifiedAsId: CLASSIFIED_AS.ADMIN_EMPLOYEE,
                 status: true,
                 verifiedAt: new Date(),
-                employeeOff: adminId
+                employeeOff: adminId,
+                adminZoneId: headsZone(roleId) ? null : assignZoneId
             });
         } catch (dbError) {
             if (dbError instanceof UniqueConstraintError) {
@@ -155,8 +184,8 @@ class EmployeeManagementService {
             throw dbError;
         }
 
-        // Assign employee as zone admin only for zone-scoped roles
-        if (assignZoneId) {
+        // Only the Zone Admin role heads the zone itself
+        if (assignZoneId && headsZone(roleId)) {
             await zone.update(
                 { zoneAdminId: user.id },
                 { where: { id: assignZoneId } }
@@ -180,7 +209,7 @@ class EmployeeManagementService {
      * @param {Object} updateData - Employee update data
      * @returns {Object} Update result
      */
-    async updateEmployee(updateData) {
+    async updateEmployee(updateData, scopedZoneId = null) {
         try {
             const { updatePassword, employeeId, ...updateFields } = updateData;
 
@@ -201,7 +230,7 @@ class EmployeeManagementService {
             updateFields.email = await emailForUpdate(users, existing, updateFields.email, ACCOUNT_KIND.STAFF);
 
             if (updateFields.roleId !== undefined && updateFields.roleId !== null) {
-                await assertAdminPortalRole(updateFields.roleId);
+                assertRoleForScopedStaff(await assertAdminPortalRole(updateFields.roleId), scopedZoneId);
             }
 
             const nextRoleId = updateFields.roleId ?? existing.roleId;
@@ -212,23 +241,24 @@ class EmployeeManagementService {
                 roleId: nextRole?.id,
                 scope: nextRole?.scope,
             });
-            const requestedZoneId = updateFields.zoneId;
+            const current = (await staffZonesOf([existing])).get(Number(existing.id)) || null;
+            const nextZoneId = zoneScoped
+                ? Number(scopedZoneId || updateFields.zoneId || current?.id) || null
+                : null;
             delete updateFields.zoneId;
-
-            if (zoneScoped && requestedZoneId) {
-                const zoneRecord = await zone.findOne({ where: { id: requestedZoneId } });
-                if (!zoneRecord) {
-                    throw new NotFoundError('Zone not found. Please select a valid zone.');
-                }
-                if (zoneRecord.zoneAdminId && Number(zoneRecord.zoneAdminId) !== Number(employeeId)) {
-                    throw new ConflictError('This zone already has an admin assigned. Please choose a different zone.');
-                }
-                await zone.update(
-                    { zoneAdminId: employeeId },
-                    { where: { id: requestedZoneId } }
-                );
+            if (zoneScoped && !nextZoneId) {
+                throw new ValidationError('Choose the zone this person works in. This role is limited to one zone.');
             }
+            if (nextZoneId) await usableZone(nextZoneId, nextRoleId, employeeId);
 
+            const headOf = nextZoneId && headsZone(nextRoleId) ? nextZoneId : null;
+            updateFields.adminZoneId = headOf ? null : nextZoneId;
+            // Free any zone this person no longer heads, so another Zone Admin can take it.
+            await zone.update(
+                { zoneAdminId: null },
+                { where: { zoneAdminId: employeeId, ...(headOf ? { id: { [Op.ne]: headOf } } : {}) } }
+            );
+            if (headOf) await zone.update({ zoneAdminId: employeeId }, { where: { id: headOf } });
 
             // Update password if provided
             if (updatePassword) {
@@ -244,6 +274,8 @@ class EmployeeManagementService {
                     classifiedAsId: CLASSIFIED_AS.ADMIN_EMPLOYEE,
                 }
             });
+            // The new role or zone applies from the next click, not after a minute.
+            checkPermission.clearCaches();
 
             return result;
         } catch (error) {
@@ -309,6 +341,8 @@ class EmployeeManagementService {
      */
     async updateAdminEmployee(updateData) {
         const { updatePassword, employeeId, ...updateFields } = updateData;
+        // Role, zone and account kind change only through updateEmployee, which checks them.
+        for (const key of ['roleId', 'classifiedAsId', 'adminZoneId']) delete updateFields[key];
 
         if (!employeeId) {
             throw new ValidationError('Employee ID is required');

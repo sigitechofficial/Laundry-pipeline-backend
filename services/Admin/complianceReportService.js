@@ -58,9 +58,17 @@ function parseDateRange(query = {}) {
   return where;
 }
 
-async function getGeofenceOverrideAggregates(query = {}) {
+/** Zone staff: only events of orders in their zone. */
+function inZone(scopedZoneId) {
+  const id = Number(scopedZoneId);
+  return Number.isInteger(id) && id > 0
+    ? { bookingId: { [Op.in]: literal(`(SELECT id FROM bookings WHERE zoneId = ${id})`) } }
+    : null;
+}
+
+async function getGeofenceOverrideAggregates(query = {}, scopedZoneId = null) {
   const where = {
-    ...parseDateRange(query),
+    ...andWhere(parseDateRange(query), inZone(scopedZoneId)),
     action: { [Op.in]: GEO_ACTIONS },
   };
 
@@ -173,7 +181,7 @@ async function getGeofenceOverrideAggregates(query = {}) {
  * shop owner name/email, shop name), startDate/endDate (inclusive, on createdAt),
  * page/limit (default 20), export=1 → whole filtered set (capped).
  */
-async function listComplianceEvents(query = {}) {
+async function listComplianceEvents(query = {}, scopedZoneId = null) {
   const window = resolveListWindow(query, {
     defaultLimit: COMPLIANCE_EVENTS_DEFAULT_LIMIT,
   });
@@ -186,6 +194,7 @@ async function listComplianceEvents(query = {}) {
 
   const searchWhere = buildComplianceEventSearchWhere(query.search);
   where = andWhere(where, searchWhere);
+  where = andWhere(where, inZone(scopedZoneId));
 
   const { rows, count } = await agentComplianceEvent.findAndCountAll({
     where,

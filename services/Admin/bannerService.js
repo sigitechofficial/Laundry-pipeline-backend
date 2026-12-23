@@ -423,6 +423,13 @@ class BannerService {
     };
   }
 
+  /** Zones a banner is limited to; [] = every zone. */
+  async zoneIdsOf(id) {
+    const row = await this.withBannersTable(() => banner.findByPk(id));
+    if (!row) throw new NotFoundError(`Banner with id ${id} not found`);
+    return (this.normalizeZoneIds(row.zoneIds) || []).map(Number);
+  }
+
   async updateBanner(id, data) {
     const row = await this.withBannersTable(() => banner.findByPk(id));
     if (!row) {

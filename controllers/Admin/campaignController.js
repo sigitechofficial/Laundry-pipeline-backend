@@ -1,6 +1,12 @@
 'use strict';
 
 const campaignService = require('../../services/Admin/campaignService');
+const { ForbiddenError } = require('../../middlewares/universalErrorHandler');
+
+/** A campaign's budget and dates cover every zone's offers. */
+function assertAllZones(req) {
+  if (req.scopedZoneId) throw new ForbiddenError('A campaign covers every zone, so only staff who work in all zones can change it');
+}
 
 module.exports = {
   async create(req, res) {
@@ -19,6 +25,7 @@ module.exports = {
   },
 
   async update(req, res) {
+    assertAllZones(req);
     const row = await campaignService.updateCampaign(req.params.id, req.body, req.user?.id);
     res.json({ success: true, data: row });
   },
@@ -37,6 +44,7 @@ module.exports = {
   },
 
   async remove(req, res) {
+    assertAllZones(req);
     const result = await campaignService.deleteCampaign(req.params.id, req.user?.id);
     res.json({ success: true, ...result });
   },

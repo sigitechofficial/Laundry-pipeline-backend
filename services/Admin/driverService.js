@@ -2,6 +2,7 @@ const { users, booking, driverInZones, proofOfDeliveries, addressDb, bussinessIn
 const { Op } = require('sequelize');
 const { UNBOUNDED_LIST_SAFETY_MAX } = require('../../utils/listLimit');
 const bcrypt = require('bcryptjs');
+const { shopOwnerIdsInZone } = require('./staffZoneService');
 const { ACCOUNT_KIND, assertEmailFree, emailForUpdate } = require('../shared/accountEmail');
 const {
     ConflictError,
@@ -13,24 +14,33 @@ const {
 /** Shop staff roles the admin panel manages: 6 Laundry Shop Driver, 8 Laundry Shop Manager. */
 const SHOP_STAFF_ROLE_IDS = [6, 8];
 
+/** Extra where for shop staff of one zone's shops; {} = every zone. */
+async function staffInZone(zoneId) {
+    const owners = await shopOwnerIdsInZone(zoneId);
+    return owners ? { employeeOff: { [Op.in]: owners } } : {};
+}
+
 class DriverService {
     /**
      * Get driver count statistics
      * @returns {Object} Driver count metrics
      */
-    async getDriverCount() {
+    async getDriverCount(zoneId = null) {
         try {
+            const inZone = await staffInZone(zoneId);
             const driverCount = await users.count({
                 where: {
                     roleId: 6,
-                    classifiedAsId: 1
+                    classifiedAsId: 1,
+                    ...inZone
                 }
             });
 
             const shopAgentDrivers = await users.count({
                 where: {
                     roleId: 6,
-                    classifiedAsId: 1
+                    classifiedAsId: 1,
+                    ...inZone
                 }
             });
 
@@ -38,6 +48,7 @@ class DriverService {
                 where: {
                     status: true,
                     classifiedAsId: 1,
+                    ...inZone,
                     roleId: 6
                 }
             });
@@ -46,6 +57,7 @@ class DriverService {
                 where: {
                     status: false,
                     classifiedAsId: 1,
+                    ...inZone,
                     roleId: 6
                 }
             });
@@ -79,6 +91,7 @@ class DriverService {
                 classifiedAsId: 1,
             };
             if (!opts.includeInactive) where.status = true;
+            Object.assign(where, await staffInZone(opts.zoneId));
             const findDrivers = await users.findAll({
                 where,
                 attributes: [

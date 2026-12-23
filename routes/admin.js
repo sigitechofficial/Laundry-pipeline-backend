@@ -10,6 +10,7 @@ const validateAccessToken = require('../middlewares/adminValidateToken')
 const adminSignInRateLimit = require('../middlewares/adminSignInRateLimit')
 const checkPermission = require('../middlewares/checkPermission')
 const enforceAdminZoneScope = require('../middlewares/enforceAdminZoneScope')
+const requireRecordInZone = require('../middlewares/requireRecordInZone')
 const { markPlatformAdminRequest } = require('../middlewares/platformAdminContext')
 const { createDestinationDirectory } = require('../utils/destination')
 const { ValidationError } = require('../middlewares/universalErrorHandler')
@@ -241,7 +242,7 @@ router.get('/getActivePolicies', asyncMiddleware(adminController.getActivePolici
 // Super admin (classifiedAsId = null, e.g. admin@gmail.com) → bypasses feature check, may filter by zoneId.
 // Zone admin / employees → feature resolved from the route map (client featureid ignored).
 // Missing mapping or missing role permission → deny. JWT zoneId is forced; a mismatched client zoneId is rejected.
-router.use(validateAccessToken, checkPermission, enforceAdminZoneScope)
+router.use(validateAccessToken, checkPermission, enforceAdminZoneScope, requireRecordInZone)
 
 // Revoke the authenticated Redis session before the client clears local state.
 router.post('/signOut', asyncMiddleware(adminAuth.signOut))
@@ -541,7 +542,8 @@ router.get('/getOnHoldBookings', asyncMiddleware(adminController.getOnHoldBookin
 router.patch('/onHoldLine/:onHoldId', asyncMiddleware(adminController.setOnHoldLine))
 // Office: what can go on hold, put more items on hold, take an item off hold
 router.get('/onHoldCandidates/:bookingId', asyncMiddleware(adminController.onHoldCandidates))
-router.post('/onHoldAdd', uploadAdminOnHoldImages.fields([{ name: 'onHoldImg', maxCount: 20 }]), asyncMiddleware(adminController.addOnHoldItems))
+// The booking id is only readable after the upload is parsed, so the zone check runs again.
+router.post('/onHoldAdd', uploadAdminOnHoldImages.fields([{ name: 'onHoldImg', maxCount: 20 }]), requireRecordInZone, asyncMiddleware(adminController.addOnHoldItems))
 router.post('/onHoldWithdraw', asyncMiddleware(adminController.withdrawOnHold))
 //!-------------------------------Customer Management---------------------------------//
 //Get All Customers

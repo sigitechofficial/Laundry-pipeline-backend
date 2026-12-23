@@ -49,6 +49,7 @@ module.exports = {
       customerId: q.customerId || undefined,
       shopId: q.shopId || undefined,
       search: q.search || undefined,
+      zoneId: req.scopedZoneId || undefined,
       page: q.page,
       limit: q.limit,
       exportAll: String(q.export || '') === '1',
@@ -75,7 +76,7 @@ module.exports = {
     const id = Number(req.params.customerId);
     const [summary, list] = await Promise.all([
       fees.getCustomerSummary(id),
-      fees.adminList({ customerId: id, page: req.query?.page, limit: req.query?.limit || 50 }),
+      fees.adminList({ customerId: id, zoneId: req.scopedZoneId || undefined, page: req.query?.page, limit: req.query?.limit || 50 }),
     ]);
     res.json({ success: true, data: { summary, ...list } });
   },

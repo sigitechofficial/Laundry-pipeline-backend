@@ -65,6 +65,8 @@ function parseRejection(reasons, note, legacyReason) {
 
 const plain = (row) => (row && typeof row.get === 'function' ? row.get({ plain: true }) : row || null);
 
+const { shopOwnerIdsInZone } = require('./staffZoneService');
+
 class AgentApprovalService {
     get rejectionReasons() {
         return AGENT_REJECTION_REASONS;
@@ -91,11 +93,13 @@ class AgentApprovalService {
         };
     }
 
-    async getAgentsByApprovalStatus(status) {
+    async getAgentsByApprovalStatus(status, zoneId = null) {
+        const owners = await shopOwnerIdsInZone(zoneId);
         const agents = await users.findAll({
             where: {
                 userTypeId: 4,
                 agentApprovalStatus: status,
+                ...(owners ? { id: { [Op.in]: owners } } : {}),
                 deletedAt: { [Op.is]: null },
             },
             attributes: [
@@ -128,12 +132,12 @@ class AgentApprovalService {
         return agents.map((row) => this._mapAgentRow(row));
     }
 
-    async getPendingAgents() {
-        return this.getAgentsByApprovalStatus('pending');
+    async getPendingAgents(zoneId = null) {
+        return this.getAgentsByApprovalStatus('pending', zoneId);
     }
 
-    async getRejectedAgents() {
-        return this.getAgentsByApprovalStatus('rejected');
+    async getRejectedAgents(zoneId = null) {
+        return this.getAgentsByApprovalStatus('rejected', zoneId);
     }
 
     /**

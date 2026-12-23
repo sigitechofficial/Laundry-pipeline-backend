@@ -134,7 +134,7 @@ function formatSessionRow(row) {
     };
 }
 
-async function listNotifyLogs(query = {}) {
+async function listNotifyLogs(query = {}, scopedZoneId = null) {
     const { page, limit, offset } = parsePaging(query);
     const {
         channel,
@@ -149,7 +149,9 @@ async function listNotifyLogs(query = {}) {
     const includeBookingCustomer = {
         model: booking,
         as: "booking",
-        required: false,
+        // Zone staff: only messages and calls about orders in their zone.
+        required: Boolean(scopedZoneId),
+        ...(scopedZoneId ? { where: { zoneId: scopedZoneId } } : {}),
         attributes: ["id", "orderTrackId", "customerId", "bookingStatusId"],
         include: [
             {

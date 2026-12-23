@@ -25,23 +25,28 @@ const { sumRefundsByBooking } = require('../../utils/refundKinds');
 const { presentShopOrderFinance } = require('../../utils/shopOrderFinance');
 const { summarizeOrderPunctuality } = require('../../utils/bookingPunctuality');
 
+const { shopOwnerIdsInZone } = require('./staffZoneService');
+
 class ShopManagementService {
     /**
      * Get shop information statistics
      * @returns {Object} Shop count statistics
      */
-    async getShopInformation() {
+    async getShopInformation(zoneId = null) {
+            const inZone = zoneId ? { zoneId } : {};
             const fourDayAgo = new Date();
             fourDayAgo.setDate(fourDayAgo.getDate() - 4);
 
             const getShopsCount = await addressDb.count({
                 where: {
+                    ...inZone,
                     addressType: 'LaundaryShopAddress'
                 }
             });
 
             const newRegisterShops = await addressDb.count({
                 where: {
+                    ...inZone,
                     status: true,
                     createdAt: {
                         [Op.gte]: fourDayAgo
@@ -51,6 +56,7 @@ class ShopManagementService {
 
             const activeShops = await addressDb.count({
                 where: {
+                    ...inZone,
                     addressType: 'LaundaryShopAddress',
                     status: true
                 }
@@ -58,6 +64,7 @@ class ShopManagementService {
 
             const inActiveShops = await addressDb.count({
                 where: {
+                    ...inZone,
                     addressType: 'LaundaryShopAddress',
                     status: false
                 }
@@ -737,9 +744,11 @@ class ShopManagementService {
      * Get all employees with their shop information
      * @returns {Array} List of all employees with shop details
      */
-    async getAllEmployeesWithShopInfo() {
+    async getAllEmployeesWithShopInfo(zoneId = null) {
+        const owners = await shopOwnerIdsInZone(zoneId);
         const allEmployees = await users.findAll({
             where: {
+                ...(owners ? { employeeOff: { [Op.in]: owners } } : {}),
                 classifiedAsId: 1,
                 deletedAt: { [Op.is]: null }
             },

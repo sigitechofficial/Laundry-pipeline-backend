@@ -1,5 +1,6 @@
 const { adminSessionKey } = require('../../utils/sessionKeys');
 const { users, features, zone, permissions, deviceToken, roles } = require('../../models');
+const { staffZoneOf } = require('./staffZoneService');
 const { normalizeRoleScope } = require('../../constants/systemRoles');
 const bcrypt = require('bcryptjs');
 const redisCli = require('../../redis/redis');
@@ -182,10 +183,7 @@ class AuthService {
         const roleName = roleRow?.name || null;
 
         // Find the zone assigned to this employee (optional — only zone-scoped roles have one)
-        const zoneData = await zone.findOne({
-            where: { zoneAdminId: adminData.id },
-            attributes: ['id', 'name']
-        });
+        const zoneData = await staffZoneOf(adminData.id);
 
         // Get permissions for this employee's role
         const permissionData = await permissions.findAll({
