@@ -81,6 +81,23 @@ async function run() {
   assert.deepEqual([r.added, r.status], [true, 'review']);
   assert.match(r.message, /being checked/);
 
+  // Review switched off in Settings (reviewChecks ''): the same sign-up counts straight away.
+  reset();
+  state.users[2].phoneNum = '7400000001';
+  state.program.reviewChecks = '';
+  r = await signInCodeResult({ userId: 9, code: 'JDCAAAAAA', newAccount: true });
+  assert.deepEqual([r.added, r.status], [true, 'active']);
+  // Only the phone check off: a shared phone/app install still waits.
+  reset({ devices: { 1: ['dev-1'], 9: ['dev-1'] } });
+  state.program.reviewChecks = 'same_email,same_device,same_address';
+  state.users[2].phoneNum = '7400000001';
+  r = await signInCodeResult({ userId: 9, code: 'JDCAAAAAA', newAccount: true });
+  assert.deepEqual([r.added, r.status], [true, 'review'], 'same phone ignored, same device still checked');
+  reset({ devices: { 1: ['dev-1'], 9: ['dev-1'] } });
+  state.program.reviewChecks = 'same_phone,same_email,same_address';
+  r = await signInCodeResult({ userId: 9, code: 'JDCAAAAAA', newAccount: true });
+  assert.deepEqual([r.added, r.status], [true, 'active'], 'device check off');
+
   // Refused codes: not added, the reason given, never thrown.
   const refused = [
     ['unknown code', () => reset(), 'JDCZZZZZZ', /This referral code is not valid\./, 'REFERRAL_INVALID'],

@@ -83,6 +83,7 @@ function settingsOf(p) {
     rewardAmount: toNum(p.rewardAmount),
     rewardMaxPerReferrer: toNum(p.rewardMaxPerReferrer),
     rewardExpiryDays: toNum(p.rewardExpiryDays),
+    reviewChecks: rules.parseReviewChecks(p.reviewChecks),
   };
 }
 
@@ -164,6 +165,7 @@ async function saveSettings(input, adminId, scope = null) {
   // another currency do not get it. Default: the current one, else GBP.
   const wanted = String(input?.currency ?? current?.currency ?? 'GBP').trim().toUpperCase();
   if (!/^[A-Z]{3}$/.test(wanted)) throw new ValidationError('Currency must be a 3-letter code, e.g. GBP', { field: 'currency' });
+  const reviewChecks = value.reviewChecks !== undefined ? value.reviewChecks : rules.parseReviewChecks(current ? current.reviewChecks : null);
   let promotionId = current?.promotionId || null;
   let currency = current?.currency || wanted;
   if (!current || !promotionId || rules.offerChanged(current, value) || wanted !== current.currency) {
@@ -175,6 +177,7 @@ async function saveSettings(input, adminId, scope = null) {
     await Program.update({ isCurrent: false }, { where: { isCurrent: true }, transaction: t });
     const row = await Program.create({
       ...value,
+      reviewChecks: reviewChecks.join(','),
       isCurrent: true,
       promotionId,
       currency,
@@ -212,6 +215,7 @@ async function getSettings() {
     defaults: current ? null : {
       enabled: false, friendDiscountMode: 'amount', friendDiscountValue: 10, friendMaxDiscount: null,
       friendMinOrder: 20, friendValidDays: 30, rewardAmount: 5, rewardMaxPerReferrer: 10, rewardExpiryDays: null,
+      reviewChecks: [...rules.REVIEW_CHECKS],
     },
   };
 }
@@ -301,10 +305,13 @@ async function deviceIdsOf(userId) {
   return [...new Set(rows.map((r) => r.deviceId).filter(Boolean))];
 }
 
+/** Why this referral needs an admin, counting only the checks that are on in Settings now. */
 async function flagsFor(referrer, referee, extraDeviceId = null) {
+  const checks = rules.parseReviewChecks((await getCurrentProgram())?.reviewChecks);
+  if (!checks.length) return [];
   const [mine, theirs] = await Promise.all([deviceIdsOf(referrer.id), deviceIdsOf(referee.id)]);
   if (extraDeviceId) theirs.push(String(extraDeviceId));
-  return rules.riskFlags({ referrer, referee, referrerDeviceIds: mine, refereeDeviceIds: theirs });
+  return rules.applyReviewChecks(rules.riskFlags({ referrer, referee, referrerDeviceIds: mine, refereeDeviceIds: theirs }), checks);
 }
 
 /**
@@ -579,7 +586,8 @@ async function grantReward(referralId, { bookingId = null, approvedBy = null } =
     if (!referrer || referrer.deletedAt || referrer.status === false) {
       return settle('none', 'The inviter account is not active', 'reward_none');
     }
-    if (!approvedBy && firstBookingId && (await sameAddressAsInviter(r.referrerId, firstBookingId, t))) {
+    const addressCheckOn = rules.parseReviewChecks((await getCurrentProgram(t))?.reviewChecks).includes('same_address');
+    if (!approvedBy && addressCheckOn && firstBookingId && (await sameAddressAsInviter(r.referrerId, firstBookingId, t))) {
       const flags = [...new Set([...rules.parseFlags(r.riskFlags), 'same_address'])];
       await r.update({ riskFlags: JSON.stringify(flags) }, { transaction: t });
       return settle('review', "The friend's order went to the inviter's address", 'reward_review');

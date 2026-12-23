@@ -23,6 +23,8 @@ module.exports = (sequelize, DataTypes) => {
       promotionId: { type: DataTypes.INTEGER, allowNull: true },
       createdBy: { type: DataTypes.INTEGER, allowNull: true },
       changeNote: { type: DataTypes.STRING(500), allowNull: true },
+      // Checks that send a referral to an admin first, comma list; NULL = all (older rows).
+      reviewChecks: { type: DataTypes.STRING(100), allowNull: true },
     },
     {
       sequelize,
