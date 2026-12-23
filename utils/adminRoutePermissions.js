@@ -195,6 +195,8 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/updateCountry', K.COUNTRIES_AND_CITIES],
     ['/deleteCountry', K.COUNTRIES_AND_CITIES],
     ['/addCities', K.COUNTRIES_AND_CITIES],
+    ['/getCountries', K.COUNTRIES_AND_CITIES],
+    ['/getCities', K.COUNTRIES_AND_CITIES],
     ['/getCitiesByCountryId', K.COUNTRIES_AND_CITIES],
     ['/updateCity', K.COUNTRIES_AND_CITIES],
     ['/deleteCity', K.COUNTRIES_AND_CITIES],
@@ -236,6 +238,9 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/getActiveReschedulePolicy', K.POLICIES_MANAGEMENT],
     ['/getReschedulePolicyStatistics', K.POLICIES_MANAGEMENT],
     ['/createReason', K.POLICIES_MANAGEMENT],
+    ['/getAllReasons', K.POLICIES_MANAGEMENT],
+    ['/getCancellationPolicies', K.POLICIES_MANAGEMENT],
+    ['/getActivePolicies', K.POLICIES_MANAGEMENT],
     ['/getReasonById', K.POLICIES_MANAGEMENT],
     ['/updateReason', K.POLICIES_MANAGEMENT],
     ['/deleteReason', K.POLICIES_MANAGEMENT],
@@ -267,11 +272,14 @@ const ROUTE_FEATURE_PREFIXES = [
     ['/deleteFeature', K.ROLE_AND_PERMISSION],
 
     ['/createBlog', K.BLOGS],
+    ['/getAllBlogs', K.BLOGS],
+    ['/getBlog', K.BLOGS],
     ['/updateBlog', K.BLOGS],
     ['/deleteBlog', K.BLOGS],
     ['/toggleBlogStatus', K.BLOGS],
 
     ['/createFAQ', K.FAQ],
+    ['/getAllFAQs', K.FAQ],
     ['/getFAQ', K.FAQ],
     ['/updateFAQ', K.FAQ],
     ['/deleteFAQ', K.FAQ],
@@ -306,6 +314,7 @@ const ROUTE_FEATURE_PREFIXES = [
 
     ['/getReviewReasonCodes', K.REVIEW_REASON_CODES],
     ['/createReviewReasonCode', K.REVIEW_REASON_CODES],
+    ['/reorderReviewReasonCodes', K.REVIEW_REASON_CODES],
     ['/updateReviewReasonCode', K.REVIEW_REASON_CODES],
     ['/deleteReviewReasonCode', K.REVIEW_REASON_CODES],
 

@@ -42,6 +42,7 @@ const { Op } = require('sequelize')
 const bcrypt = require('bcryptjs')
 const jwt = require('jsonwebtoken')
 const redisCli = require('../../redis/redis')
+const staffGuard = require('../../utils/staffPrivilegeGuard');
 const otpGenerator = require('otp-generator')
 // Keep original customError for backward compatibility
 const customError = require('../../middlewares/customError');
@@ -721,6 +722,7 @@ async function getAdminEmployess(req, res) {
 async function addEmployee(req, res) {
     const { firstName, lastName, email, password, phoneNum, roleId, zoneId } = req.body;
     const adminId = req.user.id;
+    await staffGuard.assertCanAssignRole(req.adminAuthz, roleId);
     const data = { ...req.body };
     const result = await employeeManagementService.addEmployee(data, adminId);
     return ResponseHelper.success(res, "Employee Added Successfully", result);
@@ -732,7 +734,8 @@ async function addEmployee(req, res) {
 */
 async function updateEmployee(req, res) {
     const { firstName, lastName, email, phoneNum, roleId, updatePassword, employeeId } = req.body;
-    const data = { ...req.body };
+    await staffGuard.assertCanEditAccount(req.adminAuthz, req.user.id, employeeId, { nextRoleId: roleId });
+    const data = { ...staffGuard.cleanStaffFields(req.body), employeeId, updatePassword };
     const result = await employeeManagementService.updateEmployee(data);
     return ResponseHelper.success(res, "Employee Updated Successfully", result);
 }
@@ -743,6 +746,7 @@ async function updateEmployee(req, res) {
 */
 async function changeEmployeeStatus(req, res) {
     const { status, employeeId } = req.body;
+    await staffGuard.assertCanEditAccount(req.adminAuthz, req.user.id, employeeId, { status });
     const result = await employeeManagementService.changeEmployeeStatus(employeeId, status);
     return ResponseHelper.success(res, "Employee Status Updated", result);
 }
@@ -771,7 +775,9 @@ async function updateAdminEmployee(req, res) {
         return ResponseHelper.error(res, "Employee ID is required", 400);
     }
 
-    const data = { ...req.body };
+    const { roleId, updatePassword, status } = req.body;
+    await staffGuard.assertCanEditAccount(req.adminAuthz, req.user.id, employeeId, { nextRoleId: roleId, status });
+    const data = { ...staffGuard.cleanStaffFields(req.body), employeeId, updatePassword };
     const result = await employeeManagementService.updateAdminEmployee(data);
     return ResponseHelper.success(res, "Admin Employee Updated Successfully", result);
 }
@@ -845,7 +851,9 @@ async function updateAgentEmployee(req, res) {
         profileImg = profileImg.replace(/\\/g, "/");
     }
 
-    const data = { ...req.body };
+    staffGuard.assertShopStaffRole(roleId);
+    await staffGuard.assertCanEditAccount(req.adminAuthz, req.user.id, employeeId, {});
+    const data = { ...staffGuard.cleanStaffFields(req.body), employeeId, updatePassword };
     const result = await employeeManagementService.updateAgentEmployee(data, profileImg);
     return ResponseHelper.success(res, "Employee Updated Successfully", result);
 }
@@ -1165,6 +1173,7 @@ async function getShopAddress(req, res) {
 async function addRole(req, res) {
     const { name, permissionRole } = req.body;
     const data = { ...req.body };
+    await staffGuard.assertCanSetRolePermissions(req.adminAuthz, null, permissionRole);
     const result = await roleManagementService.addRole(data);
     return ResponseHelper.success(res, "Role and Permission Added Successfully", result);
 }
@@ -1181,6 +1190,7 @@ async function updateRoles(req, res) {
         throw new ValidationError('Role ID is required');
     }
     
+    await staffGuard.assertCanSetRolePermissions(req.adminAuthz, roleIdToUse, updateData.permissionRole);
     const result = await roleManagementService.updateRole(roleIdToUse, updateData);
     return ResponseHelper.success(res, "Role updated", result);
 }
