@@ -393,7 +393,9 @@ async function linkReferral({ refereeId, code: raw, source, deviceId = null, act
  * A friend's code sent with a Google / Apple sign-in: link it when the sign-in made the account,
  * and say what happened so the app / website can tell the customer. The code is optional, so
  * this never throws and never blocks the sign-in.
- * @returns {null | { code, added, status, offerLabel?, reason?, message }}
+ * @returns {null | { code, added, status, offerLabel?, reason?, reasonCode?, message }}
+ *   reasonCode: REFERRAL_INVALID / REFERRAL_SELF / REFERRAL_OFF / REFERRAL_ALREADY_USED /
+ *   REFERRAL_EXISTING_ACCOUNT / … (linkReferral's codes), REFERRAL_NOT_ADDED otherwise.
  *   null = no code, or an existing account already linked to this code (nothing to say).
  */
 async function signInCodeResult({ userId, code: raw, newAccount, deviceId = null }) {
@@ -409,6 +411,7 @@ async function signInCodeResult({ userId, code: raw, newAccount, deviceId = null
         : 'You already have an account, and referral codes are added when an account is made.';
       return {
         code, added: false, status: 'not_added', reason,
+        reasonCode: mine ? 'REFERRAL_ALREADY_USED' : 'REFERRAL_EXISTING_ACCOUNT',
         message: `Referral code ${code} wasn't added. ${reason} If you haven't placed an order yet, you can add a friend's code in Refer a friend.`,
       };
     }
@@ -430,6 +433,7 @@ async function signInCodeResult({ userId, code: raw, newAccount, deviceId = null
     console.warn(`[referrals] sign-in code not linked for user ${userId}: ${reason}`);
     return {
       code, added: false, status: 'not_added', reason,
+      reasonCode: err?.details?.code || 'REFERRAL_NOT_ADDED',
       message: `Referral code ${code} wasn't added. ${reason} Your account is ready, and the code is optional.`,
     };
   }

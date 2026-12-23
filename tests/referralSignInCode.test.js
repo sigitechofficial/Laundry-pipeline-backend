@@ -83,19 +83,20 @@ async function run() {
 
   // Refused codes: not added, the reason given, never thrown.
   const refused = [
-    ['unknown code', () => reset(), 'JDCZZZZZZ', /This referral code is not valid\./],
-    ['wrong shape', () => reset(), 'HELLO', /This referral code is not valid\./],
-    ['blocked inviter', () => reset(), 'JDCBLCKDD', /This referral code is not valid\./],
-    ['own code', () => reset(), 'JDCNEWXYZ', /can't use your own referral code/],
-    ['offers switched off', () => reset({ program: { id: 7, enabled: false } }), 'JDCAAAAAA', /Referral offers are not running right now\./],
-    ['no current offer', () => reset({ program: null }), 'JDCAAAAAA', /Referral offers are not running right now\./],
+    ['unknown code', () => reset(), 'JDCZZZZZZ', /This referral code is not valid\./, 'REFERRAL_INVALID'],
+    ['wrong shape', () => reset(), 'HELLO', /This referral code is not valid\./, 'REFERRAL_INVALID'],
+    ['blocked inviter', () => reset(), 'JDCBLCKDD', /This referral code is not valid\./, 'REFERRAL_INVALID'],
+    ['own code', () => reset(), 'JDCNEWXYZ', /can't use your own referral code/, 'REFERRAL_SELF'],
+    ['offers switched off', () => reset({ program: { id: 7, enabled: false } }), 'JDCAAAAAA', /Referral offers are not running right now\./, 'REFERRAL_OFF'],
+    ['no current offer', () => reset({ program: null }), 'JDCAAAAAA', /Referral offers are not running right now\./, 'REFERRAL_OFF'],
   ];
-  for (const [name, setup, code, reason] of refused) {
+  for (const [name, setup, code, reason, reasonCode] of refused) {
     setup();
     r = await signInCodeResult({ userId: 9, code, newAccount: true });
     assert.equal(r.added, false, name);
     assert.equal(r.status, 'not_added', name);
     assert.match(r.reason, reason, name);
+    assert.equal(r.reasonCode, reasonCode, name);
     assert.match(r.message, new RegExp(`^Referral code \\S+ wasn't added\\. `), name);
     assert.match(r.message, /Your account is ready, and the code is optional\.$/, name);
     assert.equal(state.referrals.length, 0, name);
@@ -107,6 +108,7 @@ async function run() {
   models.referralProgram.findOne = async () => { throw new Error('connect ECONNREFUSED'); };
   r = await signInCodeResult({ userId: 9, code: 'JDCAAAAAA', newAccount: true });
   assert.equal(r.added, false);
+  assert.equal(r.reasonCode, 'REFERRAL_NOT_ADDED');
   models.referralProgram.findOne = saved;
 
   // Existing account: never linked at sign-in; told why (unless it already has this code).
@@ -115,12 +117,14 @@ async function run() {
   assert.deepEqual([r.added, r.status], [false, 'not_added']);
   assert.match(r.message, /already have an account/);
   assert.match(r.message, /Refer a friend/);
+  assert.equal(r.reasonCode, 'REFERRAL_EXISTING_ACCOUNT');
   assert.equal(state.referrals.length, 0);
 
   reset({ referrals: [{ id: 1, refereeId: 9, referrerId: 1, code: 'JDCAAAAAA', status: 'active' }] });
   assert.equal(await signInCodeResult({ userId: 9, code: 'jdcaaaaaa', newAccount: false }), null, 'same code already linked: nothing to say');
   r = await signInCodeResult({ userId: 9, code: 'JDCNEWXYZ', newAccount: false });
   assert.match(r.reason, /already used a referral code/);
+  assert.equal(r.reasonCode, 'REFERRAL_ALREADY_USED');
 
   console.log('referralSignInCode: all tests passed');
 }
