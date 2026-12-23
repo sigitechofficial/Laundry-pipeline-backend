@@ -56,6 +56,10 @@ Object.keys(db).forEach(modelName => {
   }
 });
 
+// Admin-written offer text: no emoji or symbols (utils/plainText.js).
+const { guardPlainText, PLAIN_TEXT_MODELS } = require('../utils/plainText');
+for (const name of PLAIN_TEXT_MODELS) if (db[name]) guardPlainText(db[name]);
+
 db.sequelize = sequelize;
 db.Sequelize = Sequelize;
 

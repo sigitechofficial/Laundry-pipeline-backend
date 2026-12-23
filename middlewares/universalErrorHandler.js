@@ -101,6 +101,27 @@ function uniqueConstraintConflict(err) {
     return new ConflictError('This record already exists.', { code: 'DUPLICATE_RECORD' });
 }
 
+/** MySQL / MariaDB "Incorrect string value" (1366): the column's charset can't store a character. */
+function isUnstorableTextError(err) {
+    const db = (err && (err.parent || err.original)) || err || {};
+    return db.code === 'ER_TRUNCATED_WRONG_VALUE_FOR_FIELD'
+        || Number(db.errno) === 1366
+        || /Incorrect string value/i.test(String((err && err.message) || ''));
+}
+
+/** "Name", "Internal notes" ... from the column in the database message (never the value). */
+function unstorableTextMessage(err) {
+    const text = String((err && err.message) || (err && err.parent && err.parent.message) || '');
+    const match = text.match(/for column [`']?(?:[^`'\s]+[`']?\.[`']?)*([A-Za-z0-9_]+)[`']?\s+at row/i);
+    const column = match ? match[1] : null;
+    const field = column
+        ? column.replace(/_/g, ' ').replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().replace(/^./, (c) => c.toUpperCase())
+        : null;
+    return field
+        ? `${field} has a character that can't be saved here (such as an emoji or symbol). Remove it and try again.`
+        : "Some text has a character that can't be saved here (such as an emoji or symbol). Remove it and try again.";
+}
+
 /**
  * Codes added after clients were built that show `error` as it is. For these `error` is the
  * sentence for the person; the code is in `code` and `data.code`.
@@ -198,6 +219,12 @@ const universalErrorHandler = (err, req, res, next) => {
     // paths that do not. The duplicated value is never echoed back.
     if (err.name === 'SequelizeUniqueConstraintError') {
         error = uniqueConstraintConflict(err);
+    }
+
+    // A character the column's charset can't store (e.g. an emoji in a latin1 table): the
+    // admin can fix the text, so say which field instead of "Something went wrong".
+    if (isUnstorableTextError(err)) {
+        error = new ValidationError(unstorableTextMessage(err));
     }
 
     if (err.name === 'JsonWebTokenError') {
@@ -304,6 +331,8 @@ module.exports = {
     universalNotFoundHandler,
     universalAsyncHandler,
     uniqueConstraintConflict,
+    isUnstorableTextError,
+    unstorableTextMessage,
     
     // Status Codes
     StatusCodes
