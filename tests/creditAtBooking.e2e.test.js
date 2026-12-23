@@ -363,7 +363,7 @@ async function main() {
     const one = await book('offer card', { couponCode: code });
     await onTheWay(one.id);
     const d1 = await shopAdds(one.id, { standard: 2, wool: 0 });
-    check('offer card', 'the bill note says it goes back to the card', /was already paid, so it goes back when the order is completed: .*to your card\./.test(d1.paymentSummary.bill?.note || '') && !/to your credit/.test(d1.paymentSummary.bill?.note || ''), d1.paymentSummary.bill?.note);
+    check('offer card', 'the bill note says it goes back to the card', /of the offer goes back when the order is completed: .*to your card\./.test(d1.paymentSummary.bill?.note || '') && !/to your credit/.test(d1.paymentSummary.bill?.note || ''), d1.paymentSummary.bill?.note);
     await attemptInvoiceCardCharge(one.id).catch(() => null);
     await deliver(one.id);
     await bps.settleForBooking(one.id);

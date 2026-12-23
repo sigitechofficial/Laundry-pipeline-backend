@@ -31,6 +31,7 @@ const {
 const { ValidationError, NotFoundError } = require('../../middlewares/universalErrorHandler');
 const { CUSTOMER_RESERVE_MESSAGE, CASHBACK_RESERVE_MESSAGE } = require('../../utils/couponDiscount');
 const { normalizePaymentType } = require('../../utils/invoicePaymentSummary');
+const { customerPromotionName } = require('../../utils/promotionDisplayName');
 const { isPromotionsCheckoutEnabled } = require('./checkoutFlag');
 const { isCreditAtBookingEnabled, creditForPrepaidMinor } = require('./creditAtBooking');
 const { buildPromotionContext } = require('./contextBuilder');
@@ -841,14 +842,14 @@ async function issueDiscountCreditForBooking(bookingId) {
     if (normalizePaymentType(b.paymentType) === 'cash') return 0;
     const rows = await Redemption.findAll({
       where: { bookingId, status: 'COMMITTED' },
-      include: [{ association: 'promotion', attributes: ['id', 'name', 'benefitType'] }],
+      include: [{ association: 'promotion', attributes: ['id', 'name', 'benefitType', 'systemKey'] }],
       order: [['id', 'ASC']],
     });
     const owed = rows.filter((r) => r.promotion?.benefitType !== 'cashback'
       && r.fullDiscountAmount != null && toMinor(r.fullDiscountAmount) > toMinor(r.discountAmount));
     if (!owed.length) return 0;
     const leftover = fromMinor(owed.reduce((s, r) => s + toMinor(r.fullDiscountAmount) - toMinor(r.discountAmount), 0));
-    const names = [...new Set(owed.map((r) => r.promotion?.name).filter(Boolean))].join(', ');
+    const names = [...new Set(owed.map((r) => customerPromotionName(r.promotion)).filter(Boolean))].join(', ');
 
     const invoice = require('../Agent/invoiceManagementService');
     const refunds = require('../Agent/onHoldRemovalRefundService');
@@ -1014,7 +1015,11 @@ const CUSTOMER_MESSAGES = {
   applied: 'Your discount is on the invoice. Final once the invoice is paid.',
   paid: 'Discount applied to your paid invoice.',
   notApplied: 'Your offer did not apply to this invoice.',
+  // Part (or all) of the discount is money already paid at booking: it comes back, it is not lost.
+  backLater: 'Your discount is applied. The part already paid at booking goes back when the order is completed.',
+  backDone: 'Your discount is applied. The part paid at booking went back when the order was completed.',
 };
+
 
 /**
  * What the customer (and agent) see about promotions on one booking: state + message,
@@ -1022,7 +1027,7 @@ const CUSTOMER_MESSAGES = {
  * after discount. Hidden/targeted promotions without a code are shown as "Special discount".
  */
 async function customerPromotionSummary(bookingId) {
-  const [holds, adjustments, lines, creditView] = await Promise.all([
+  const [holds, adjustments, lines, creditView, booking] = await Promise.all([
     Redemption.findAll({
       where: { bookingId, status: ['RESERVED', 'COMMITTED'] },
       include: [{ association: 'promotion', attributes: ['id', 'name', 'visibility', 'systemKey', 'benefitType', 'discountMode', 'discountValue', 'maxDiscountCap', 'minSubtotal', 'benefitConfig', 'currency', 'targetType', 'targetIds'] }],
@@ -1034,7 +1039,14 @@ async function customerPromotionSummary(bookingId) {
     }),
     invoiceLineItems(bookingId),
     bookingCreditView(bookingId),
+    Booking.findByPk(bookingId, { attributes: ['id', 'paymentType', 'bookingStatusId'] }),
   ]);
+  // A card order paid at booking: the part of a discount the bill could not take goes back once
+  // the order is Completed (issueDiscountCreditForBooking). Not on cash, cancelled or refunded orders.
+  const paysBackLater = booking && normalizePaymentType(booking.paymentType) !== 'cash'
+    && ![CANCELLED, REFUNDED].includes(Number(booking.bookingStatusId));
+  const completed = Number(booking?.bookingStatusId) === COMPLETED;
+  const creditAtBooking = Number(creditView.creditUsed?.atBooking || 0) > 0;
   if (!holds.length && !adjustments.length) {
     // A refunded order's holds are reversed, but its cashback story still shows.
     const cashback = creditView.earned > 0
@@ -1059,6 +1071,7 @@ async function customerPromotionSummary(bookingId) {
   const state = paid ? 'paid' : totalMinor > 0 ? 'applied' : 'holding';
 
   const ITEM_BENEFITS = ['item_discount', 'category_discount', 'service_discount', 'bundle'];
+  const billSymbol = paysBackLater ? (await bookingCurrency(bookingId)).currencySymbol : '';
   const nameMap = await targetNamesByPromotion(holds.map((h) => h.promotion).filter(Boolean));
   const promotions = holds.map((h) => {
     const p = h.promotion;
@@ -1067,14 +1080,33 @@ async function customerPromotionSummary(bookingId) {
     const amountMinor = discountByPromotion.get(Number(h.promotionId)) || 0;
     // Priced on the invoice (discountAmount written) — null while only held at booking.
     const priced = h.status === 'COMMITTED' || h.discountAmount != null;
-    const applied = priced ? (h.status === 'COMMITTED' || amountMinor > 0 || Number(h.cashbackAmount) > 0) : null;
+    // Of the full discount, what was already paid at booking and comes back after completion.
+    const backMinor = paysBackLater && priced && benefitType !== 'cashback' && h.fullDiscountAmount != null
+      ? Math.max(0, toMinor(h.fullDiscountAmount) - amountMinor) : 0;
+    const applied = priced ? (h.status === 'COMMITTED' || amountMinor > 0 || backMinor > 0 || Number(h.cashbackAmount) > 0) : null;
+    const offerLabel = p ? buildOfferLabel(p, null, nameMap.get(Number(p.id))) : null;
+    let label = offerLabel;
+    if (backMinor > 0) {
+      const sym = billSymbol;
+      const back = `${sym}${fromMinor(backMinor).toFixed(2)}`;
+      const where = creditAtBooking ? 'to your card or credit' : 'to your card';
+      const onBill = amountMinor > 0 ? `${sym}${fromMinor(amountMinor).toFixed(2)} off this bill. ` : '';
+      const note = completed
+        ? `${onBill}${back} was already paid at booking, so it went back ${where}.`
+        : `${onBill}${back} was already paid at booking, so it goes back ${where} when the order is completed.`;
+      label = offerLabel ? `${offerLabel}. ${note}` : note;
+    }
     return {
       promotionId: Number(h.promotionId),
-      name: shown ? p.name : 'Special discount',
-      label: p ? buildOfferLabel(p, null, nameMap.get(Number(p.id))) : null,
+      name: shown ? customerPromotionName(p) : 'Special discount',
+      label,
       couponCode: h.couponCode || null,
       status: h.status === 'COMMITTED' ? 'paid' : 'holding',
-      amount: fromMinor(discountByPromotion.get(Number(h.promotionId)) || 0),
+      // The whole discount the customer gets: on this bill + paid back after completion.
+      amount: fromMinor(amountMinor + backMinor),
+      // New fields: of `amount`, what is on this bill and what goes back after completion.
+      onBill: fromMinor(amountMinor),
+      paidBack: fromMinor(backMinor),
       benefitType,
       scope: benefitType === 'cashback' ? 'cashback'
         : ITEM_BENEFITS.includes(benefitType) ? 'item'
@@ -1087,6 +1119,7 @@ async function customerPromotionSummary(bookingId) {
     };
   });
   const noneApplied = promotions.length > 0 && promotions.every((p) => p.applied === false);
+  const anyBack = promotions.some((p) => p.paidBack > 0);
 
   // Group the invoice lines by item so each item shows original → after discount.
   // A basket offer lists every line (the saving is shared across the order). A service,
@@ -1134,7 +1167,10 @@ async function customerPromotionSummary(bookingId) {
   const onlyCashback = cashbackHolds.length === holds.length && !totalMinor;
   return {
     state,
-    message: onlyCashback ? cashback.message : noneApplied ? CUSTOMER_MESSAGES.notApplied : CUSTOMER_MESSAGES[state],
+    message: onlyCashback ? cashback.message
+      : noneApplied ? CUSTOMER_MESSAGES.notApplied
+      : anyBack ? (completed ? CUSTOMER_MESSAGES.backDone : CUSTOMER_MESSAGES.backLater)
+      : CUSTOMER_MESSAGES[state],
     total: fromMinor(totalMinor),
     promotions,
     lines: shownLines,
@@ -1248,7 +1284,7 @@ async function stripePromoSnapshot(bookingId) {
       const shown =
         h.promotion &&
         (h.couponCode || ['public', 'private_code'].includes(h.promotion.visibility) || h.promotion.systemKey === 'referral');
-      const name = shown ? h.promotion.name : h.promotion ? 'Special discount' : null;
+      const name = shown ? customerPromotionName(h.promotion) : h.promotion ? 'Special discount' : null;
       if (name && !names.includes(name)) names.push(name);
       const code = normalizeCode(h.couponCode);
       if (code && !codes.includes(code)) codes.push(code);

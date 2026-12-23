@@ -29,7 +29,7 @@ const GBP = { currency: 'GBP', currencySymbol: '£' };
   assert.strictEqual(bill.status, 'Nothing more to pay');
   assert.strictEqual(
     bill.note,
-    'This offer was worth £89.00. A discount can only take off what is still to pay: £30.00 was paid at booking (minimum order £20.00 + service fee £10.00), so the discount is £69.00. The other £20.00 was already paid, so it goes back when the order is completed: £20.00 to your card.'
+    'Your £89.00 offer is applied. £69.00 comes off this bill. £30.00 was already paid at booking (minimum order £20.00 + service fee £10.00), so £20.00 of the offer goes back when the order is completed: £20.00 to your card.'
   );
   assert.deepStrictEqual(bill.offer, { worth: 89, applied: 69 });
 }
@@ -81,10 +81,23 @@ const GBP = { currency: 'GBP', currencySymbol: '£' };
 {
   const ps = buildPaymentSummaryForBooking('card', { ...GBP, laundrySubtotal: 25, serviceFee: 10, minimumOrderPayment: 20, driverTip: 0, discount: 5, creditAtBooking: 10 });
   const bill = buildInvoiceBill(ps, { offerWorth: 30, promotionDiscount: 5 });
-  assert.ok(/The other £25\.00 was already paid, so it goes back when the order is completed: £20\.00 to your card and £5\.00 to your credit\./.test(bill.note), bill.note);
+  assert.ok(/so £25\.00 of the offer goes back when the order is completed: £20\.00 to your card and £5\.00 to your credit\./.test(bill.note), bill.note);
   // Cancelled: the cancellation decides what goes back.
   const closed = buildInvoiceBill(ps, { offerWorth: 30, promotionDiscount: 5, closed: true });
   assert.ok(!/goes back/.test(closed.note), closed.note);
+}
+
+// Order 2316 (live, 23 Dec): card, laundry exactly the £25 minimum, £26.99 paid at booking,
+// referral "£20 off" priced at £0 on the bill: the note says it is applied and the £20 goes back.
+{
+  const ps = buildPaymentSummaryForBooking('card', { ...GBP, laundrySubtotal: 25, serviceFee: 1.99, minimumOrderPayment: 25, driverTip: 0, discount: 0 });
+  const bill = buildInvoiceBill(ps, { offerWorth: 20, promotionDiscount: 0 });
+  assert.strictEqual(bill.leftToPay, 0);
+  assert.strictEqual(
+    bill.note,
+    'Your £20.00 offer is applied. £26.99 was already paid at booking (minimum order £25.00 + service fee £1.99), so £20.00 of the offer goes back when the order is completed: £20.00 to your card.'
+  );
+  assert.ok(!/discount is £0\.00/.test(bill.note));
 }
 
 // Card laundry below the minimum: the minimum paid at booking is kept, shown as

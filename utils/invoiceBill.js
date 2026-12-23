@@ -139,11 +139,24 @@ function buildInvoiceBill(ps = {}, facts = {}) {
         round(paid.serviceFee) > 0 ? `service fee ${money(sym, paid.serviceFee)}` : null,
         round(paid.driverTip) > 0 ? `driver tip ${money(sym, paid.driverTip)}` : null,
       ].filter(Boolean);
-      notes.push(
-        `This offer was worth ${money(sym, worth)}. A discount can only take off what is still to pay: ` +
-        `${money(sym, paidAtBooking)} was paid at booking${parts.length ? ` (${parts.join(' + ')})` : ''}, ` +
-        `so the discount is ${money(sym, applied)}.${toCredit}`
-      );
+      const backTotal = round(cardBack + creditBack);
+      const paidText = `${money(sym, paidAtBooking)} was already paid at booking${parts.length ? ` (${parts.join(' + ')})` : ''}`;
+      if (backTotal > 0.009) {
+        // The whole offer is the customer's: part off this bill, the rest back after completion.
+        const lost = round(worth - applied - backTotal);
+        notes.push(
+          `Your ${money(sym, worth)} offer is applied. ` +
+          (applied > 0.009 ? `${money(sym, applied)} comes off this bill. ` : '') +
+          `${paidText}, so ${money(sym, backTotal)} of the offer goes back when the order is completed: ${backParts.join(' and ')}.` +
+          (lost > 0.009 ? ` The other ${money(sym, lost)} is more than the order and is not kept as credit.` : '')
+        );
+      } else {
+        notes.push(
+          `This offer was worth ${money(sym, worth)}. A discount can only take off what is still to pay: ` +
+          `${money(sym, paidAtBooking)} was paid at booking${parts.length ? ` (${parts.join(' + ')})` : ''}, ` +
+          `so the discount is ${money(sym, applied)}.`
+        );
+      }
     } else {
       notes.push(
         `This offer was worth ${money(sym, worth)}, more than this bill, so the discount is ${money(sym, applied)} ` +

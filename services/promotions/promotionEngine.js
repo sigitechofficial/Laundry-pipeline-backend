@@ -12,6 +12,7 @@
  *   6. Return adjustments + totals (minor units are authoritative)
  */
 
+const { customerPromotionName } = require('../../utils/promotionDisplayName');
 const { Op } = require('sequelize');
 const {
   promotion: Promotion,
@@ -397,7 +398,7 @@ async function evaluatePromotions(context, held = null) {
         ...adj,
         promotionId: entry.promotion.id,
         promotionVersionId: entry.promotion.currentVersionId || null,
-        promotionName: entry.promotion.name,
+        promotionName: customerPromotionName(entry.promotion),
         couponCode: entry.coupon?.code || null,
         couponCodeId: entry.coupon?.id || null,
       });
@@ -413,14 +414,14 @@ async function evaluatePromotions(context, held = null) {
     .filter((r) => r.reasons.some((x) => x.code === 'PROMOTION_MIN_SPEND_NOT_MET') && r.promotion.visibility === 'public')
     .map((r) => {
       const reason = r.reasons.find((x) => x.code === 'PROMOTION_MIN_SPEND_NOT_MET');
-      return { promotionId: r.promotion.id, promotionName: r.promotion.name, message: reason.reason, meta: reason.meta || null };
+      return { promotionId: r.promotion.id, promotionName: customerPromotionName(r.promotion), message: reason.reason, meta: reason.meta || null };
     });
 
   return {
     applied: resolution.applied.map((e) => ({
       promotionId: e.promotion.id,
       promotionVersionId: e.promotion.currentVersionId || null,
-      promotionName: e.promotion.name,
+      promotionName: customerPromotionName(e.promotion),
       benefitType: e.promotion.benefitType,
       couponCode: e.coupon?.code || null,
       couponCodeId: e.coupon?.id || null,
@@ -433,7 +434,7 @@ async function evaluatePromotions(context, held = null) {
     })),
     rejected: rejected.map((e) => ({
       promotionId: e.promotion.id,
-      promotionName: e.promotion.name,
+      promotionName: customerPromotionName(e.promotion),
       visibility: e.promotion.visibility,
       couponCode: e.coupon?.code || null,
       reasons: e.reasons,
