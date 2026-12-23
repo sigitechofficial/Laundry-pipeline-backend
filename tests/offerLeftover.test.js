@@ -73,3 +73,10 @@ const summary = ({ total, discount, totalPaid, creditUsed = 0 }) => ({
 }
 
 console.log(`offerLeftover.test.js passed${leftoverCreditBack ? '' : ' (credit part skipped: no DB config)'}`);
+
+// The "not applied" note on a bill paid at booking says where the money goes (card or credit), not "as credit" only.
+{
+  const src = require('fs').readFileSync(require('path').join(__dirname, '../services/promotions/bookingPromotionService.js'), 'utf8');
+  const m = src.match(/const NOT_APPLIED_PAID_AT_BOOKING = '([^']+)'/);
+  require('assert').ok(m && /to your card, or to your credit/.test(m[1]) && !/added as credit/.test(m[1]), 'paid-at-booking note names card and credit');
+}

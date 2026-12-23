@@ -343,7 +343,7 @@ async function releaseForBooking(bookingId, reason) {
 // ─── Invoice (Phase 3) ──────────────────────────────────────────────────────
 
 const PROMOTION_ADJUSTMENT_CLASSES = ['ITEM_PROMOTION', 'BASKET_PROMOTION', 'DELIVERY_PROMOTION'];
-const NOT_APPLIED_PAID_AT_BOOKING = 'Already covered by the amount paid at booking. The offer is added as credit when the order is completed.';
+const NOT_APPLIED_PAID_AT_BOOKING = 'Already covered by the amount paid at booking. That part is given back when the order is completed: to your card, or to your credit if credit paid for it.';
 const NOT_APPLIED_DEFAULT = 'This offer does not apply to the items on this order.';
 const roundMoney = (n) => fromMinor(toMinor(n));
 
