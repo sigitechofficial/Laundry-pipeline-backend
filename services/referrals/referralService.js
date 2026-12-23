@@ -115,7 +115,7 @@ async function createReferralPromotion(value, adminId) {
   const created = await promoAdmin.createPromotion({
     name,
     description: 'For a friend who joined with a referral code: money off their first order.',
-    internalNotes: 'Made by Referrals → Settings. Change it there, not here.',
+    internalNotes: 'Made by Refer a friend > Settings. Change it there, not here.',
     benefitType: 'basket_discount',
     discountMode: value.friendDiscountMode,
     discountValue: value.friendDiscountValue,
