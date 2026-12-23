@@ -169,6 +169,20 @@ const models = {
     cities: {},
 };
 
+// Refer a friend: the sign-in only hands a new account's code to linkReferral (tested in
+// tests/referralRules.test.js and tests/referral.e2e.test.js); a refused code never blocks it.
+const referralStub = {
+    links: [],
+    refuseWith: null,
+    async linkReferral(args) {
+        this.links.push(args);
+        if (this.refuseWith) throw new Error(this.refuseWith);
+        return { referral: { status: 'active' }, created: true };
+    },
+    async assertSignupCode() {},
+    async activateAfterSignup() { return null; },
+};
+
 const resetStub = {
     defaultPasswordReset: () => ({
         async reserveIssue(args) { record.codes.push(args); },
@@ -201,6 +215,7 @@ Module._load = ((originalLoad) => function load(request, parent, isMain) {
     }
     if (request.endsWith('/controllers/stripe') || (request === '../stripe' && parent && /Driver/.test(parent.filename))) return {};
     if (request === './guestAuthService') return {};
+    if (request.endsWith('/referrals/referralService')) return referralStub;
     return originalLoad.call(this, request, parent, isMain);
 })(Module._load);
 
@@ -353,6 +368,76 @@ async function run() {
         assert.equal(record.created[0].userTypeId, 2);
         assert.equal(record.created[0].signedFrom, 'google');
         assert.deepEqual(record.sessions.map((s) => s.userId), [record.created[0].id]);
+    }
+    {
+        // Refer a friend with Google / Apple: a friend's code sent with the sign-in that makes the
+        // account is linked to the new account (source signup, its device); an existing account
+        // signing in, or the "Information Missing" first call, links nothing; a code that does not
+        // work never blocks the sign-in (it can be added later in the app / website).
+        const quiet = console.warn;
+        console.warn = () => {};
+        try {
+            for (const [signedFrom, provider] of [['google', 'google.com'], ['apple', 'apple.com']]) {
+                resetDb([CUSTOMER_ME]);
+                referralStub.links = [];
+                referralStub.refuseWith = null;
+                const token = idToken({ provider, email: `ref-${signedFrom}@x.test`, uid: `uid-ref-${signedFrom}` });
+                if (signedFrom === 'google') {
+                    // First call without name / phone: no account yet, so no referral either.
+                    await rejectsHttp(socialLogin({ signedFrom, firebaseIdToken: token, referralCode: 'JDC7AK7Y8' }), 400);
+                    assert.deepEqual(referralStub.links, []);
+                }
+                const body = await callCustomerLogin({
+                    signedFrom, firebaseIdToken: token, firebaseProjectId: PRIMARY,
+                    firstName: 'Ref', lastName: 'Friend', phoneNum: '7400000066', countryCode: '+44',
+                    referralCode: ' JDC7AK7Y8 ',
+                });
+                assert.equal(body.status, '1', `${signedFrom}: signed in`);
+                const made = record.created[0];
+                assert.ok(made && made.verifiedAt, `${signedFrom}: account made, email already verified`);
+                assert.deepEqual(referralStub.links, [{ refereeId: made.id, code: 'JDC7AK7Y8', source: 'signup', deviceId: 'install-1' }], signedFrom);
+
+                // The same person signing in again with a code: an existing account, nothing linked.
+                referralStub.links = [];
+                const again = await socialLogin({ signedFrom, firebaseIdToken: token, firebaseProjectId: PRIMARY, referralCode: 'JDC7AK7Y8' });
+                assert.equal(again.type, 'success');
+                assert.deepEqual(referralStub.links, [], `${signedFrom}: existing account, no link`);
+            }
+
+            // Existing customer with a code: nothing linked.
+            resetDb([CUSTOMER_ME]);
+            referralStub.links = [];
+            const existing = await socialLogin({ signedFrom: 'google', firebaseIdToken: idToken(), firebaseProjectId: PRIMARY, referralCode: 'JDC7AK7Y8' });
+            assert.equal(existing.type, 'success');
+            assert.deepEqual(referralStub.links, []);
+
+            // No code: nothing linked.
+            resetDb([]);
+            await callCustomerLogin({
+                signedFrom: 'google', firebaseIdToken: idToken({ email: 'nocode@x.test', uid: 'uid-nocode' }), firebaseProjectId: PRIMARY,
+                firstName: 'No', lastName: 'Code', phoneNum: '7400000067', countryCode: '+44', referralCode: '   ',
+            });
+            assert.equal(record.created.length, 1);
+            assert.deepEqual(referralStub.links, []);
+
+            // A code that is refused (unknown, own code, referrals switched off): still signed in.
+            for (const reason of ['This referral code is not valid.', 'Referral offers are not running right now.']) {
+                resetDb([]);
+                referralStub.links = [];
+                referralStub.refuseWith = reason;
+                const body = await callCustomerLogin({
+                    signedFrom: 'google', firebaseIdToken: idToken({ email: 'bad@x.test', uid: 'uid-bad' }), firebaseProjectId: PRIMARY,
+                    firstName: 'Bad', lastName: 'Code', phoneNum: '7400000068', countryCode: '+44', referralCode: 'JDCZZZZZZ',
+                });
+                assert.equal(body.status, '1', `refused code (${reason}) never blocks the sign-in`);
+                assert.equal(record.created.length, 1);
+                assert.equal(referralStub.links.length, 1);
+                assert.ok(record.sessions.length >= 1);
+            }
+        } finally {
+            console.warn = quiet;
+            referralStub.refuseWith = null;
+        }
     }
     {
         // Through the real route handler: the ID token and the country code of the request reach the
