@@ -389,6 +389,52 @@ async function linkReferral({ refereeId, code: raw, source, deviceId = null, act
   }
 }
 
+/**
+ * A friend's code sent with a Google / Apple sign-in: link it when the sign-in made the account,
+ * and say what happened so the app / website can tell the customer. The code is optional, so
+ * this never throws and never blocks the sign-in.
+ * @returns {null | { code, added, status, offerLabel?, reason?, message }}
+ *   null = no code, or an existing account already linked to this code (nothing to say).
+ */
+async function signInCodeResult({ userId, code: raw, newAccount, deviceId = null }) {
+  const typed = String(raw ?? '').trim();
+  if (!typed || !userId) return null;
+  const code = rules.normalizeReferralCode(typed) || typed;
+  try {
+    if (!newAccount) {
+      const mine = await Referral.findOne({ where: { refereeId: userId }, attributes: ['id', 'code'] });
+      if (mine && mine.code === code) return null;
+      const reason = mine
+        ? 'You have already used a referral code.'
+        : 'You already have an account, and referral codes are added when an account is made.';
+      return {
+        code, added: false, status: 'not_added', reason,
+        message: `Referral code ${code} wasn't added. ${reason} If you haven't placed an order yet, you can add a friend's code in Refer a friend.`,
+      };
+    }
+    const { referral } = await linkReferral({ refereeId: userId, code, source: 'signup', deviceId });
+    if (referral.status === 'review') {
+      return {
+        code, added: true, status: 'review',
+        message: 'Thanks! Your referral code is being checked. The offer is ready once it is approved.',
+      };
+    }
+    const about = await describeCode(code).catch(() => null);
+    const offerLabel = about?.valid ? about.offerLabel : null;
+    return {
+      code, added: true, status: 'active', offerLabel,
+      message: offerLabel ? `Referral code added. ${offerLabel} is ready at checkout.` : 'Referral code added. Your offer is ready at checkout.',
+    };
+  } catch (err) {
+    const reason = err?.message || 'This referral code could not be added.';
+    console.warn(`[referrals] sign-in code not linked for user ${userId}: ${reason}`);
+    return {
+      code, added: false, status: 'not_added', reason,
+      message: `Referral code ${code} wasn't added. ${reason} Your account is ready, and the code is optional.`,
+    };
+  }
+}
+
 /** A sign-up confirmed (OTP): its referral starts now, after the checks. Never throws. */
 async function activateAfterSignup(userId, deviceId = null) {
   try {
@@ -1090,6 +1136,7 @@ module.exports = {
   ensureCode,
   isReferralCode,
   describeCode,
+  signInCodeResult,
   assertSignupCode,
   linkReferral,
   activateAfterSignup,

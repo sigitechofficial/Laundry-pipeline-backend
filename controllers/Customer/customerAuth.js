@@ -164,6 +164,8 @@ async function loginUser(req, res) {
             if (result.isGuest) {
                 output.message = "Guest session started";
             }
+            // Google / Apple with a friend's code: added or not, and why (shown by the app / website).
+            if (result.referral) output.data.referral = result.referral;
             return res.json(output);
         }
     }

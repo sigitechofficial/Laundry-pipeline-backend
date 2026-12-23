@@ -585,11 +585,14 @@ class CustomerAuthService {
                 ...(String(countryCode || '').trim() ? { countryCode: String(countryCode).trim() } : {})
             });
 
-            // Optional friend's referral code: best effort, a bad one never blocks the sign-in
-            // (it can be added later in the app while the customer has no order).
-            if (String(data.referralCode ?? '').trim()) {
-                await this._linkSignupReferral(createUser.id, String(data.referralCode).trim(), { deviceId: data.deviceId || null });
-            }
+            // Optional friend's referral code: a bad one never blocks the sign-in; the answer says
+            // whether it was added and why not, for the app / website to show.
+            const referral = await referralService.signInCodeResult({
+                userId: createUser.id,
+                code: data.referralCode,
+                newAccount: true,
+                deviceId: data.deviceId || null,
+            });
 
             // Send welcome email for social signup
             try {
@@ -643,7 +646,8 @@ class CustomerAuthService {
                 accessToken: accessToken,
                 isGuest: false,
                 zoneId: zoneData ? zoneData.id : null,
-                zoneName: zoneData ? zoneData.name : null
+                zoneName: zoneData ? zoneData.name : null,
+                ...(referral ? { referral } : {}),
             };
         }
 
@@ -744,13 +748,21 @@ class CustomerAuthService {
             // Zone lookup (optional — skipped if lat/lng not provided)
             const zoneData = (lat && lng) ? await findZoneByCoords(lat, lng) : null;
 
+            // A friend's code sent with the sign-in of an existing account is not added; say so.
+            const referral = await referralService.signInCodeResult({
+                userId: socialUserFind.id,
+                code: data.referralCode,
+                newAccount: false,
+            });
+
             return {
                 type: 'success',
                 userData: socialUserFind,
                 accessToken,
                 isGuest: false,
                 zoneId: zoneData ? zoneData.id : null,
-                zoneName: zoneData ? zoneData.name : null
+                zoneName: zoneData ? zoneData.name : null,
+                ...(referral ? { referral } : {}),
             };
         }
 
