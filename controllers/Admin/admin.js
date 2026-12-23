@@ -156,7 +156,7 @@ async function getAllCustomers(req, res) {
    * Customers Count
 */
 async function customerCount(req, res) {
-        const outObj = await customerService.getCustomerCount();
+        const outObj = await customerService.getCustomerCount(req.scopedZoneId);
         return ResponseHelper.success(res, "All Customer Count", outObj);
 }
 
@@ -264,7 +264,7 @@ async function updateShopAssignmentPolicy(req, res) {
  *  Drivers Count
 */
 async function countTotalDrivers(req, res) {
-        const outObj = await driverService.getDriverCount();
+        const outObj = await driverService.getDriverCount(req.scopedZoneId);
         return ResponseHelper.success(res, "All Counts Fetched", outObj);
 }
 
@@ -275,7 +275,7 @@ async function countTotalDrivers(req, res) {
 async function allDriverMiniDetails(req, res) {
         // ?includeInactive=1 → directory view (blocked drivers included, with status)
         const includeInactive = ['1', 'true'].includes(String(req.query.includeInactive || '').toLowerCase());
-        const driversWithBookingCounts = await driverService.getAllDriversWithStats({ includeInactive });
+        const driversWithBookingCounts = await driverService.getAllDriversWithStats({ includeInactive, zoneId: req.scopedZoneId });
         return ResponseHelper.success(res, "Drivers Details fetched", driversWithBookingCounts);
 }
 
@@ -710,7 +710,7 @@ async function getAdminEmployess(req, res) {
 
     // ?includeInactive=1 → directory view (deactivated staff included, with status)
     const includeInactive = ['1', 'true'].includes(String(req.query.includeInactive || '').toLowerCase());
-    const adminEmployees = await employeeManagementService.getAdminEmployees({ includeInactive });
+    const adminEmployees = await employeeManagementService.getAdminEmployees({ includeInactive, zoneId: req.scopedZoneId });
 
     return ResponseHelper.success(res, "Admin Employees", adminEmployees);
 
@@ -724,7 +724,7 @@ async function addEmployee(req, res) {
     const adminId = req.user.id;
     await staffGuard.assertCanAssignRole(req.adminAuthz, roleId);
     const data = { ...req.body };
-    const result = await employeeManagementService.addEmployee(data, adminId);
+    const result = await employeeManagementService.addEmployee(data, adminId, req.scopedZoneId);
     return ResponseHelper.success(res, "Employee Added Successfully", result);
 }
 
@@ -736,7 +736,7 @@ async function updateEmployee(req, res) {
     const { firstName, lastName, email, phoneNum, roleId, updatePassword, employeeId } = req.body;
     await staffGuard.assertCanEditAccount(req.adminAuthz, req.user.id, employeeId, { nextRoleId: roleId });
     const data = { ...staffGuard.cleanStaffFields(req.body), employeeId, updatePassword };
-    const result = await employeeManagementService.updateEmployee(data);
+    const result = await employeeManagementService.updateEmployee(data, req.scopedZoneId);
     return ResponseHelper.success(res, "Employee Updated Successfully", result);
 }
 
@@ -909,7 +909,7 @@ async function deleteAgentEmployee(req, res) {
  * List agents pending admin approval
  */
 async function getPendingAgents(req, res) {
-    const agents = await agentApprovalService.getPendingAgents();
+    const agents = await agentApprovalService.getPendingAgents(req.scopedZoneId);
     return ResponseHelper.success(res, "Pending agents fetched", { agents });
 }
 
@@ -946,7 +946,7 @@ async function createShopVisit(req, res) {
 }
 
 async function getRejectedAgents(req, res) {
-    const agents = await agentApprovalService.getRejectedAgents();
+    const agents = await agentApprovalService.getRejectedAgents(req.scopedZoneId);
     return ResponseHelper.success(res, "Rejected agents fetched", { agents });
 }
 
@@ -1263,7 +1263,7 @@ async function deleteFeature(req, res) {
 */
 async function getShopInformation(req, res) {
 
-        const outObj = await shopManagementService.getShopInformation();
+        const outObj = await shopManagementService.getShopInformation(req.scopedZoneId);
         return ResponseHelper.success(res, "Shops Information Fetched", outObj);
 
 }
@@ -1340,7 +1340,7 @@ async function getShopEmployees(req, res) {
  * Get All Employees with Shop Information
  */
 async function getAllEmployeesWithShopInfo(req, res) {
-    const result = await shopManagementService.getAllEmployeesWithShopInfo();
+    const result = await shopManagementService.getAllEmployeesWithShopInfo(req.scopedZoneId);
     return ResponseHelper.success(res, "All Employees with Shop Information Fetched", result);
 }
 
@@ -1854,6 +1854,16 @@ async function validateLondonPostcode(req, res) {
 
 async function getZones(req, res) {
     const shapedZones = await zoneManagementService.getZones();
+    if (req.scopedZoneId) {
+        // Zone staff: their own zone, and totals for it alone.
+        const zones = shapedZones.zones.filter((z) => Number(z.id) === Number(req.scopedZoneId));
+        Object.assign(shapedZones, {
+            zones,
+            totalZones: zones.length,
+            totalCities: zones.length,
+            totalShops: zones.reduce((sum, z) => sum + (z.shopCount || 0), 0),
+        });
+    }
     return ResponseHelper.success(res, "All Zones Fetched Successfully", shapedZones);
 }
 

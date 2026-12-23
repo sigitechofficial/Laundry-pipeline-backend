@@ -202,6 +202,12 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: true,
       defaultValue: null,
     },
+    // Admin-panel staff with a one-zone role: the zone they work in (services/Admin/staffZoneService.js).
+    adminZoneId: {
+      type: DataTypes.INTEGER,
+      allowNull: true,
+      defaultValue: null,
+    },
     // Customer's own refer-a-friend code (services/referrals/referralService.js); made on first use.
     referralCode: {
       type: DataTypes.STRING(16),

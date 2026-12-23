@@ -19,7 +19,7 @@ const FLAGS = ['create', 'read', 'update', 'delete'];
 const PROTECTED_USER_FIELDS = Object.freeze([
     'id', 'classifiedAsId', 'userTypeId', 'deletedAt', 'verifiedAt', 'signedFrom',
     'createdVia', 'createdByUserId', 'stripeCustomerId', 'defaultPaymentMethodId',
-    'dvToken', 'password',
+    'dvToken', 'password', 'adminZoneId',
 ]);
 
 function cleanStaffFields(body = {}) {

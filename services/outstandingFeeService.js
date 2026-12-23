@@ -782,12 +782,14 @@ async function waiveFee(feeId, { adminId, reason }) {
 }
 
 /** Admin ledger list with filters and paging. */
-async function adminList({ status, customerId, shopId, feeType, search, page = 1, limit = 20, exportAll = false } = {}) {
+async function adminList({ status, customerId, shopId, feeType, search, zoneId, page = 1, limit = 20, exportAll = false } = {}) {
   return guarded('adminList', async () => {
     await warmCurrencySymbols();
     const where = {};
     if (status) where.status = status;
     if (feeType) where.feeType = feeType;
+    // Zone staff: fees from orders in their zone, in the list and in the totals.
+    if (zoneId) where.zoneId = Number(zoneId);
     if (customerId) where.customerId = Number(customerId);
     if (shopId) where[Op.or] = [{ sourceShopId: Number(shopId) }, { collectedShopId: Number(shopId) }];
     if (search) {
@@ -819,6 +821,7 @@ async function adminList({ status, customerId, shopId, feeType, search, page = 1
     });
     const totals = await db.customerOutstandingFee.findAll({
       attributes: ['status', 'currency', [db.sequelize.fn('SUM', db.sequelize.col('amount')), 'amount'], [db.sequelize.fn('COUNT', db.sequelize.col('id')), 'count']],
+      ...(zoneId ? { where: { zoneId: Number(zoneId) } } : {}),
       group: ['status', 'currency'],
       raw: true,
     });

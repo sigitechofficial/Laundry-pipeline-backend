@@ -1,5 +1,6 @@
 require('dotenv').config();
-const { users, permissions, features, zone, roles } = require('../models');
+const { users, permissions, features, roles } = require('../models');
+const { staffZoneOf } = require('../services/Admin/staffZoneService');
 const {
     resolveAdminFeatureKey,
     isSessionAllowlisted,
@@ -81,11 +82,7 @@ const defaultDeps = {
         };
     },
     async loadZoneIdForAdmin(userId) {
-        const row = await zone.findOne({
-            where: { zoneAdminId: userId },
-            attributes: ['id'],
-        });
-        return parseZoneId(row?.id);
+        return (await staffZoneOf(userId))?.id ?? null;
     },
     async loadFeatureIdByKey(featureKey) {
         const cachedMap = cacheGet(featureKeyCache, 'map', FEATURE_CACHE_TTL_MS);
@@ -169,18 +166,21 @@ function createCheckPermission(overrides = {}) {
                 cacheSet(userRoleCache, String(userId), userData);
             }
 
-            const jwtZoneId = parseZoneId(req.user?.zoneId);
-            let zoneId = jwtZoneId;
+            // The saved role and zone win over the ones in the token, so a change by the
+            // admin applies without the staff member signing in again.
+            let zoneId = parseZoneId(req.user?.zoneId);
             const roleScope = normalizeRoleScope(
-                req.user?.roleScope || userData.roleScope,
+                userData.roleScope || req.user?.roleScope,
                 userData.roleId
             );
             if (
-                !isPlatformAdmin(userData.classifiedAsId) &&
-                !zoneId &&
+                Number(userData.classifiedAsId) === CLASSIFIED_AS.ADMIN_EMPLOYEE &&
                 roleScope === ROLE_SCOPE.ZONE
             ) {
-                zoneId = await deps.loadZoneIdForAdmin(userData.id);
+                if (userData.zoneId === undefined) {
+                    userData.zoneId = await deps.loadZoneIdForAdmin(userData.id);
+                }
+                zoneId = userData.zoneId;
             }
 
             req.adminAuthz = {

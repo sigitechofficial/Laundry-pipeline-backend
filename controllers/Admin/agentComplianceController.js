@@ -83,11 +83,11 @@ exports.updateFailReason = async (req, res) => {
 };
 
 exports.getGeofenceOverrideReport = async (req, res) => {
-  const data = await complianceReportService.getGeofenceOverrideAggregates(req.query);
+  const data = await complianceReportService.getGeofenceOverrideAggregates(req.query, req.scopedZoneId);
   return ResponseHelper.success(res, 'Geofence override report', data);
 };
 
 exports.listComplianceEvents = async (req, res) => {
-  const data = await complianceReportService.listComplianceEvents(req.query);
+  const data = await complianceReportService.listComplianceEvents(req.query, req.scopedZoneId);
   return ResponseHelper.success(res, 'Compliance events fetched', data);
 };

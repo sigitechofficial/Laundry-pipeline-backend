@@ -233,10 +233,17 @@ class CustomerService {
      * Get customer count statistics
      * @returns {Object} Customer count metrics
      */
-    async getCustomerCount() {
+    async getCustomerCount(zoneId = null) {
+            // Zone staff: the same customers their list shows.
+            const zoneSql = customerZoneExistsSql(zoneId, {
+                bookings: tableName(booking),
+                addresses: tableName(addressDb),
+            });
+            const inZone = zoneSql ? { [Op.and]: [sequelize.literal(zoneSql)] } : {};
             const customerCount = await users.count({
                 where: {
-                    userTypeId: 2
+                    userTypeId: 2,
+                    ...inZone
                 }
             });
 
@@ -246,6 +253,7 @@ class CustomerService {
             const recentCustomer = await users.count({
                 where: {
                     userTypeId: 2,
+                    ...inZone,
                     createdAt: {
                         [Op.gte]: fourDayAgo
                     }
@@ -255,7 +263,8 @@ class CustomerService {
             const activeUser = await users.count({
                 where: {
                     status: true,
-                    userTypeId: 2
+                    userTypeId: 2,
+                    ...inZone
                 }
             });
 
@@ -264,6 +273,7 @@ class CustomerService {
                     'customerId',
                     [sequelize.fn('COUNT', sequelize.col('customerId')), 'RepeatingCustomerCount']
                 ],
+                ...(zoneSql ? { where: { zoneId } } : {}),
                 group: ['customerId'],
                 having: sequelize.literal('COUNT(customerId) > 1'),
                 order: [[sequelize.fn('COUNT', sequelize.col('customerId')), 'DESC']],

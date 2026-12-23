@@ -287,9 +287,12 @@ async function adminCustomerSearch(req, res) {
   const term = String(req.query.q || '').trim().replace(/[%_]/g, '').slice(0, 60);
   if (term.length < 2) return ResponseHelper.success(res, 'Customers', { customers: [] });
   const like = `%${term}%`;
+  // Zone staff find the customers of their zone, as in the customer list.
+  const zoneSql = require('../utils/adminListFilters').customerZoneExistsSql(req.scopedZoneId);
   const rows = await users.findAll({
     where: {
       userTypeId: 2,
+      ...(zoneSql ? { [Op.and]: [literal(zoneSql)] } : {}),
       [Op.or]: [
         { firstName: { [Op.like]: like } },
         { lastName: { [Op.like]: like } },
