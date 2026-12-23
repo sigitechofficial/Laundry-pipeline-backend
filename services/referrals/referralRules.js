@@ -77,6 +77,26 @@ function wholeNumber(value, field, label, min, max, { optional = false } = {}) {
 }
 
 /**
+ * The checks that send a referral to an admin before it counts (Settings → "Check before a
+ * referral counts"). Older settings saved none of this: every check on.
+ */
+const REVIEW_CHECKS = ['same_phone', 'same_email', 'same_device', 'same_address'];
+
+/** The checks that are on: null (older settings) = all; '' or [] = none. */
+function parseReviewChecks(raw) {
+  if (raw == null) return [...REVIEW_CHECKS];
+  const list = Array.isArray(raw) ? raw : String(raw).split(',');
+  const want = new Set(list.map((k) => String(k).trim()).filter(Boolean));
+  return REVIEW_CHECKS.filter((k) => want.has(k));
+}
+
+/** Only the flags whose check is on. */
+function applyReviewChecks(flags, checks) {
+  const on = new Set(parseReviewChecks(checks));
+  return (flags || []).filter((f) => on.has(f));
+}
+
+/**
  * Check the admin's Referral settings. Throws SettingsError (message + field).
  * @returns {{ value: object, warnings: string[] }}
  */
@@ -98,6 +118,14 @@ function validateSettings(input = {}) {
   const rewardMaxPerReferrer = wholeNumber(input.rewardMaxPerReferrer, 'rewardMaxPerReferrer', 'Most rewards one customer can earn', 1, LIMITS.maxRewardsPerReferrer, { optional: true });
   const rewardExpiryDays = wholeNumber(input.rewardExpiryDays, 'rewardExpiryDays', 'Days before the reward credit expires', 1, LIMITS.maxRewardExpiryDays, { optional: true });
   const changeNote = blank(input.changeNote) ? null : String(input.changeNote).trim().slice(0, 500);
+  // Left out = keep the current checks (older admin panels do not send it).
+  let reviewChecks;
+  if (input.reviewChecks !== undefined && input.reviewChecks !== null) {
+    const list = Array.isArray(input.reviewChecks) ? input.reviewChecks : String(input.reviewChecks).split(',');
+    const unknown = list.map((k) => String(k).trim()).filter((k) => k && !REVIEW_CHECKS.includes(k));
+    if (unknown.length) throw new SettingsError(`Unknown check: ${unknown.join(', ')}`, 'reviewChecks');
+    reviewChecks = parseReviewChecks(list);
+  }
 
   const warnings = [];
   if (mode === 'amount' && (friendMinOrder == null || friendMinOrder < friendDiscountValue)) {
@@ -107,6 +135,9 @@ function validateSettings(input = {}) {
     warnings.push('A large percentage with no "most a friend can save" can give a lot off a big first order.');
   }
   if (enabled && rewardAmount === 0) warnings.push('The inviter gets nothing: only the friend saves.');
+  if (reviewChecks && reviewChecks.length === 0) {
+    warnings.push('Review is off: a friend on the inviter\'s own phone, number, email or address gets the offer and the inviter gets the reward without an admin check.');
+  }
 
   return {
     value: {
@@ -120,6 +151,7 @@ function validateSettings(input = {}) {
       rewardMaxPerReferrer,
       rewardExpiryDays,
       changeNote,
+      ...(reviewChecks !== undefined ? { reviewChecks } : {}),
     },
     warnings,
   };
@@ -311,6 +343,9 @@ module.exports = {
   normalizeEmail,
   sameAddress,
   riskFlags,
+  REVIEW_CHECKS,
+  parseReviewChecks,
+  applyReviewChecks,
   flagText,
   parseFlags,
   friendDisplayName,

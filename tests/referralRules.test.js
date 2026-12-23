@@ -154,4 +154,23 @@ assert.throws(() => rules.validateSettings({ ...good, rewardAmount: -1 }), /0 or
   assert.strictEqual(tooMuch.promotionShopShare, 0, 'never below 0');
 }
 
+// Review checks (Settings → "Check before a referral counts").
+{
+  assert.deepStrictEqual(rules.parseReviewChecks(null), ['same_phone', 'same_email', 'same_device', 'same_address'], 'older settings: all on');
+  assert.deepStrictEqual(rules.parseReviewChecks(''), [], 'review off');
+  assert.deepStrictEqual(rules.parseReviewChecks('same_device, same_phone'), ['same_phone', 'same_device']);
+  assert.deepStrictEqual(rules.parseReviewChecks(['same_address', 'bogus']), ['same_address']);
+  assert.deepStrictEqual(rules.applyReviewChecks(['same_device', 'same_email'], 'same_email'), ['same_email']);
+  assert.deepStrictEqual(rules.applyReviewChecks(['same_device'], ''), []);
+  assert.deepStrictEqual(rules.applyReviewChecks(['same_device'], null), ['same_device']);
+  const base = { enabled: true, friendDiscountMode: 'amount', friendDiscountValue: 10, friendMinOrder: 20, friendValidDays: 30, rewardAmount: 5 };
+  assert.ok(!('reviewChecks' in rules.validateSettings(base).value), 'left out = keep the current checks');
+  const off = rules.validateSettings({ ...base, reviewChecks: [] });
+  assert.deepStrictEqual(off.value.reviewChecks, []);
+  assert.ok(off.warnings.some((w) => /^Review is off/.test(w)));
+  assert.deepStrictEqual(rules.validateSettings({ ...base, reviewChecks: ['same_device'] }).value.reviewChecks, ['same_device']);
+  assert.ok(!rules.validateSettings({ ...base, reviewChecks: ['same_device'] }).warnings.some((w) => /Review is off/.test(w)));
+  assert.throws(() => rules.validateSettings({ ...base, reviewChecks: ['same_shoe'] }), (e) => e.field === 'reviewChecks' && /Unknown check: same_shoe/.test(e.message));
+}
+
 console.log('referralRules tests passed');
