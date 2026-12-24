@@ -154,6 +154,13 @@ settings.getBoolean = async (key) => (key === 'driverRoundEnabled' ? roundsOn : 
 
     // A gets collected: B is live ("You're next"), C may now watch ("nearly with you"), D still waits.
     await setStatus(a, 5);
+    // At A's door: B keeps the van where it stands (no vanishing at every stop), told why.
+    r = await round.getRound(actor);
+    assert.strictEqual(list(r), 'A:arrived:0 B:waiting:1 C:waiting:2 D:waiting:3');
+    assert.strictEqual(queue(b).seesDriver, true);
+    assert.strictEqual(queue(b).driverAtStop, true);
+    assert.strictEqual(loc(b).lat, 51.5, 'last position kept');
+    assert.strictEqual(queue(c).seesDriver, false);
     await setStatus(a, 7);
     r = await round.getRound(actor);
     assert.strictEqual(list(r), 'B:live:0 C:waiting:1 D:waiting:2');

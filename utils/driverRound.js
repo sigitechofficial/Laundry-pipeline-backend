@@ -190,9 +190,11 @@ function describeRound(stops, {
       ? windowFor(arrival, stop, index)
       : null;
     const slotTo = ms(stop.slotTo);
-    // The van is shown only while the driver is really heading to the first stop, and only to
-    // customers whose own trip has started (a planned stop has no live map yet).
-    const driving = open[0].phase === PHASE.ON_THE_WAY;
+    // The van is shown while the driver is heading to the first stop or standing at it (the van
+    // stays where it is instead of vanishing at every address), and only to customers whose own
+    // trip has started (a planned stop has no live map yet).
+    const atStop = open[0].phase === PHASE.ARRIVED;
+    const driving = open[0].phase === PHASE.ON_THE_WAY || atStop;
     const seesDriver = state === STATE.LIVE
       || (state === STATE.WAITING && driving && stop.phase === PHASE.ON_THE_WAY && index < seeing);
     return {
@@ -201,6 +203,7 @@ function describeRound(stops, {
       phase: stop.phase,
       state,
       seesDriver,
+      driverAtStop: seesDriver && state === STATE.WAITING && atStop,
       stopsBefore: index,
       arrivalAt: arrival,
       windowFrom: window ? window.from : null,
@@ -226,6 +229,8 @@ function customerView(entry, timeZone) {
     late,
     // Apps before this field hide the van for every waiting customer, as they always did.
     seesDriver: Boolean(entry.seesDriver),
+    // Watching, and the driver is at the address before theirs: the van stands still there.
+    driverAtStop: Boolean(entry.driverAtStop),
   };
 }
 
@@ -261,7 +266,7 @@ function waitingMessage(view, leg) {
 function followingMessage(view, leg) {
   if (!view || view.state !== STATE.WAITING || view.seesDriver !== true) return null;
   return {
-    title: 'Your driver is nearly with you',
+    title: view.stopsBefore <= 1 ? 'Your driver is nearly with you' : 'Follow your driver live',
     body: `${leg === 'delivery' ? 'Your laundry is on its way' : 'We are coming to collect your laundry'}: ${stopsText(view.stopsBefore)}. You can follow your driver live in the app.${view.window ? ` Expected ${view.window}.` : ''}`,
   };
 }
