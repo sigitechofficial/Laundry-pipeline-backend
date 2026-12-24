@@ -408,10 +408,21 @@ const DEFINITIONS = {
     type: "boolean",
     label: "Live tracking: show stops before the customer",
     description:
-      "When a driver has several stops, only the customer they are heading to sees the van and an exact ETA. The others see how many stops are before them and a time window. Off = every customer of a started trip sees the van.",
+      "When a driver has several stops, the customer they are heading to sees the van and an exact ETA; the next ones see the van too (see \"customers who see the van\"). The others see how many stops are before them and a time window. Off = every customer of a started trip sees the van.",
     group: "live_tracking",
     envKey: "DRIVER_ROUND_ENABLED",
     defaultValue: true,
+  },
+  driverRoundVanStops: {
+    type: "integer",
+    label: "Live tracking: customers who see the van",
+    description:
+      "How many customers of a driver's round can watch the van on the map, counting the one the driver is heading to. 1 = only that customer. 2 = also the next one (they see the van and how many stops come first, never the road to the other address). Customers after them see how many stops are before them and a time window.",
+    group: "live_tracking",
+    envKey: "DRIVER_ROUND_VAN_STOPS",
+    defaultValue: 2,
+    min: 1,
+    max: 10,
   },
   driverRoundMinutesPerStop: {
     type: "integer",

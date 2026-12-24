@@ -5,7 +5,7 @@
 const assert = require('assert');
 const {
   phaseOf, openStops, orderAfterSettingOff, orderAsAsked, describeRound, customerView,
-  hidesDriver, windowText, waitingMessage,
+  hidesDriver, hidesRoute, windowText, waitingMessage, followingMessage,
 } = require('../utils/driverRound');
 
 const MIN = 60 * 1000;
@@ -38,7 +38,7 @@ assert.strictEqual(windowText(out[3], 'Asia/Karachi'), '16:30 to 17:20', "the or
 assert.ok(out[3].windowFrom <= out[3].arrivalAt && out[3].arrivalAt <= out[3].windowTo);
 
 // The customer gets counts and times only.
-assert.deepStrictEqual(Object.keys(customerView(out[3])).sort(), ['late', 'state', 'stopsBefore', 'window', 'windowFrom', 'windowTo']);
+assert.deepStrictEqual(Object.keys(customerView(out[3])).sort(), ['late', 'seesDriver', 'state', 'stopsBefore', 'window', 'windowFrom', 'windowTo']);
 assert.ok(hidesDriver(customerView(out[3])));
 assert.ok(!hidesDriver(customerView(out[0])));
 assert.ok(!hidesDriver(null), 'outside a round nothing is hidden');
@@ -104,5 +104,58 @@ assert.strictEqual(waitingMessage(customerView(describeRound(round, { now, route
 assert.strictEqual(waitingMessage({ state: 'waiting', stopsBefore: 3 }, 'delivery').body,
   'Your laundry is on its way: 3 stops before you.');
 assert.strictEqual(waitingMessage({ state: 'live', stopsBefore: 0 }, 'pickup'), null);
+
+// ── Who sees the van (driverRoundVanStops) ──────────────────────────────────
+const sees = (entries) => entries.map((e) => `${e.bookingId}:${e.seesDriver ? 'van' : '-'}`).join(' ');
+// Four trips in one slot, all set off to. Default before this setting: only the first.
+const four = [going(1, 0), going(2, 1), going(3, 2), going(4, 3)];
+assert.strictEqual(sees(describeRound(four, { now })), '1:van 2:- 3:- 4:-', 'old behaviour without the setting');
+// 2: the one the driver is heading to and the next one.
+out = describeRound(four, { now, vanStops: 2 });
+assert.strictEqual(states(out), '1:live:0 2:waiting:1 3:waiting:2 4:waiting:3', 'states do not change: old apps keep hiding the van');
+assert.strictEqual(sees(out), '1:van 2:van 3:- 4:-');
+assert.ok(out[1].windowFrom != null, 'the next customer still gets a time window, not the live ETA');
+// 4 (or more than the stops): everyone in the round, still with their stop count.
+assert.strictEqual(sees(describeRound(four, { now, vanStops: 4 })), '1:van 2:van 3:van 4:van');
+assert.strictEqual(sees(describeRound(four, { now, vanStops: 10 })), '1:van 2:van 3:van 4:van');
+// Nonsense values count as 1.
+assert.strictEqual(sees(describeRound(four, { now, vanStops: 0 })), '1:van 2:- 3:- 4:-');
+assert.strictEqual(sees(describeRound(four, { now, vanStops: 'x' })), '1:van 2:- 3:- 4:-');
+assert.strictEqual(sees(describeRound(four, { now, vanStops: -3 })), '1:van 2:- 3:- 4:-');
+// A planned stop (status 3: no live map yet) never sees it, and the count goes by position.
+assert.strictEqual(sees(describeRound([going(1, 0), stop(2, 1), going(3, 2)], { now, vanStops: 2 })), '1:van 2:- 3:-');
+assert.strictEqual(sees(describeRound([going(1, 0), stop(2, 1), going(3, 2)], { now, vanStops: 3 })), '1:van 2:- 3:van');
+// Driver not on the way yet (first stop only planned): nobody.
+assert.strictEqual(sees(describeRound([stop(1, 0), going(2, 1)], { now, vanStops: 3 })), '1:- 2:-');
+// Driver at the first address: the van is parked at someone's door, the next one waits.
+out = describeRound([stop(1, 0, there), going(2, 1, { startedAt: new Date(now - 10 * MIN) })], { now, vanStops: 3 });
+assert.strictEqual(sees(out), '1:- 2:-');
+// Set off from there: the next one is now live.
+out = describeRound([stop(1, 0, there), going(2, 1, { startedAt: new Date(now) }), going(3, 2)], { now, vanStops: 2 });
+assert.strictEqual(states(out), '2:live:0 3:waiting:1');
+assert.strictEqual(sees(out), '2:van 3:van');
+
+// What the customer's map may show.
+out = describeRound(four, { now, vanStops: 2 });
+const v0 = customerView(out[0], 'Europe/London');
+const v1 = customerView(out[1], 'Europe/London');
+const v2 = customerView(out[2], 'Europe/London');
+assert.strictEqual(v1.seesDriver, true);
+assert.strictEqual(v2.seesDriver, false);
+assert.ok(!hidesDriver(v0) && !hidesRoute(v0), 'the current stop: van and road');
+assert.ok(!hidesDriver(v1) && hidesRoute(v1), 'the next one: van, but not the road to the other door');
+assert.ok(hidesDriver(v2) && hidesRoute(v2), 'later ones: neither');
+assert.ok(!hidesRoute(null), 'outside a round the road is shown');
+assert.ok(hidesDriver({ state: 'next' }) && hidesRoute({ state: 'next' }));
+assert.ok(hidesDriver({ state: 'waiting', stopsBefore: 1 }), 'an old server view without the field: hidden as before');
+assert.ok(!hidesDriver({ state: 'arrived' }) && !hidesRoute({ state: 'arrived' }));
+
+// The push for someone who can now watch.
+assert.strictEqual(followingMessage(v1, 'pickup').title, 'Your driver is nearly with you');
+assert.ok(followingMessage(v1, 'pickup').body.startsWith('We are coming to collect your laundry: 1 stop before you. You can follow your driver live in the app.'));
+assert.ok(followingMessage(customerView(out[1], 'Europe/London'), 'delivery').body.startsWith('Your laundry is on its way: 1 stop before you.'));
+assert.strictEqual(followingMessage(v2, 'pickup'), null, 'cannot watch: no such push');
+assert.strictEqual(followingMessage(v0, 'pickup'), null, 'the current stop gets "Driver on the way" instead');
+assert.strictEqual(followingMessage(null, 'pickup'), null);
 
 console.log('driverRound: OK');

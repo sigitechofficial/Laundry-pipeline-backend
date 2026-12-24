@@ -114,6 +114,11 @@ async function readBest(bookingId, { withRoute = false } = {}) {
     const bestAt = best ? Number(best.location && best.location.updatedAt) || 0 : -1;
     if (!best || at > bestAt) best = r;
   }
+  // No position anywhere yet: the meta (round words) of whichever project has one.
+  if (best && !best.meta) {
+    const withMeta = reads.find((r) => r && r.meta);
+    if (withMeta) best = { ...best, meta: withMeta.meta };
+  }
   return best;
 }
 
@@ -127,21 +132,71 @@ function statusLabel(statusId) {
   }
 }
 
-function shape(row, { node, destination, agent }) {
+/** What the order's customer is told while other stops come first; null outside a round. */
+function roundOf(node) {
+  const q = node && node.meta && node.meta.queue;
+  if (!q || typeof q !== 'object' || !q.state) return null;
+  return {
+    state: String(q.state),
+    stopsBefore: Number(q.stopsBefore) || 0,
+    window: q.window || null,
+    late: q.late === true,
+    seesDriver: q.seesDriver === true,
+  };
+}
+
+function shape(row, { node, destination, agent, elsewhere = null }) {
   const statusId = Number(row.bookingStatusId);
   const leg = legForStatus(statusId);
-  const fix = cleanFix(node && node.location);
+  const started = statusId === ACTIVE_STATUS_PICKUP || statusId === ACTIVE_STATUS_DELIVERY;
+  let fix = cleanFix(node && node.location);
+  if (fix && node.location.via != null) fix.viaBookingId = Number(node.location.via) || null;
+  // Staff see the driver wherever they are: with other stops first, this trip's own node has
+  // no position (only the stop the driver is heading to gets one).
+  if (!fix && started && elsewhere) fix = elsewhere;
   return {
     bookingId: row.id,
     orderTrackId: row.orderTrackId,
     bookingStatusId: statusId,
     statusLabel: statusLabel(statusId),
     leg,
-    started: statusId === ACTIVE_STATUS_PICKUP || statusId === ACTIVE_STATUS_DELIVERY,
+    started,
     driver: { id: driverIdFor(row) || null, ...agent },
     destination,
     location: fix,
+    round: roundOf(node),
   };
+}
+
+/** The driver's other trips under way (they may be heading to one of them first). */
+async function otherTripsOf(driverId, bookingId) {
+  if (!driverId) return [];
+  return booking.findAll({
+    attributes: ['id', 'orderTrackId'],
+    where: {
+      id: { [Op.ne]: bookingId },
+      [Op.or]: [
+        { bookingStatusId: ACTIVE_STATUS_PICKUP, driverId },
+        { bookingStatusId: ACTIVE_STATUS_DELIVERY, deliveryDriverId: driverId },
+        { bookingStatusId: ACTIVE_STATUS_DELIVERY, deliveryDriverId: null, driverId },
+      ],
+    },
+    order: [['id', 'DESC']],
+    limit: 10,
+  });
+}
+
+/** The newest position the driver sent under any of these trips, marked with where it came from. */
+function newestOf(candidates) {
+  let best = null;
+  for (const { trip, node } of candidates) {
+    const fix = cleanFix(node && node.location);
+    if (!fix) continue;
+    if (!best || (fix.updatedAt || 0) > (best.updatedAt || 0)) {
+      best = { ...fix, viaBookingId: trip.id, viaOrderTrackId: trip.orderTrackId || null };
+    }
+  }
+  return best;
 }
 
 /**
@@ -165,7 +220,14 @@ async function getBookingTracking(bookingId, { zoneId = null } = {}) {
     loadAgentDisplay(driverIdFor(row)),
     loadDriverContact(driverIdFor(row)),
   ]);
-  const out = shape(row, { node, destination, agent: { ...agent, ...contact } });
+  let elsewhere = null;
+  const started = [ACTIVE_STATUS_PICKUP, ACTIVE_STATUS_DELIVERY].includes(statusId);
+  if (started && !cleanFix(node && node.location)) {
+    const trips = await otherTripsOf(driverIdFor(row), row.id);
+    const nodes = await Promise.all(trips.map((t) => readBest(t.id)));
+    elsewhere = newestOf(trips.map((trip, i) => ({ trip, node: nodes[i] })));
+  }
+  const out = shape(row, { node, destination, agent: { ...agent, ...contact }, elsewhere });
   out.enabled = true;
   out.route = node && node.route ? node.route : null;
   return out;
@@ -202,22 +264,35 @@ async function listActiveTracking({ zoneId = null } = {}) {
     ])
   );
 
-  const items = await Promise.all(
+  const read = await Promise.all(
     page.map(async (row) => {
       const leg = legForStatus(row.bookingStatusId);
       const [node, destination] = await Promise.all([
         readBest(row.id),
         loadDestination(row, leg),
       ]);
-      const id = driverIdFor(row);
-      return shape(row, {
-        node,
-        destination,
-        agent: (id && drivers.get(id)) || { name: null, phoneNum: null, countryCode: null },
-      });
+      return { row, node, destination };
     })
   );
+  // Per driver, the newest position under any of their trips in this list.
+  const byDriver = new Map();
+  for (const r of read) {
+    const id = driverIdFor(r.row);
+    if (!id) continue;
+    if (!byDriver.has(id)) byDriver.set(id, []);
+    byDriver.get(id).push({ trip: r.row, node: r.node });
+  }
+  const items = read.map(({ row, node, destination }) => {
+    const id = driverIdFor(row);
+    const others = (byDriver.get(id) || []).filter((c) => c.trip.id !== row.id);
+    return shape(row, {
+      node,
+      destination,
+      agent: (id && drivers.get(id)) || { name: null, phoneNum: null, countryCode: null },
+      elsewhere: newestOf(others),
+    });
+  });
   return { items, truncated };
 }
 
-module.exports = { getBookingTracking, listActiveTracking, TRACKABLE_STATUSES, STALE_FIX_MS };
+module.exports = { getBookingTracking, listActiveTracking, TRACKABLE_STATUSES, STALE_FIX_MS, newestOf, roundOf };

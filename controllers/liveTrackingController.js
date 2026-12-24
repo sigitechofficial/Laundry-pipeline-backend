@@ -30,7 +30,7 @@ const { createLiveTrackingCustomToken } = require('../utils/liveTrackingAuth');
 const firebaseProjects = require('../utils/firebaseProjects');
 const { StatusCodes } = require('http-status-codes');
 const driverRound = require('../services/shared/driverRoundService');
-const { hidesDriver } = require('../utils/driverRound');
+const { hidesDriver, hidesRoute } = require('../utils/driverRound');
 
 function assignedDriverIdForTracking(bookingRow, statusId) {
   if (isDeliveryTrackableStatus(statusId)) {
@@ -153,6 +153,8 @@ exports.getCustomerLiveTracking = async (req, res) => {
   const queue = enabled ? await roundViewOrNull(bookingId) : null;
   // Other stops first, or the trip is over: where the driver is is not this customer's to see.
   const hidden = hidesDriver(queue) || !snapshot?.meta?.active;
+  // The next customer may watch the van; the road to the stop before theirs is not theirs.
+  const roadHidden = hidden || hidesRoute(queue);
 
   const graceReadable = isWithinReadGrace(snapshot);
   const canSubscribe =
@@ -180,7 +182,7 @@ exports.getCustomerLiveTracking = async (req, res) => {
     active: Boolean(snapshot?.meta?.active),
     queue,
     location: hidden ? null : snapshot?.location || null,
-    route: hidden ? null : snapshot?.route || null,
+    route: roadHidden ? null : snapshot?.route || null,
     reason: enabled
       ? null
       : statusId === 5 || statusId === 14

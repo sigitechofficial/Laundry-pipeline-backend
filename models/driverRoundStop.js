@@ -21,6 +21,7 @@ module.exports = (sequelize, DataTypes) => {
       arrivedAt: date(),
       waitToldAt: date(),
       nextToldAt: date(),
+      followToldAt: date(), // push: "nearly with you" (can watch the van, a stop still before)
       closedAt: date(),
       closeReason: { type: DataTypes.STRING(30), allowNull: true },
     },

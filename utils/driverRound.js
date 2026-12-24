@@ -5,9 +5,11 @@
  * customer may be told about it. Pure functions; the rows and side effects are in
  * services/shared/driverRoundService.js.
  *
- * Only the customer the driver is heading to now sees the van, the road and an exact ETA.
- * Everyone else is told how many stops are before theirs and a time window: a van seen driving
- * to other addresses looks lost, and shows where the other customers live.
+ * The customer the driver is heading to now sees the van, the road and an exact ETA. The next
+ * customers (runtime setting driverRoundVanStops, counting the current one) see the van too, with
+ * how many stops come first and a time window, but never the road: it ends at another customer's
+ * door. Everyone after them gets the count and the window only: a van seen driving around for an
+ * hour looks lost.
  */
 
 const PHASE = Object.freeze({ PLANNED: 'planned', ON_THE_WAY: 'on_the_way', ARRIVED: 'arrived' });
@@ -151,8 +153,11 @@ function windowFor(arrival, stop, stopsBefore) {
  * @param {{ now?: number, driver?: {lat,lng}|null, routeEtaSeconds?: number|null,
  *   minutesPerStop?: number }} options `routeEtaSeconds`: to the current stop, from its live map
  */
-function describeRound(stops, { now = Date.now(), driver = null, routeEtaSeconds = null, minutesPerStop = 5 } = {}) {
+function describeRound(stops, {
+  now = Date.now(), driver = null, routeEtaSeconds = null, minutesPerStop = 5, vanStops = 1,
+} = {}) {
   const open = openStops(stops, now);
+  const seeing = Math.max(1, Math.floor(Number(vanStops) || 1));
   const stay = minutesPerStop * MINUTE;
   let leaves = now;
   return open.map((stop, index) => {
@@ -185,11 +190,17 @@ function describeRound(stops, { now = Date.now(), driver = null, routeEtaSeconds
       ? windowFor(arrival, stop, index)
       : null;
     const slotTo = ms(stop.slotTo);
+    // The van is shown only while the driver is really heading to the first stop, and only to
+    // customers whose own trip has started (a planned stop has no live map yet).
+    const driving = open[0].phase === PHASE.ON_THE_WAY;
+    const seesDriver = state === STATE.LIVE
+      || (state === STATE.WAITING && driving && stop.phase === PHASE.ON_THE_WAY && index < seeing);
     return {
       bookingId: stop.bookingId,
       leg: stop.leg,
       phase: stop.phase,
       state,
+      seesDriver,
       stopsBefore: index,
       arrivalAt: arrival,
       windowFrom: window ? window.from : null,
@@ -206,10 +217,25 @@ function describeRound(stops, { now = Date.now(), driver = null, routeEtaSeconds
 function customerView(entry, timeZone) {
   if (!entry) return null;
   const { state, stopsBefore, windowFrom, windowTo, late } = entry;
-  return { state, stopsBefore, windowFrom, windowTo, window: windowText(entry, timeZone), late };
+  return {
+    state,
+    stopsBefore,
+    windowFrom,
+    windowTo,
+    window: windowText(entry, timeZone),
+    late,
+    // Apps before this field hide the van for every waiting customer, as they always did.
+    seesDriver: Boolean(entry.seesDriver),
+  };
 }
 
-const hidesDriver = (view) => Boolean(view) && (view.state === STATE.WAITING || view.state === STATE.NEXT);
+/** Where the driver is, is not this customer's to see. */
+const hidesDriver = (view) => Boolean(view)
+  && (view.state === STATE.WAITING || view.state === STATE.NEXT)
+  && view.seesDriver !== true;
+
+/** The road line and its ETA belong to the stop the driver is heading to, nobody else. */
+const hidesRoute = (view) => Boolean(view) && (view.state === STATE.WAITING || view.state === STATE.NEXT);
 
 const stopsText = (n) => `${n} ${n === 1 ? 'stop' : 'stops'} before you`;
 
@@ -228,6 +254,15 @@ function waitingMessage(view, leg) {
   return {
     title: leg === 'delivery' ? 'Out for delivery' : 'Your driver is out',
     body: `${leg === 'delivery' ? 'Your laundry is on its way' : 'We are coming to collect your laundry'}: ${stopsText(view.stopsBefore)}.${view.window ? ` Expected ${view.window}.` : ''}`,
+  };
+}
+
+/** Push for a customer who can now watch the van, with a stop or more still before theirs. */
+function followingMessage(view, leg) {
+  if (!view || view.state !== STATE.WAITING || view.seesDriver !== true) return null;
+  return {
+    title: 'Your driver is nearly with you',
+    body: `${leg === 'delivery' ? 'Your laundry is on its way' : 'We are coming to collect your laundry'}: ${stopsText(view.stopsBefore)}. You can follow your driver live in the app.${view.window ? ` Expected ${view.window}.` : ''}`,
   };
 }
 
@@ -251,7 +286,9 @@ module.exports = {
   describeRound,
   customerView,
   hidesDriver,
+  hidesRoute,
   windowText,
   waitingMessage,
+  followingMessage,
   nextMessage,
 };

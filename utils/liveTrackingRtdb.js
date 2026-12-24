@@ -265,16 +265,18 @@ async function roundView(bookingId) {
 
 /**
  * Tell an open live map how many stops come before this one. `hideDriver`: it is not this
- * customer's turn, so the driver's position and road are taken away.
+ * customer's turn, so the driver's position and road are taken away. `hideRoute`: they may
+ * watch the van, but the road leads to another customer's door.
  * @returns {Promise<boolean>} whether a map was told
  */
-async function setLiveTrackingQueue(bookingId, queue, { hideDriver = false } = {}) {
+async function setLiveTrackingQueue(bookingId, queue, { hideDriver = false, hideRoute = hideDriver } = {}) {
   if (trackingDbs().length === 0) return false;
   const results = await forEachProject(bookingId, async (ref) => {
     const meta = (await ref.child('meta').once('value')).val();
     if (!meta || meta.active !== true) return false;
     await ref.child('meta').update({ queue });
     if (hideDriver) await ref.update({ location: null, route: null });
+    else if (hideRoute) await ref.update({ route: null });
     return true;
   });
   return results.some((r) => r.ok && r.value);

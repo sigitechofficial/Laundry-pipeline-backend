@@ -23,8 +23,10 @@ const {
   describeRound,
   customerView,
   hidesDriver,
+  hidesRoute,
   windowText,
   waitingMessage,
+  followingMessage,
   nextMessage,
 } = require('../../utils/driverRound');
 const { slotWindowInZone } = require('../../utils/bookingPunctuality');
@@ -60,6 +62,7 @@ function inTurn(driverId, fn) {
 const settings = () => require('../Admin/runtimeSettingsService');
 const isEnabled = () => settings().getBoolean('driverRoundEnabled');
 const tracking = () => require('../../utils/liveTrackingRtdb');
+const mirror = () => require('../../utils/liveTrackingRoundMirror');
 
 // ── Loading ────────────────────────────────────────────────────────────────
 
@@ -172,13 +175,15 @@ async function loadStops(driverId, { close = false, now = Date.now() } = {}) {
 async function closeRow(row, reason) {
   await row.update({ closedAt: new Date(), closeReason: reason });
   lastSent.delete(row.bookingId);
+  mirror().forgetTrip(row.bookingId);
 }
 
 /** Puts an order in the round (again); a row from an earlier day starts clean. */
 async function openRow(driverId, bookingId, leg, position) {
   const fresh = {
     position, placed: false, driveSeconds: null, driveFromBookingId: null, windowFrom: null, windowTo: null,
-    startedAt: null, arrivedAt: null, waitToldAt: null, nextToldAt: null, closedAt: null, closeReason: null,
+    startedAt: null, arrivedAt: null, waitToldAt: null, nextToldAt: null, followToldAt: null,
+    closedAt: null, closeReason: null,
   };
   const [row, created] = await models.driverRoundStop.findOrCreate({
     where: { driverId, bookingId, leg },
@@ -201,15 +206,23 @@ async function saveOrder(stops, orderedIds, { placed = null } = {}) {
 
 // ── What each stop's customer sees ─────────────────────────────────────────
 
+async function roundOptions() {
+  const [minutesPerStop, vanStops] = await Promise.all([
+    settings().getInteger('driverRoundMinutesPerStop'),
+    settings().getInteger('driverRoundVanStops'),
+  ]);
+  return { minutesPerStop, vanStops };
+}
+
 /** bookingId → what its live map was last sent. */
 const lastSent = new Map();
 
 async function describe(stops, { now = Date.now() } = {}) {
-  const minutesPerStop = await settings().getInteger('driverRoundMinutesPerStop');
+  const { minutesPerStop, vanStops } = await roundOptions();
   const started = stops.filter((s) => s.phase === PHASE.ON_THE_WAY);
   let driver = null;
   let routeEtaSeconds = null;
-  const first = describeRound(stops, { now, minutesPerStop })[0];
+  const first = describeRound(stops, { now, minutesPerStop, vanStops })[0];
   if (started.length && first) {
     // The current trip's live map holds the driver's position and road time.
     const node = await tracking().getLiveTrackingSnapshot(
@@ -225,7 +238,7 @@ async function describe(stops, { now = Date.now() } = {}) {
       if (age < 10 * 60) routeEtaSeconds = Math.max(60, Number(route.etaSeconds) - age);
     }
   }
-  return describeRound(stops, { now, driver, routeEtaSeconds, minutesPerStop });
+  return describeRound(stops, { now, driver, routeEtaSeconds, minutesPerStop, vanStops });
 }
 
 /** Brings one driver's round in line with the orders and tells whoever it changed for. */
@@ -246,6 +259,11 @@ async function refresh(driverId, { now = Date.now() } = {}) {
   }
   const entries = await describe(stops, { now });
   const byId = new Map(stops.map((s) => [s.bookingId, s]));
+  // Before the maps are told: a customer taken off the list must not get one more position.
+  mirror().setRound(driverId, {
+    sources: stops.filter((s) => s.phase === PHASE.ON_THE_WAY).map((s) => s.bookingId),
+    targets: entries.filter((e) => e.seesDriver && e.phase === PHASE.ON_THE_WAY).map((e) => e.bookingId),
+  });
   for (const entry of entries) {
     const stop = byId.get(entry.bookingId);
     const { row } = stop;
@@ -255,9 +273,15 @@ async function refresh(driverId, { now = Date.now() } = {}) {
     if ((row.windowTo?.getTime() ?? null) !== entry.windowTo) changes.windowTo = entry.windowTo && new Date(entry.windowTo);
     const isNext = entry.state === STATE.LIVE && !row.nextToldAt;
     if (isNext) changes.nextToldAt = new Date(now);
+    const following = entry.state === STATE.WAITING && entry.seesDriver && !row.followToldAt;
+    if (following) changes.followToldAt = new Date(now);
     if (Object.keys(changes).length) await row.update(changes);
     // Setting off to them already sends "Driver on the way".
     if (isNext && wasWaiting && !justStarted.has(entry.bookingId)) push(stop, nextMessage(stop.leg));
+    // Set off to just now: the "stops before you" push already went (settingOffMessage).
+    if (following && !justStarted.has(entry.bookingId)) {
+      push(stop, followingMessage(customerView(entry, stop.timeZone), stop.leg));
+    }
     await tellLiveMap(entry, stop.timeZone);
   }
   return { stops, entries };
@@ -267,7 +291,8 @@ async function tellLiveMap(entry, timeZone) {
   const view = customerView(entry, timeZone);
   const text = JSON.stringify(view);
   if (lastSent.get(entry.bookingId) === text) return;
-  const ok = await tracking().setLiveTrackingQueue(entry.bookingId, view, { hideDriver: hidesDriver(view) })
+  const ok = await tracking()
+    .setLiveTrackingQueue(entry.bookingId, view, { hideDriver: hidesDriver(view), hideRoute: hidesRoute(view) })
     .catch((err) => { console.warn(`[driverRound] live map booking=${entry.bookingId}:`, err.message); return false; });
   if (ok) lastSent.set(entry.bookingId, text);
 }
@@ -282,8 +307,26 @@ function push(stop, message) {
 
 // ── Called by the rest of the server ───────────────────────────────────────
 
-/** An order's status or driver changed: update every round it is (or now belongs) in. */
-async function onBookingChanged(bookingId) {
+/** When the trip on this leg was last set off to, from the order's history; null when unknown. */
+async function setOffAt(bookingId, leg) {
+  const h = await models.bookingHistory.findOne({
+    where: { bookingId, bookingStatusId: leg === 'delivery' ? 13 : 4 },
+    order: [['createdAt', 'DESC']],
+    attributes: ['createdAt'],
+  });
+  return h?.createdAt ?? null;
+}
+
+/** Long enough for the status change's own history row to be written. */
+const STALE_RECHECK_MS = 5000;
+
+/**
+ * An order's status or driver changed: update every round it is (or now belongs) in.
+ * An order left "on the way" for longer than a trip is remembered (a test, a forgotten tap)
+ * does not come back as a trip started now when something else about it changes: it would
+ * stand before the customers the driver is really heading to.
+ */
+async function onBookingChanged(bookingId, { recheck = true } = {}) {
   if (!(await isEnabled())) return;
   const id = Number(bookingId);
   const [row, rows] = await Promise.all([
@@ -293,7 +336,22 @@ async function onBookingChanged(bookingId) {
   const drivers = new Set(rows.map((r) => Number(r.driverId)));
   const trip = row && phaseOf(row.bookingStatusId);
   const driverId = trip ? (await assigneesOf([row])).get(id) : null;
-  const joins = trip?.phase === PHASE.ON_THE_WAY && driverId;
+  let joins = Boolean(trip?.phase === PHASE.ON_THE_WAY && driverId);
+  if (joins && !rows.some((r) => Number(r.driverId) === driverId && r.leg === trip.leg)) {
+    const at = await setOffAt(id, trip.leg);
+    if (at && Date.now() - new Date(at).getTime() > TRIP_FORGOTTEN_AFTER) {
+      joins = false;
+      console.log(`[driverRound] booking=${id} not added: on the way since ${new Date(at).toISOString()}`);
+      // The history row of a status change made just now may not be written yet.
+      if (recheck) {
+        const t = setTimeout(() => {
+          onBookingChanged(id, { recheck: false })
+            .catch((err) => console.error(`[driverRound] booking=${id}:`, err.message));
+        }, STALE_RECHECK_MS);
+        t.unref?.();
+      }
+    }
+  }
   if (joins) drivers.add(driverId);
   for (const d of drivers) {
     await inTurn(d, async () => {
@@ -324,7 +382,7 @@ async function viewForBooking(bookingId) {
     return phaseOf(b?.bookingStatusId)?.phase === PHASE.PLANNED ? SCHEDULED : null;
   }
   const stops = await loadStops(row.driverId);
-  const entry = describeRound(stops).find((e) => e.bookingId === Number(bookingId));
+  const entry = describeRound(stops, await roundOptions()).find((e) => e.bookingId === Number(bookingId));
   if (!entry) return null;
   // The window the customer was told, not a new one from what is known here.
   if (entry.windowFrom != null && row.windowFrom && row.windowTo) {
@@ -355,7 +413,8 @@ async function settingOffMessage(bookingId, usual) {
     if (!view || view.state !== STATE.WAITING) return usual;
     const [row] = await openRows({ bookingId: Number(bookingId) });
     await row.update({ waitToldAt: new Date() });
-    return waitingMessage(view, row.leg) || usual;
+    // May watch the van already: say so, not only how many stops come first.
+    return (view.seesDriver ? followingMessage(view, row.leg) : waitingMessage(view, row.leg)) || usual;
   } catch (err) {
     console.error(`[driverRound] message booking=${bookingId}:`, err.message);
     return usual;
@@ -504,7 +563,8 @@ async function adoptTripsUnderWay({ userId, shopOwnerId }) {
   for (const trip of orderBySlot(trips)) {
     position += 1;
     const row = await openRow(userId, trip.bookingId, trip.leg, position);
-    await row.update({ startedAt: setOff.get(`${trip.bookingId}:${trip.leg}`), nextToldAt: new Date() });
+    // Told "Driver on the way" when they were set off to: no round pushes on top.
+    await row.update({ startedAt: setOff.get(`${trip.bookingId}:${trip.leg}`), nextToldAt: new Date(), followToldAt: new Date() });
   }
 }
 
@@ -622,7 +682,11 @@ function watchBookings() {
 }
 
 async function sweep() {
-  if (!(await isEnabled())) return;
+  if (!(await isEnabled())) {
+    // Setting turned off: the driver app shares every started trip itself again.
+    mirror().stopAll();
+    return;
+  }
   const rows = await models.driverRoundStop.findAll({
     where: { closedAt: null }, attributes: ['driverId'], group: ['driverId'],
   });
