@@ -139,7 +139,13 @@ async function getOverdueReport(req, res) {
     return ResponseHelper.success(res, 'Overdue Report', data);
 }
 
+async function getDriverHoursReport(req, res) {
+    const { getHoursReport } = require('../../services/shared/driverHoursService');
+    return ResponseHelper.success(res, 'Driver Hours Report', await getHoursReport(extractFilters(req)));
+}
+
 module.exports = {
+    getDriverHoursReport,
     getTopServicesReport,
     getHourlyReport,
     getOnHoldReport,

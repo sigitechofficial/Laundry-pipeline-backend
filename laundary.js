@@ -490,6 +490,8 @@ async function startServer() {
     startLiveTrackingCleanupJob();
     const { startDriverRoundJob } = require('./services/shared/driverRoundService');
     startDriverRoundJob();
+    const { startDriverHoursJob } = require('./services/shared/driverHoursService');
+    startDriverHoursJob();
     const { startRecurringGenerationJob } = require('./services/Customer/recurringBookingService');
     startRecurringGenerationJob();
     const { startPromotionJobs } = require('./services/promotions/promotionJobs');

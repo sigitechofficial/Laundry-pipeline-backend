@@ -969,6 +969,10 @@ router.delete('/deleteShop/:shopId', asyncMiddleware(adminController.deleteShop)
 router.get('/getShopEmployees/:bussinessId', asyncMiddleware(adminController.getShopEmployees))
 //Get All Employees with Shop Information
 router.get('/getAllEmployeesWithShopInfo', asyncMiddleware(adminController.getAllEmployeesWithShopInfo))
+//A driver's hours, trip by trip; PATCH corrects a trip's times
+const driverHoursController = require('../controllers/Admin/driverHours');
+router.get('/driverHours/:driverId', asyncMiddleware(driverHoursController.getHours))
+router.patch('/driverHours/:driverId/trips/:tripId', asyncMiddleware(driverHoursController.correctTrip))
 //One shop employee: full page (jobs, history, attempts, tickets)
 router.get('/shopEmployees/:employeeId/overview', asyncMiddleware(shopCustomersController.getShopEmployeeOverview))
 //Shop routing restrictions (preferred head-start / marketplace hold)
@@ -1123,6 +1127,8 @@ router.get('/reports/cancellations', asyncMiddleware(reportsController.getCancel
 router.get('/reports/customers', asyncMiddleware(reportsController.getCustomersReport))
 // 15. Driver collection / delivery
 router.get('/reports/drivers', asyncMiddleware(reportsController.getDriversReport))
+// 15b. Driver hours on collections and deliveries
+router.get('/reports/driver-hours', asyncMiddleware(reportsController.getDriverHoursReport))
 // 16. Overdue pickup / delivery (current SLA snapshot)
 router.get('/reports/overdue', asyncMiddleware(reportsController.getOverdueReport))
 // 17. Promotions — spend per promotion (discount + cashback), ranked

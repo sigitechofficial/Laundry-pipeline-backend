@@ -24,7 +24,7 @@ async function run(req, checks) {
     ['/customers/12/shop-assignment', 'customer'], ['/customerCredit/12/adjust', 'customer'], ['/outstandingFees/customer/12', 'customer'],
     ['/singleShopData/12/revenue', 'shop'], ['/shops/business/12/on-hold-reminder', 'shop'], ['/shops/12/payout', 'shop'],
     ['/agents/12/approval', 'shopOwner'], ['/shopAssignmentPolicy/12', 'shopOwner'],
-    ['/specificdriverDetail/12', 'shopStaff'], ['/shopEmployees/12/overview', 'shopStaff'],
+    ['/specificdriverDetail/12', 'shopStaff'], ['/shopEmployees/12/overview', 'shopStaff'], ['/driverHours/12', 'driver'], ['/driverHours/12/trips/5', 'driver'],
     ['/getAdminEmployeeDetail/12', 'adminStaff'], ['/zones/12/catalog/overrides', 'zone'],
   ];
   for (const [path, kind] of kinds) assert.deepStrictEqual(recordsOf(path, {}), [{ kind, id: 12 }], path);

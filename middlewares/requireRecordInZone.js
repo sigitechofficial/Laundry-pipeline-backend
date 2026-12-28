@@ -22,6 +22,7 @@ const ID_PATHS = [
     [/^\/(?:shops|singleShopData|updateLaundryShop|deleteShop|getShopEmployees)\/(\d+)(?:\/|$)/, 'shop'],
     [/^\/(?:agents|shopAssignmentPolicy|shopLiveOps|getAllAgentEmployees|addAgentBusinessInfo|addAgentServices|updateAgentWorkingHours|getAgentCompleteInfo|addAgentAddress|editAgentAddress|getAgentAddress|getShopAddress)\/(\d+)(?:\/|$)/, 'shopOwner'],
     [/^\/(?:shopEmployees|deleteAgentEmployee|specificdriverDetail|driverCapabilities|updateDriver|deleteDriver|driverStatusChange)\/(\d+)(?:\/|$)/, 'shopStaff'],
+    [/^\/driverHours\/(\d+)(?:\/|$)/, 'driver'],
     [/^\/(?:getAdminEmployeeDetail|deleteAdminEmployee)\/(\d+)(?:\/|$)/, 'adminStaff'],
     [/^\/(?:zones|getZoneById|updateZone|editZoneByPostcodes)\/(\d+)(?:\/|$)/, 'zone'],
 ];
@@ -46,6 +47,7 @@ const NOT_FOUND = {
     shop: 'Shop not found in your zone',
     shopOwner: 'Shop not found in your zone',
     shopStaff: 'Staff member not found in your zone',
+    driver: 'Driver not found in your zone',
     adminStaff: 'Staff member not found in your zone',
     zone: 'You can only open your own zone',
 };
@@ -103,6 +105,11 @@ const CHECKS = {
     async shopStaff(id, zoneId) {
         const row = await one('SELECT employeeOff FROM users WHERE id = :id AND classifiedAsId = 1', { id });
         return row?.employeeOff ? (await ownerZone(row.employeeOff)) === zoneId : false;
+    },
+    async driver(id, zoneId) {
+        // A shop's staff, or the shop's owner driving themselves.
+        const row = await one('SELECT employeeOff FROM users WHERE id = :id', { id });
+        return row ? (await ownerZone(row.employeeOff || id)) === zoneId : false;
     },
     async adminStaff(id, zoneId) {
         const row = await one(

@@ -356,6 +356,10 @@ const runsJobs = requireAnyCapability([
     "canRunAssignedPickup",
     "canRunAssignedDelivery",
 ]);
+// Hours on collections and deliveries (utils/driverHours.js)
+const driverHoursController = require("../controllers/Agent/driverHoursController");
+router.get("/driver-hours", validateAccessToken, requireAnyCapability(["canViewStaffActivity", "canRunAssignedJobs", "canRunAssignedPickup", "canRunAssignedDelivery"]), asyncMiddleware(driverHoursController.getHours));
+router.get("/driver-hours/team", validateAccessToken, requireCapability("canViewStaffActivity"), asyncMiddleware(driverHoursController.getTeamHours));
 router.get("/driver-round", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.getRound));
 router.put("/driver-round", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.saveRound));
 router.post("/driver-round/drives", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.saveDrives));
