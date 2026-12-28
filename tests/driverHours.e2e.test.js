@@ -39,6 +39,7 @@ async function call(who, method, url, body) {
   const people = [];
   const orders = [];
   const sessions = [];
+  const roleIds = [];
   const signIn = async (who, id, claims = {}) => {
     T[who] = jwt.sign({ id, dvToken: DV, userTypeId: 3, ...claims }, process.env.JWT_ACCESS_SECRET, { expiresIn: '1h' });
     await redis.hSet(appSessionKey(id), { [DV]: T[who] });
@@ -130,6 +131,34 @@ async function call(who, method, url, body) {
     check('the report has the driver', report.data?.data?.some((r) => r.driverId === ali && r.workedSeconds === done.totals.workedSeconds), report.message);
     const url = `/admin/driverHours/${ali}/trips/${trips[0].id}`;
     const body = { startedAt: new Date(Date.now() - 1800000).toISOString(), endedAt: new Date(Date.now() - 600000).toISOString(), reason: 'E2E' };
+    // Admin staff: view only, and one zone.
+    const features = await models.features.findAll({ raw: true });
+    const staffAdmin = async (who, scope, zoneId, update) => {
+      const name = `QA hours ${who} ${DV}`;
+      await call('admin', 'POST', '/admin/AddLaundryRoles', { name, scope, permissionRole: features.map((f) => ({ id: f.id, permissions: { read: true, create: false, update, delete: false } })) });
+      const role = await models.roles.findOne({ where: { name } });
+      roleIds.push(role.id);
+      const email = `${who}-${DV}@example.test`;
+      const password = `${DV}-Pw1!`;
+      const made = await call('admin', 'POST', '/admin/adinEmployeeAdd', { firstName: who, lastName: 'HoursE2E', email, password, roleId: role.id, ...(zoneId ? { zoneId } : {}) });
+      if (made.data?.id) people.push(made.data.id);
+      const r = await call(null, 'POST', '/admin/zoneAdminSignIn', { email, password, dvToken: DV });
+      T[who] = r.data?.accessToken;
+      if (made.data?.id) sessions.push(adminSessionKey(made.data.id));
+      return Boolean(T[who]);
+    };
+    const shopZone = (await addressDb.findByPk(template.laundryShopId)).zoneId;
+    const elsewhere = await models.zone.findOne({ where: { id: { [Op.ne]: shopZone }, deletedAt: null } });
+    check('admin staff signed in', (await staffAdmin('viewer', 'platform', null, false)) && (await staffAdmin('inzone', 'zone', shopZone, true)) && (await staffAdmin('outzone', 'zone', elsewhere.id, true)));
+    check('view only: sees the hours', (await call('viewer', 'GET', `/admin/driverHours/${ali}`)).status === 200);
+    const no = await call('viewer', 'PATCH', url, body);
+    check('view only: cannot fix the time', no.status === 403, no.status);
+    check('own zone: sees the hours', (await call('inzone', 'GET', `/admin/driverHours/${ali}`)).status === 200);
+    const far = await call('outzone', 'GET', `/admin/driverHours/${ali}`);
+    check('another zone: no such driver', far.status === 404, far.status);
+    check('another zone: cannot fix the time', (await call('outzone', 'PATCH', url, body)).status === 404);
+    const farReport = await call('outzone', 'GET', '/admin/reports/driver-hours?period=today&search=HoursE2E');
+    check('another zone: not in the report', farReport.status !== 200 || !(farReport.data?.data || []).some((r) => r.driverId === ali), farReport.status);
     check('a correction needs a reason', (await call('admin', 'PATCH', url, { ...body, reason: '' })).status === 400);
     check('not through another driver', (await call('admin', 'PATCH', url.replace(`/${ali}/`, `/${sam}/`), body)).status === 404);
     check('the driver cannot correct it', [401, 403].includes((await call('ali', 'PATCH', url, body)).status));
@@ -145,6 +174,10 @@ async function call(who, method, url, body) {
     await models.sequelize.query('DELETE FROM agent_compliance_events WHERE bookingId IN (:orders)', { replacements: { orders: orders.length ? orders : [0] } }).catch(() => {});
     await booking.destroy({ where: { id: orders }, force: true });
     await users.destroy({ where: { id: people }, force: true });
+    if (roleIds.length) {
+      await models.permissions.destroy({ where: { roleId: roleIds }, force: true });
+      await models.roles.destroy({ where: { id: roleIds }, force: true });
+    }
     for (const s of sessions) await redis.hDel(s, DV);
     await redis.quit();
   }
