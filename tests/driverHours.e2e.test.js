@@ -217,6 +217,8 @@ async function call(who, method, url, body) {
     check('someone else\'s order keeps none', (await driverTrip.findOne({ where: { bookingId: one } })).expectedSeconds === null);
     const mineNow = (await call('sam', 'GET', '/agent/driver-hours')).data;
     check('the driver sees the same', mineNow.totals.paidSeconds >= audit.totals.paidSeconds && mineNow.onShift === true);
+    const live = (await call('sam', 'GET', S)).data.shift;
+    check('the app is told the paid seconds', Math.abs(live.paidSeconds - mineNow.totals.paidSeconds) < 5 && live.onBreakSeconds === 0, live.paidSeconds);
     // Break: nothing is recorded.
     await post('sam', '/break/start');
     const before = await driverTrackPart.count({ where: { driverId: sam } });

@@ -8,8 +8,9 @@
 const { Op } = require('sequelize');
 const models = require('../../models');
 const {
-  MAX_SHIFT, MINUTE, HOUR, ms, follow, readBreaks, checkShift, breaksAfter,
+  MAX_SHIFT, MINUTE, HOUR, ms, follow, readBreaks, readShift, checkShift, breaksAfter,
 } = require('../../utils/driverShift');
+const { lengthOf } = require('../../utils/intervals');
 const { ValidationError, NotFoundError } = require('../../middlewares/universalErrorHandler');
 
 const DAY = 24 * HOUR;
@@ -26,16 +27,20 @@ const pack = (breaks) => JSON.stringify(breaks.map((b) => ({
 /** What the app shows. */
 function present(shift) {
   if (!shift || shift.endedAt) return { shift: null, serverTime: new Date().toISOString() };
-  const breaks = readBreaks(shift.breaks);
   const now = Date.now();
+  const read = readShift(shift, now);
+  const pause = read.breaks.find((b) => b.open);
   return {
     serverTime: new Date(now).toISOString(),
     shift: {
       id: shift.id,
       startedAt: new Date(shift.startedAt).toISOString(),
       startedBy: shift.startedBy,
-      onBreakSince: breaks.find((b) => b.endedAt == null) ? new Date(breaks.find((b) => b.endedAt == null).startedAt).toISOString() : null,
-      breakSeconds: Math.round(breaks.reduce((n, b) => n + ((b.endedAt ?? now) - b.startedAt), 0) / 1000),
+      onBreakSince: pause ? new Date(pause.start).toISOString() : null,
+      // Seconds, so that the app does not depend on the phone's own clock.
+      onBreakSeconds: pause ? Math.round((pause.end - pause.start) / 1000) : 0,
+      breakSeconds: Math.round(lengthOf(read.away) / 1000),
+      paidSeconds: Math.round(lengthOf(read.paid) / 1000),
     },
   };
 }
