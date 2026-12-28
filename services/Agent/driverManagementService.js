@@ -668,11 +668,21 @@ class AgentDriverManagementService {
                 'driverId',
                 'deliveryDriverId',
                 'collectionDate',
+                'collectionTimeFrom',
+                'collectionTimeTo',
                 'deliveryDate',
+                'deliveryTimeFrom',
+                'deliveryTimeTo',
                 'laundryShopId',
                 'createdAt',
             ],
             include: [
+                ...['pickupAddress', 'dropOffAddress'].map((as) => ({
+                    model: addressDb,
+                    as,
+                    attributes: ['id', 'streetAddress', 'district', 'postalcode', 'lat', 'lng'],
+                    required: false,
+                })),
                 {
                     model: bookingStatus,
                     attributes: ['id', 'title', 'description'],
