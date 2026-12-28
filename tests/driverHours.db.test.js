@@ -224,6 +224,30 @@ const HOUR = 60 * MIN;
     assert.strictEqual((await hours.getHoursReport({ period: 'custom', startDate: q.from, endDate: q.to, zoneId: 999999 })).total, 0);
     for (const period of ['today', 'this_week', 'this_month', 'all', 'custom']) await hours.getHoursReport({ period });
 
+    // Work still to do, whoever the shop named, and the jobs given and taken back.
+    const openOf = async (id) => (await hours.getShopHours(owner, q)).drivers.find((x) => x.driverId === id).openJobs;
+    const [aliBefore, samBefore, ownerBefore] = [await openOf(ali), await openOf(sam), (await hours.getDriverHours(owner, q)).openJobs];
+    const waiting = await make();
+    const ready = await make({ bookingStatusId: 12, deliveryDriverId: sam });
+    await make({ bookingStatusId: 12 }); // nobody named: the owner's
+    await make({ bookingStatusId: 9, deliveryDriverId: sam }); // in the shop: nothing to drive yet
+    assert.deepStrictEqual(await openOf(ali), { ...aliBefore, pickups: aliBefore.pickups + 1 });
+    assert.deepStrictEqual(await openOf(sam), { ...samBefore, deliveries: samBefore.deliveries + 1 });
+    assert.deepStrictEqual((await hours.getDriverHours(owner, q)).openJobs, { ...ownerBefore, deliveries: ownerBefore.deliveries + 1 });
+    await set(ready, 17);
+    assert.deepStrictEqual(await openOf(sam), samBefore, 'delivered is done');
+
+    const event = (more) => models.bookingAssignmentEvent.create({ bookingId: waiting, assignmentType: 'pickup', source: 'manual', actedByUserId: owner, ...more });
+    await event({ action: 'assign', toUserId: ali });
+    await event({ action: 'reassign', fromUserId: ali, toUserId: sam });
+    await event({ action: 'unassign', fromUserId: sam, reasonText: 'Van broke down' });
+    await event({ action: 'complete', toUserId: ali });
+    const today = moment.tz('Europe/London').format('YYYY-MM-DD');
+    const given = async (id, range) => (await hours.getDriverHours(id, range, { shopOwnerId: owner })).assignments.map((x) => [x.given, x.leg, x.otherName, x.reasonText]);
+    assert.deepStrictEqual(await given(ali, { from: today, to: today }), [[false, 'pickup', 'Sam Hourstest', null], [true, 'pickup', null, null]]);
+    assert.deepStrictEqual(await given(sam, { from: today, to: today }), [[false, 'pickup', null, 'Van broke down'], [true, 'pickup', 'Ali Hourstest', null]]);
+    assert.deepStrictEqual(await given(ali, q), [], 'another period');
+
     // Bad questions.
     await assert.rejects(hours.getDriverHours('abc', q), /Invalid/);
     await assert.rejects(hours.getDriverHours(987654321, q), /not found/);
@@ -236,6 +260,7 @@ const HOUR = 60 * MIN;
     const mine = await driverTrip.findAll({ where: { bookingId: ids }, attributes: ['id'] });
     await driverTripChange.destroy({ where: { tripId: mine.map((x) => x.id) } });
     await driverTrip.destroy({ where: { bookingId: ids } });
+    await models.bookingAssignmentEvent.destroy({ where: { bookingId: ids } });
     await bookingAttempt.destroy({ where: { bookingId: ids } });
     await bookingHistory.destroy({ where: { bookingId: ids } });
     await booking.destroy({ where: { id: ids }, force: true });

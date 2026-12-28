@@ -323,6 +323,52 @@ async function shiftsOf({ from, to }, { driverId = null, shopOwnerId = null, sho
 
 const nameOf = (u) => [u?.firstName, u?.lastName].filter(Boolean).join(' ').trim() || (u ? `Driver ${u.id}` : null);
 
+/**
+ * Work still to do per driver, now: collections not yet at the shop, and deliveries that are ready.
+ * An order nobody was named for is the owner's, as on the shop's own board.
+ */
+async function openJobsOf(shopOwnerId) {
+  const rows = await select(
+    `SELECT IF(b.bookingStatusId >= 12, 'deliveries', 'pickups') AS leg,
+            COALESCE(IF(b.bookingStatusId >= 12, b.deliveryDriverId, b.driverId), :owner) AS driverId, COUNT(*) AS n
+       FROM bookings b JOIN addressDbs a ON a.id = b.laundryShopId AND a.userId = :owner
+      WHERE b.deletedAt IS NULL AND (b.bookingStatusId BETWEEN 3 AND 7 OR b.bookingStatusId BETWEEN 12 AND 15)
+      GROUP BY 1, 2`,
+    { owner: shopOwnerId }
+  );
+  const by = new Map();
+  for (const r of rows) {
+    const id = Number(r.driverId);
+    if (!by.has(id)) by.set(id, { pickups: 0, deliveries: 0 });
+    by.get(id)[r.leg] = Number(r.n);
+  }
+  return (id) => by.get(Number(id)) || { pickups: 0, deliveries: 0 };
+}
+
+/** The jobs given to a driver or taken from them in the days, latest first. */
+async function assignmentsOf(driverId, { from, to }, timeZone, shopOwnerId) {
+  const rows = await select(
+    `SELECT e.bookingId, b.orderTrackId, e.assignmentType AS leg, e.action, e.source, e.createdAt AS at, e.toUserId, e.reasonText,
+            TRIM(CONCAT(COALESCE(o.firstName, ''), ' ', COALESCE(o.lastName, ''))) AS otherName
+       FROM bookingAssignmentEvents e
+       JOIN bookings b ON b.id = e.bookingId
+       JOIN addressDbs a ON a.id = b.laundryShopId AND a.userId = :shopOwnerId
+       LEFT JOIN users o ON o.id = IF(e.toUserId = :driverId, e.fromUserId, e.toUserId)
+      WHERE e.action <> 'complete' AND (e.toUserId = :driverId OR e.fromUserId = :driverId)
+        AND e.createdAt >= :start AND e.createdAt < :end
+      ORDER BY e.id DESC LIMIT 200`,
+    {
+      driverId, shopOwnerId, start: moment.tz(from, timeZone).toDate(), end: moment.tz(to, timeZone).add(1, 'day').toDate(),
+    }
+  );
+  return rows.map(({ toUserId, action, ...r }) => ({
+    ...r,
+    // An unassign names the driver it was taken from, whatever the other field says.
+    given: action !== 'unassign' && Number(toUserId) === driverId,
+    otherName: r.otherName || null,
+  }));
+}
+
 /** One driver's days and trips. `shopOwnerId` set: only the work for that shop. */
 async function getDriverHours(driverId, query = {}, { shopOwnerId = null } = {}) {
   const id = Number(driverId);
@@ -335,13 +381,18 @@ async function getDriverHours(driverId, query = {}, { shopOwnerId = null } = {})
   if (!driver || !own) throw new NotFoundError('Driver not found');
   const timeZone = await zoneOfShop(shopOwnerId || driver.employeeOff || id);
   const range = rangeOf(query, timeZone);
-  const [trips, { shifts, track }, shop] = await Promise.all([
+  const owner = shopOwnerId || driver.employeeOff || id;
+  const [trips, { shifts, track }, shop, openJobs, assignments] = await Promise.all([
     tripsOf(range, { driverId: id, shopOwnerId, details: true }),
     shiftsOf(range, { driverId: id, shopOwnerId, details: true }),
-    shiftService.shopOf(shopOwnerId || driver.employeeOff || id),
+    shiftService.shopOf(owner),
+    openJobsOf(owner),
+    assignmentsOf(id, range, timeZone, owner),
   ]);
   return {
     driver: { id, name: nameOf(driver), image: driver.image || null, isOwner: !driver.employeeOff },
+    openJobs: openJobs(id),
+    assignments,
     ...summarise(trips, { ...range, timeZone, shifts, parts: track, shop: shop.position }),
   };
 }
@@ -361,10 +412,11 @@ async function getShopHours(shopOwnerId, query = {}) {
   const owner = Number(shopOwnerId);
   const timeZone = await zoneOfShop(owner);
   const range = rangeOf(query, timeZone);
-  const [trips, { shifts }, staff] = await Promise.all([
+  const [trips, { shifts }, staff, openJobs] = await Promise.all([
     tripsOf(range, { shopOwnerId: owner }),
     shiftsOf(range, { shopOwnerId: owner }),
     models.users.findAll({ where: { employeeOff: owner, status: true }, attributes: ['id'] }),
+    openJobsOf(owner),
   ]);
   const by = groupByDriver(trips);
   const shiftsBy = groupByDriver(shifts);
@@ -374,7 +426,7 @@ async function getShopHours(shopOwnerId, query = {}) {
     : [];
   const drivers = people.map((u) => {
     const { totals, running, onShift } = summarise(by.get(u.id) || [], { ...range, timeZone, shifts: shiftsBy.get(u.id) });
-    return { driverId: u.id, name: nameOf(u), image: u.image || null, isOwner: u.id === owner, running, onShift, totals };
+    return { driverId: u.id, name: nameOf(u), image: u.image || null, isOwner: u.id === owner, running, onShift, openJobs: openJobs(u.id), totals };
   }).sort((a, b) => b.totals.paidSeconds - a.totals.paidSeconds || a.name.localeCompare(b.name));
   return { ...range, timeZone, totals: addUp(drivers), drivers };
 }
