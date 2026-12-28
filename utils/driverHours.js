@@ -14,6 +14,8 @@
  */
 
 const moment = require('moment-timezone');
+const { union, subtract, clip, lengthOf } = require('./intervals');
+const shiftRules = require('./driverShift');
 
 const MINUTE = 60 * 1000;
 const HOUR = 60 * MINUTE;
@@ -126,33 +128,6 @@ function tripsFromHistory(rows, { driverOf }) {
 
 // ── Adding up ──────────────────────────────────────────────────────────────
 
-/** Overlapping stretches joined; [[from, to]] in order. */
-function union(list) {
-  const out = [];
-  for (const [from, to] of [...list].filter(([a, b]) => b > a).sort((a, b) => a[0] - b[0])) {
-    const last = out[out.length - 1];
-    if (last && from <= last[1]) last[1] = Math.max(last[1], to);
-    else out.push([from, to]);
-  }
-  return out;
-}
-
-/** The part of `list` not covered by `minus` (both from union). */
-function subtract(list, minus) {
-  let rest = list.map((x) => [...x]);
-  for (const [a, b] of minus) {
-    rest = rest.flatMap(([from, to]) => {
-      if (b <= from || a >= to) return [[from, to]];
-      return [[from, a], [b, to]].filter(([x, y]) => y > x);
-    });
-  }
-  return rest;
-}
-
-const clip = (list, from, to) => list
-  .map(([a, b]) => [Math.max(a, from), Math.min(b, to)])
-  .filter(([a, b]) => b > a);
-const lengthOf = (list) => list.reduce((sum, [a, b]) => sum + (b - a), 0);
 /** Whole seconds; adding days up gives the total because days are rounded first. */
 const seconds = (list) => Math.round(lengthOf(list) / 1000);
 const between = (a, b) => (a != null && b != null && b >= a ? Math.round((b - a) / 1000) : null);
@@ -206,9 +181,10 @@ const safeZone = (tz) => (tz && moment.tz.zone(tz) ? tz : DEFAULT_ZONE);
 /**
  * One driver's hours, day by day on the shop's own clock.
  * @param {object[]} trips every trip of the driver that touches the range (extra ones do no harm)
- * @param {{ from: string, to: string, timeZone?: string, now?: number }} options dates, both included
+ * @param {{ from: string, to: string, timeZone?: string, now?: number, shifts?: object[], parts?: object[], shop?: object }} options
+ *   dates, both included; the driver's shifts, stops and drives (utils/driverShift.js) and the shop's position
  */
-function summarise(trips, { from, to, timeZone, now = Date.now() }) {
+function summarise(trips, { from, to, timeZone, now = Date.now(), shifts: shiftRows = [], parts: partRows = [], shop = null }) {
   const zone = safeZone(timeZone);
   const all = trips.map((t) => normalise(t, now));
   const taps = [...new Set(all.flatMap((t) => [t.start, t.arrived, t.done, t.ended]).filter((x) => x != null))]
@@ -216,7 +192,17 @@ function summarise(trips, { from, to, timeZone, now = Date.now() }) {
   for (const t of all) Object.assign(t, splitTrip(t, taps));
 
   const sure = union(all.flatMap((t) => t.sure));
-  const unsure = subtract(union(all.flatMap((t) => t.unsure)), sure);
+  const shifts = shiftRows.map((r) => shiftRules.readShift(r, now)).sort((a, b) => a.start - b.start);
+  const { paid, away } = shiftRules.paidTime(shifts, sure);
+  // Nobody can vouch for it on the job, but the shift pays for it (or it was a break).
+  const unsure = subtract(union(all.flatMap((t) => t.unsure)), union([...sure, ...paid, ...away]));
+  const customers = trips.map((t) => ({ bookingId: t.bookingId, ...shiftRules.spot({ lat: t.customerLat, lng: t.customerLng }) })).filter((c) => c.lat != null)
+    .filter((c, i, list) => list.findIndex((o) => o.bookingId === c.bookingId && o.lat === c.lat && o.lng === c.lng) === i);
+  const parts = shiftRules.joinStops(partRows)
+    .map((p) => (p.kind === 'stop' ? { ...p, ...shiftRules.placeOf(p, { shop: shiftRules.spot(shop), customers }) } : p));
+  const stops = parts.filter((p) => p.kind === 'stop');
+  const atCustomer = union(all.filter((t) => t.arrived != null)
+    .flatMap((t) => clip(t.sure, t.arrived, t.done ?? (t.ended ?? t.end))));
   const rangeStart = dayBounds(from, zone)[0];
   const rangeEnd = dayBounds(to, zone)[1];
 
@@ -230,6 +216,8 @@ function summarise(trips, { from, to, timeZone, now = Date.now() }) {
       else if (row.outcome === OUTCOME.NOT_FINISHED) check = 'not_finished';
       else if (unconfirmed > 0) check = t.ended == null ? 'still_open' : 'long_gap';
     }
+    const toCustomer = between(t.start, t.arrived);
+    const expected = Number(row.expectedSeconds) > 0 ? Number(row.expectedSeconds) : null;
     return {
       id: row.id,
       bookingId: row.bookingId,
@@ -245,7 +233,15 @@ function summarise(trips, { from, to, timeZone, now = Date.now() }) {
       seconds: seconds(t.sure),
       unconfirmedSeconds: unconfirmed,
       totalSeconds: total,
-      toCustomerSeconds: between(t.start, t.arrived),
+      toCustomerSeconds: toCustomer,
+      // Google's driving time when they set off, and how much longer it took (negative: faster).
+      expectedSeconds: expected,
+      extraSeconds: expected != null && toCustomer != null ? toCustomer - expected : null,
+      // Where they stood still on the way, other than at this customer.
+      stops: t.start == null ? [] : stops
+        .filter((x) => !x.bookingIds.includes(row.bookingId))
+        .flatMap((x) => clip([[x.startedAt, x.endedAt]], t.start, t.end).map(([a, b]) => shiftRules.presentStop(x, a, b)))
+        .filter((x) => x.seconds >= 60),
       atCustomerSeconds: between(t.arrived, t.done),
       toShopSeconds: row.leg === 'pickup' ? between(t.done, t.ended) : null,
       sharedWithOthers: all.some((o) => o !== t && o.start != null && t.start != null && o.start < t.end && t.start < o.end),
@@ -265,21 +261,31 @@ function summarise(trips, { from, to, timeZone, now = Date.now() }) {
     // A trip is listed on the day it began (without a start: the day it ended).
     const listed = all.filter((t) => { const at = t.start ?? t.ended; return at != null && at >= a && at < b; });
     const open = clip(unsure, a, b);
-    if (!worked.length && !listed.length && !open.length) continue;
+    const paidToday = clip(paid, a, b);
+    const shiftsToday = shifts.filter((x) => x.start >= a && x.start < b);
+    if (!worked.length && !listed.length && !open.length && !paidToday.length && !shiftsToday.length) continue;
     const list = listed.sort((x, y) => (y.start ?? y.ended) - (x.start ?? x.ended)).map(present);
     list.forEach((t) => shown.set(t, true));
-    const first = worked[0]?.[0] ?? null;
-    const last = worked[worked.length - 1]?.[1] ?? null;
+    const first = paidToday[0]?.[0] ?? null;
+    const last = paidToday[paidToday.length - 1]?.[1] ?? null;
     const workedSeconds = seconds(worked);
     const span = first == null ? 0 : Math.round((last - first) / 1000);
     days.push({
       date,
+      // What to pay: shifts less breaks, and jobs done outside a shift.
+      paidSeconds: seconds(paidToday),
+      breakSeconds: seconds(clip(away, a, b)),
       workedSeconds,
       unconfirmedSeconds: seconds(open),
       firstStartAt: first == null ? null : new Date(first).toISOString(),
       lastFinishAt: last == null ? null : new Date(last).toISOString(),
       spanSeconds: span,
       betweenJobsSeconds: Math.max(0, span - workedSeconds),
+      shifts: shiftsToday.map(shiftRules.presentShift),
+      breakdown: shiftRules.breakdown(paidToday, { jobs: sure, atCustomer, parts }),
+      metres: parts.filter((x) => x.kind === 'drive' && x.startedAt >= a && x.startedAt < b).reduce((n, x) => n + (Number(x.metres) || 0), 0),
+      stops: stops.filter((x) => x.place === 'elsewhere')
+        .flatMap((x) => clip([[x.startedAt, x.endedAt]], a, b).map(([y, z]) => shiftRules.presentStop(x, y, z))),
       trips: list,
     });
   }
@@ -296,22 +302,31 @@ function summarise(trips, { from, to, timeZone, now = Date.now() }) {
     to,
     timeZone: zone,
     totals: {
+      paidSeconds: sum('paidSeconds'),
+      breakSeconds: sum('breakSeconds'),
+      shifts: days.reduce((n, d) => n + d.shifts.length, 0),
+      metres: sum('metres'),
+      breakdown: Object.fromEntries(
+        ['atCustomerSeconds', 'atShopSeconds', 'stoppedSeconds', 'jobDrivingSeconds', 'otherDrivingSeconds', 'unknownSeconds']
+          .map((k) => [k, days.reduce((n, d) => n + d.breakdown[k], 0)])
+      ),
       workedSeconds: sum('workedSeconds'),
       unconfirmedSeconds: sum('unconfirmedSeconds'),
       spanSeconds: sum('spanSeconds'),
       betweenJobsSeconds: sum('betweenJobsSeconds'),
-      daysWorked: days.filter((d) => d.workedSeconds > 0).length,
+      daysWorked: days.filter((d) => d.paidSeconds > 0).length,
       trips: list.length,
       pickups: count((t) => t.leg === 'pickup'),
       deliveries: count((t) => t.leg === 'delivery'),
       completed: count((t) => t.outcome === OUTCOME.COMPLETED),
       failed: count((t) => t.outcome === OUTCOME.FAILED),
       other: count((t) => ![OUTCOME.COMPLETED, OUTCOME.FAILED, 'running'].includes(t.outcome)),
-      toCheck: count((t) => t.check != null),
+      toCheck: count((t) => t.check != null) + days.reduce((n, d) => n + d.shifts.filter((x) => x.check).length, 0),
       averagePickupSeconds: average('pickup'),
       averageDeliverySeconds: average('delivery'),
     },
     running: all.some((t) => t.start != null && t.ended == null && t.start < rangeEnd && now >= rangeStart && now < rangeEnd),
+    onShift: shifts.some((x) => x.ended == null),
     days: days.reverse(),
   };
 }

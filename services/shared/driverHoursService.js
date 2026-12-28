@@ -15,6 +15,7 @@ const models = require('../../models');
 const {
   OUTCOME, GIVE_UP_AFTER, DEFAULT_ZONE, tripStep, applyEvent, summarise, checkCorrection, safeZone,
 } = require('../../utils/driverHours');
+const shiftService = require('./driverShiftService');
 const { ValidationError, NotFoundError } = require('../../middlewares/universalErrorHandler');
 
 const HOUR = 60 * 60 * 1000;
@@ -97,6 +98,7 @@ async function record(bookingId, { statusId = null, at = Date.now() } = {}) {
         ...values(next.start), bookingId, shopOwnerId, shopAddressId: b.laundryShopId || null, zoneId: b.zoneId || null,
         openKey: keyOf(bookingId, next.start.leg),
       });
+      await shiftService.noteSetOff(Number(next.start.driverId), new Date(next.start.startedAt).getTime());
     } catch (err) {
       if (err.name !== 'SequelizeUniqueConstraintError') throw err;
     }
@@ -228,6 +230,7 @@ function startDriverHoursJob() {
     busy = true;
     try {
       await sweep();
+      await shiftService.sweepShifts();
     } catch (err) {
       console.error('[driverHours] sweep:', err.message);
     } finally {
@@ -284,7 +287,7 @@ async function tripsOf(range, { driverId = null, shopOwnerId = null, shopAddress
   return select(
     details
       ? `SELECT t.*, b.orderTrackId, TRIM(CONCAT(COALESCE(c.firstName, ''), ' ', COALESCE(c.lastName, ''))) AS customerName,
-                a.postalcode AS postcode, TRIM(CONCAT(COALESCE(r.firstName, ''), ' ', COALESCE(r.lastName, ''))) AS reviewedByName
+                a.postalcode AS postcode, a.lat AS customerLat, a.lng AS customerLng, TRIM(CONCAT(COALESCE(r.firstName, ''), ' ', COALESCE(r.lastName, ''))) AS reviewedByName
            FROM driver_trips t
            LEFT JOIN bookings b ON b.id = t.bookingId
            LEFT JOIN users c ON c.id = b.customerId
@@ -296,6 +299,28 @@ async function tripsOf(range, { driverId = null, shopOwnerId = null, shopAddress
   );
 }
 
+/** The shifts touching the days, with where the driver was when `details`. */
+async function shiftsOf({ from, to }, { driverId = null, shopOwnerId = null, shopAddressId = null, zoneId = null, details = false }) {
+  const replacements = { start: new Date(moment.utc(from).valueOf() - DAY), end: new Date(moment.utc(to).valueOf() + 2 * DAY) };
+  const parts = ['s.startedAt < :end', '(s.endedAt IS NULL OR s.endedAt >= :start)'];
+  for (const [key, value] of Object.entries({ driverId, shopOwnerId, shopAddressId, zoneId })) {
+    if (value == null) continue;
+    parts.push(`s.${key} = :${key}`);
+    replacements[key] = value;
+  }
+  const shifts = await select(
+    `SELECT s.id, s.driverId, s.startedAt, s.endedAt, s.breaks, s.startedBy, s.endedBy, s.reviewedAt, s.reviewReason,
+            TRIM(CONCAT(COALESCE(r.firstName, ''), ' ', COALESCE(r.lastName, ''))) AS reviewedByName
+       FROM driver_shifts s LEFT JOIN users r ON r.id = s.reviewedByUserId
+      WHERE ${parts.join(' AND ')} ORDER BY s.startedAt`,
+    replacements
+  );
+  const track = details && shifts.length
+    ? await select('SELECT kind, startedAt, endedAt, lat, lng, metres FROM driver_track_parts WHERE shiftId IN (:ids)', { ids: shifts.map((x) => x.id) })
+    : [];
+  return { shifts, track };
+}
+
 const nameOf = (u) => [u?.firstName, u?.lastName].filter(Boolean).join(' ').trim() || (u ? `Driver ${u.id}` : null);
 
 /** One driver's days and trips. `shopOwnerId` set: only the work for that shop. */
@@ -305,18 +330,23 @@ async function getDriverHours(driverId, query = {}, { shopOwnerId = null } = {})
   const driver = await models.users.findByPk(id, { attributes: ['id', 'firstName', 'lastName', 'image', 'employeeOff'], paranoid: false });
   // A shop opens its own people, and somebody who left but has driven for it.
   const own = !shopOwnerId || id === shopOwnerId || Number(driver?.employeeOff) === shopOwnerId
-    || (driver && await models.driverTrip.count({ where: { driverId: id, shopOwnerId } }) > 0);
+    || (driver && (await models.driverTrip.count({ where: { driverId: id, shopOwnerId } })
+      || await models.driverShift.count({ where: { driverId: id, shopOwnerId } })) > 0);
   if (!driver || !own) throw new NotFoundError('Driver not found');
   const timeZone = await zoneOfShop(shopOwnerId || driver.employeeOff || id);
   const range = rangeOf(query, timeZone);
-  const trips = await tripsOf(range, { driverId: id, shopOwnerId, details: true });
+  const [trips, { shifts, track }, shop] = await Promise.all([
+    tripsOf(range, { driverId: id, shopOwnerId, details: true }),
+    shiftsOf(range, { driverId: id, shopOwnerId, details: true }),
+    shiftService.shopOf(shopOwnerId || driver.employeeOff || id),
+  ]);
   return {
     driver: { id, name: nameOf(driver), image: driver.image || null, isOwner: !driver.employeeOff },
-    ...summarise(trips, { ...range, timeZone }),
+    ...summarise(trips, { ...range, timeZone, shifts, parts: track, shop: shop.position }),
   };
 }
 
-const TEAM_KEYS = ['workedSeconds', 'unconfirmedSeconds', 'pickups', 'deliveries', 'trips', 'failed', 'toCheck'];
+const TEAM_KEYS = ['paidSeconds', 'breakSeconds', 'workedSeconds', 'unconfirmedSeconds', 'pickups', 'deliveries', 'trips', 'failed', 'toCheck'];
 
 function groupByDriver(trips) {
   const by = new Map();
@@ -331,19 +361,21 @@ async function getShopHours(shopOwnerId, query = {}) {
   const owner = Number(shopOwnerId);
   const timeZone = await zoneOfShop(owner);
   const range = rangeOf(query, timeZone);
-  const [trips, staff] = await Promise.all([
+  const [trips, { shifts }, staff] = await Promise.all([
     tripsOf(range, { shopOwnerId: owner }),
+    shiftsOf(range, { shopOwnerId: owner }),
     models.users.findAll({ where: { employeeOff: owner, status: true }, attributes: ['id'] }),
   ]);
   const by = groupByDriver(trips);
-  const ids = [...new Set([...by.keys(), ...staff.map((u) => u.id)])];
+  const shiftsBy = groupByDriver(shifts);
+  const ids = [...new Set([...by.keys(), ...shiftsBy.keys(), ...staff.map((u) => u.id)])];
   const people = ids.length
     ? await models.users.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'firstName', 'lastName', 'image', 'employeeOff'], paranoid: false })
     : [];
   const drivers = people.map((u) => {
-    const { totals, running } = summarise(by.get(u.id) || [], { ...range, timeZone });
-    return { driverId: u.id, name: nameOf(u), image: u.image || null, isOwner: u.id === owner, running, totals };
-  }).sort((a, b) => b.totals.workedSeconds - a.totals.workedSeconds || a.name.localeCompare(b.name));
+    const { totals, running, onShift } = summarise(by.get(u.id) || [], { ...range, timeZone, shifts: shiftsBy.get(u.id) });
+    return { driverId: u.id, name: nameOf(u), image: u.image || null, isOwner: u.id === owner, running, onShift, totals };
+  }).sort((a, b) => b.totals.paidSeconds - a.totals.paidSeconds || a.name.localeCompare(b.name));
   return { ...range, timeZone, totals: addUp(drivers), drivers };
 }
 
@@ -361,15 +393,18 @@ async function getHoursReport(rawFilters = {}) {
     custom: { from: filters.startDate, to: filters.endDate },
     all: { from: day(today.clone().subtract(MAX_RANGE_DAYS - 1, 'days')), to: day(today) },
   }[filters.period]);
-  const trips = await tripsOf(range, { shopAddressId: filters.shopId, zoneId: filters.zoneId });
+  const only = { shopAddressId: filters.shopId, zoneId: filters.zoneId };
+  const [trips, { shifts }] = await Promise.all([tripsOf(range, only), shiftsOf(range, only)]);
   const by = groupByDriver(trips);
-  const people = by.size
+  const shiftsBy = groupByDriver(shifts);
+  const ids = [...new Set([...by.keys(), ...shiftsBy.keys()])];
+  const people = ids.length
     ? await select(
       `SELECT u.id, u.firstName, u.lastName, u.email, u.employeeOff, s.shopName
          FROM users u LEFT JOIN bussinessInformations s ON s.id = (
            SELECT MIN(x.id) FROM bussinessInformations x WHERE x.agentId = COALESCE(u.employeeOff, u.id) AND x.deletedAt IS NULL)
         WHERE u.id IN (:ids)`,
-      { ids: [...by.keys()] }
+      { ids }
     )
     : [];
   const zones = new Map();
@@ -377,14 +412,14 @@ async function getHoursReport(rawFilters = {}) {
   for (const u of people) {
     const shop = u.employeeOff || u.id;
     if (!zones.has(shop)) zones.set(shop, await zoneOfShop(shop));
-    const { totals, running } = summarise(by.get(u.id), { ...range, timeZone: zones.get(shop) });
-    if (!totals.trips && !totals.workedSeconds && !totals.unconfirmedSeconds) continue;
-    rows.push({ driverId: u.id, driverName: nameOf(u), email: u.email, shopName: u.shopName || null, isOwner: !u.employeeOff, running, totals });
+    const { totals, running, onShift } = summarise(by.get(u.id) || [], { ...range, timeZone: zones.get(shop), shifts: shiftsBy.get(u.id) });
+    if (!totals.trips && !totals.shifts && !totals.paidSeconds && !totals.unconfirmedSeconds) continue;
+    rows.push({ driverId: u.id, driverName: nameOf(u), email: u.email, shopName: u.shopName || null, isOwner: !u.employeeOff, running, onShift, totals });
   }
   const search = filters.search.toLowerCase();
   const found = rows
     .filter((r) => !search || [r.driverName, r.email, r.shopName].some((x) => String(x || '').toLowerCase().includes(search)))
-    .sort((a, b) => b.totals.workedSeconds - a.totals.workedSeconds || a.driverId - b.driverId);
+    .sort((a, b) => b.totals.paidSeconds - a.totals.paidSeconds || a.driverId - b.driverId);
   return envelope({
     filters,
     data: found.slice(offset, offset + limit).map(({ totals, ...r }) => ({ ...r, ...totals })),

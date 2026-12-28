@@ -973,6 +973,8 @@ router.get('/getAllEmployeesWithShopInfo', asyncMiddleware(adminController.getAl
 const driverHoursController = require('../controllers/Admin/driverHours');
 router.get('/driverHours/:driverId', asyncMiddleware(driverHoursController.getHours))
 router.patch('/driverHours/:driverId/trips/:tripId', asyncMiddleware(driverHoursController.correctTrip))
+router.post('/driverHours/:driverId/shifts', asyncMiddleware(driverHoursController.saveShift))
+router.patch('/driverHours/:driverId/shifts/:shiftId', asyncMiddleware(driverHoursController.saveShift))
 //One shop employee: full page (jobs, history, attempts, tickets)
 router.get('/shopEmployees/:employeeId/overview', asyncMiddleware(shopCustomersController.getShopEmployeeOverview))
 //Shop routing restrictions (preferred head-start / marketplace hold)

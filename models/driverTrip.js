@@ -19,6 +19,7 @@ module.exports = (sequelize, DataTypes) => {
       arrivedAt: date(),
       customerDoneAt: date(),
       endedAt: date(),
+      expectedSeconds: int(),
       outcome: { type: DataTypes.STRING(20), allowNull: true },
       openKey: { type: DataTypes.STRING(40), allowNull: true },
       source: { type: DataTypes.STRING(10), allowNull: false, defaultValue: 'live' },

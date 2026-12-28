@@ -15,7 +15,8 @@ const { adminSessionKey, appSessionKey } = require('../utils/sessionKeys');
 
 const BASE = process.env.HOURS_TEST_BASE_URL || 'http://localhost:3010';
 if (!/^http:\/\/(localhost|127\.0\.0\.1)(:|$)/.test(BASE)) throw new Error('Local servers only');
-const { booking, users, addressDb, driverTrip, driverTripChange, bookingHistory, bookingAttempt, driverRoundStop } = models;
+const shiftService = require('../services/shared/driverShiftService');
+const { driverShift, driverShiftChange, driverTrackPart, booking, users, addressDb, driverTrip, driverTripChange, bookingHistory, bookingAttempt, driverRoundStop } = models;
 const { Op } = models.Sequelize;
 const DV = `hours-${Date.now()}`;
 const T = {};
@@ -167,11 +168,116 @@ async function call(who, method, url, body) {
     const t = fixed.days.flatMap((d) => d.trips).find((x) => x.id === trips[0].id);
     check('the driver sees the corrected time', t?.seconds === 1200 && t.corrected, t?.seconds);
     check('bad dates are refused', (await call('ali', 'GET', '/agent/driver-hours?from=31-12-2026')).status === 400);
+
+    // ── Shifts ──
+    const S = '/agent/driver-shift';
+    const post = (who, path, b2) => call(who, 'POST', `${S}${path}`, b2);
+    check('no shift yet', (await call('sam', 'GET', S)).data?.shift === null);
+    check('a break without a shift is refused', (await post('sam', '/break/start')).status === 400);
+    check('ending without a shift is harmless', (await post('sam', '/end')).status === 200);
+    check('signed out: no shift', (await post('nobody', '/start')).status === 403);
+    const both = await Promise.all([post('sam', '/start'), post('sam', '/start'), post('sam', '/start')]);
+    const shiftId = both[0].data?.shift?.id;
+    check('start pressed three times: one shift', shiftId && both.every((r) => r.data?.shift?.id === shiftId) && (await driverShift.count({ where: { driverId: sam } })) === 1);
+    await post('sam', '/break/start');
+    const br = await post('sam', '/break/start');
+    check('break pressed twice: one break', br.data?.shift?.onBreakSince && JSON.parse((await driverShift.findByPk(shiftId)).breaks).length === 1);
+    // Setting off ends the break.
+    const three = await order(sam);
+    await tap('sam', 'agentBookingStatusOnTheWay', three);
+    await wait(600);
+    check('setting off ends the break', (await call('sam', 'GET', S)).data?.shift?.onBreakSince === null);
+    // An hour ago: at the shop, a stop on the way, at the customer.
+    const now0 = Date.now();
+    const min = (n) => new Date(now0 - 60 * 60000 + n * 60000);
+    await driverShift.update({ startedAt: min(0), breaks: null }, { where: { id: shiftId } });
+    await driverTrip.update({ startedAt: min(10), arrivedAt: null }, { where: { bookingId: three } });
+    const shopAt = await addressDb.findByPk(template.laundryShopId);
+    const P = { shop: { lat: +shopAt.lat, lng: +shopAt.lng }, cust: { lat: at.driverLat, lng: at.driverLng } };
+    P.layby = { lat: P.shop.lat + 0.02, lng: P.shop.lng + 0.02 };
+    const pts = [];
+    const stay = (p, a2, b2) => { for (let m = a2; m <= b2; m += 0.5) pts.push({ ...p, at: min(m).toISOString(), acc: 10 }); };
+    stay(P.shop, 0, 9); stay(P.layby, 14, 26); stay(P.cust, 34, 45);
+    const send = (points, extra = {}) => post('sam', '/track', { shiftId, sentAt: new Date().toISOString(), points, ...extra });
+    check('positions are saved', (await send(pts.slice(0, 30), { expected: [{ bookingId: three, seconds: 600 }, { bookingId: one, seconds: 5 }, { bookingId: 'x', seconds: -1 }] })).data?.open === true);
+    await send(pts.slice(30));
+    await send(pts); // sent twice
+    for (const junk of [undefined, 'x', [null, 5, {}], [{ lat: 'a', lng: 'b', at: 'c' }]]) {
+      const r = await send(junk);
+      check('nonsense positions do no harm', r.status === 200, r.status);
+    }
+    check("another driver cannot write into this shift", (await post('ali', '/track', { shiftId, points: pts })).data?.open === false);
+    const audit = (await call('admin', 'GET', `/admin/driverHours/${sam}`)).data;
+    const dd = audit.days[0];
+    const tt = audit.days.flatMap((d) => d.trips).find((x) => x.bookingId === three);
+    check('the whole shift is paid', Math.abs(audit.totals.paidSeconds - 3600) < 20, audit.totals.paidSeconds);
+    check('the parts add up to it', Object.values(dd.breakdown).reduce((x, y) => x + y, 0) === dd.paidSeconds, JSON.stringify(dd.breakdown));
+    check('the stop on the way is in the order', tt?.stops.length === 1 && tt.stops[0].place === 'elsewhere' && tt.stops[0].seconds === 720, JSON.stringify(tt?.stops));
+    check("Google's time is kept once", tt?.expectedSeconds === 600);
+    check('someone else\'s order keeps none', (await driverTrip.findOne({ where: { bookingId: one } })).expectedSeconds === null);
+    const mineNow = (await call('sam', 'GET', '/agent/driver-hours')).data;
+    check('the driver sees the same', mineNow.totals.paidSeconds >= audit.totals.paidSeconds && mineNow.onShift === true);
+    // Break: nothing is recorded.
+    await post('sam', '/break/start');
+    const before = await driverTrackPart.count({ where: { driverId: sam } });
+    await wait(1100);
+    await send([{ ...P.layby, at: new Date().toISOString() }]);
+    check('nothing is recorded on a break', (await driverTrackPart.count({ where: { driverId: sam } })) === before);
+    const end = await post('sam', '/end');
+    check('ending the shift ends the break', end.data?.shift === null && JSON.parse((await driverShift.findByPk(shiftId)).breaks)[0].endedAt);
+    check('after the shift: told to stop sending', (await send([{ ...P.shop, at: new Date(Date.now() + 5000).toISOString() }])).data?.open === false);
+    // The next job starts a shift by itself, because this driver uses them; ali never did.
+    await tap('sam', 'driverStatusArrived', three);
+    const four = await order(sam);
+    await tap('sam', 'agentBookingStatusOnTheWay', four);
+    await wait(600);
+    const auto = (await call('sam', 'GET', S)).data?.shift;
+    check('a forgotten start: the first job starts the shift', auto?.startedBy === 'job');
+    check('a driver who never used shifts gets none', (await driverShift.count({ where: { driverId: ali } })) === 0);
+    // Forgotten end: one reminder, then closed at the last moment seen.
+    let pushes = 0;
+    const sendNotification = async () => { pushes += 1; };
+    await driverShift.update({ startedAt: new Date(Date.now() - 11 * 3600000) }, { where: { id: auto.id } });
+    await shiftService.sweepShifts({ sendNotification });
+    await shiftService.sweepShifts({ sendNotification });
+    check('reminded once', pushes === 1 && (await driverShift.findByPk(auto.id)).endedAt === null, pushes);
+    await driverTrip.update({ startedAt: new Date(Date.now() - 15 * 3600000) }, { where: { bookingId: four } });
+    await driverTrip.destroy({ where: { bookingId: three } });
+    await driverShift.update({ startedAt: new Date(Date.now() - 17 * 3600000) }, { where: { id: auto.id } });
+    await shiftService.sweepShifts({ sendNotification });
+    const shut = await driverShift.findByPk(auto.id);
+    check('closed at the last tap', shut.endedBy === 'server' && Math.abs(shut.endedAt - (Date.now() - 15 * 3600000)) < 5000, shut.endedAt);
+    // The office.
+    const H = (h) => new Date(Date.now() - h * 3600000).toISOString();
+    const su = `/admin/driverHours/${sam}/shifts`;
+    const fix = { startedAt: H(17), endedAt: H(12), breakMinutes: 30, reason: 'E2E' };
+    check('shift: a reason is needed', (await call('admin', 'PATCH', `${su}/${auto.id}`, { ...fix, reason: '' })).status === 400);
+    check('shift: view only is refused', (await call('viewer', 'PATCH', `${su}/${auto.id}`, fix)).status === 403 && (await call('viewer', 'POST', su, fix)).status === 403);
+    check('shift: another zone is refused', (await call('outzone', 'PATCH', `${su}/${auto.id}`, fix)).status === 404);
+    check('shift: not through another driver', (await call('admin', 'PATCH', `/admin/driverHours/${ali}/shifts/${auto.id}`, fix)).status === 404);
+    check('shift: corrected', (await call('admin', 'PATCH', `${su}/${auto.id}`, fix)).status === 200);
+    const clash = await call('admin', 'POST', su, { ...fix, startedAt: H(13), endedAt: H(11) });
+    check('shift: two at the same time are refused', clash.status === 400 && /already has a shift/.test(clash.message), clash.message);
+    check('shift: a forgotten one is added', (await call('admin', 'POST', su, { ...fix, startedAt: H(40), endedAt: H(35), breakMinutes: 0 })).status === 200);
+    const from = new Date(Date.now() - 3 * 86400000).toISOString().slice(0, 10);
+    const all = (await call('admin', 'GET', `/admin/driverHours/${sam}?from=${from}`)).data;
+    const list = all.days.flatMap((d) => d.shifts);
+    check('shift: paid less the break', list.find((x) => x.id === auto.id)?.paidSeconds === 4.5 * 3600, list.length);
+    check('shift: old times are kept', (await driverShiftChange.count({ where: { shiftId: list.map((x) => x.id) } })) === 2);
+    const rep = await call('admin', 'GET', '/admin/reports/driver-hours?period=this_week&search=HoursE2E');
+    const row = rep.data?.data?.find((r) => r.driverId === sam);
+    check('the report shows the same paid time', row?.paidSeconds === (await call('admin', 'GET', `/admin/driverHours/${sam}?from=${rep.data.summary.from}&to=${rep.data.summary.to}`)).data.totals.paidSeconds, row?.paidSeconds);
+    const tm = (await call('owner', 'GET', `/agent/driver-hours/team?from=${rep.data.summary.from}`)).data;
+    check('and so does the shop', tm.drivers.find((d) => d.driverId === sam)?.totals.paidSeconds === row?.paidSeconds);
   } finally {
     const mine = await driverTrip.findAll({ where: { bookingId: orders }, attributes: ['id'] });
     await driverTripChange.destroy({ where: { tripId: mine.map((x) => x.id) } });
     for (const m of [driverTrip, bookingAttempt, bookingHistory, driverRoundStop]) await m.destroy({ where: { bookingId: orders } });
     await models.sequelize.query('DELETE FROM agent_compliance_events WHERE bookingId IN (:orders)', { replacements: { orders: orders.length ? orders : [0] } }).catch(() => {});
+    const theirs = await driverShift.findAll({ where: { driverId: people }, attributes: ['id'] });
+    await driverShiftChange.destroy({ where: { shiftId: theirs.map((x) => x.id) } });
+    await driverTrackPart.destroy({ where: { driverId: people } });
+    await driverShift.destroy({ where: { driverId: people } });
     await booking.destroy({ where: { id: orders }, force: true });
     await users.destroy({ where: { id: people }, force: true });
     if (roleIds.length) {

@@ -360,6 +360,12 @@ const runsJobs = requireAnyCapability([
 const driverHoursController = require("../controllers/Agent/driverHoursController");
 router.get("/driver-hours", validateAccessToken, requireAnyCapability(["canViewStaffActivity", "canRunAssignedJobs", "canRunAssignedPickup", "canRunAssignedDelivery"]), asyncMiddleware(driverHoursController.getHours));
 router.get("/driver-hours/team", validateAccessToken, requireCapability("canViewStaffActivity"), asyncMiddleware(driverHoursController.getTeamHours));
+router.get("/driver-shift", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.getShift));
+router.post("/driver-shift/start", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.startShift));
+router.post("/driver-shift/break/start", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.startBreak));
+router.post("/driver-shift/break/end", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.endBreak));
+router.post("/driver-shift/end", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.endShift));
+router.post("/driver-shift/track", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.addTrack));
 router.get("/driver-round", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.getRound));
 router.put("/driver-round", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.saveRound));
 router.post("/driver-round/drives", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.saveDrives));
