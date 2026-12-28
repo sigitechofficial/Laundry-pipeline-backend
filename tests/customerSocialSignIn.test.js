@@ -179,6 +179,16 @@ const referralStub = {
         if (!String(args.code ?? '').trim()) return null;
         return this.answer || { code: 'JDC7AK7Y8', added: true, status: 'active', message: 'Referral code added.' };
     },
+    // The optional "Got a friend's code?" step after sign-in (signInPrompt, tested in
+    // tests/referralSignInPrompt.test.js): passed on as data.referralPrompt.
+    promptCalls: [],
+    prompt: null,
+    promptThrows: false,
+    async signInPrompt(userId) {
+        this.promptCalls.push(userId);
+        if (this.promptThrows) throw new Error('db down');
+        return this.prompt;
+    },
     async linkReferral() { throw new Error('not used by social sign-in'); },
     async assertSignupCode() {},
     async activateAfterSignup() { return null; },
@@ -424,6 +434,49 @@ async function run() {
         assert.equal(refused.data.referral.added, false);
         assert.equal(refused.data.referral.reason, 'This referral code is not valid.');
         referralStub.answer = null;
+    }
+    {
+        // The optional code step: asked for when no code was added with this sign-in; its
+        // answer reaches the app / website as data.referralPrompt; it never blocks the sign-in.
+        const login = (email, extra = {}) => callCustomerLogin({
+            signedFrom: 'google', firebaseIdToken: idToken({ email, uid: `uid-${email}` }), firebaseProjectId: PRIMARY,
+            firstName: 'Step', lastName: 'Test', phoneNum: '7400000069', countryCode: '+44', ...extra,
+        });
+        const offer = { friendOffer: '£10 off your first order of £20 or more' };
+
+        resetDb([]);
+        referralStub.prompt = offer; referralStub.promptCalls = [];
+        const fresh = await login('step1@x.test');
+        assert.equal(fresh.status, '1');
+        assert.deepEqual(fresh.data.referralPrompt, offer, 'new account, no code: step offered');
+        assert.deepEqual(referralStub.promptCalls, [record.created[0].id]);
+
+        resetDb([]);
+        referralStub.promptCalls = [];
+        const withCode = await login('step2@x.test', { referralCode: 'JDC7AK7Y8' });
+        assert.equal(withCode.data.referral.added, true);
+        assert.equal('referralPrompt' in withCode.data, false, 'code added with the sign-in: no step');
+        assert.deepEqual(referralStub.promptCalls, [], 'not even asked');
+
+        resetDb([]);
+        referralStub.answer = { code: 'JDCZZZZZZ', added: false, status: 'not_added', reason: 'This referral code is not valid.', message: 'x' };
+        const badCode = await login('step3@x.test', { referralCode: 'JDCZZZZZZ' });
+        assert.deepEqual(badCode.data.referralPrompt, offer, 'code not added: the step lets them try another');
+        referralStub.answer = null;
+
+        resetDb([CUSTOMER_ME]);
+        referralStub.prompt = null; referralStub.promptCalls = [];
+        const existing = await callCustomerLogin({ email: 'me@x.test', signedFrom: 'google', firebaseIdToken: idToken(), firebaseProjectId: PRIMARY });
+        assert.equal(existing.status, '1');
+        assert.equal('referralPrompt' in existing.data, false, 'service says no (existing account): no step');
+        assert.deepEqual(referralStub.promptCalls, [20], 'existing account path asks too (Apple phone step signs in twice)');
+
+        resetDb([]);
+        referralStub.prompt = offer; referralStub.promptThrows = true;
+        const broken = await login('step4@x.test');
+        assert.equal(broken.status, '1', 'a failing check never blocks the sign-in');
+        assert.equal('referralPrompt' in broken.data, false);
+        referralStub.prompt = null; referralStub.promptThrows = false;
     }
     {
         // Through the real route handler: the ID token and the country code of the request reach the

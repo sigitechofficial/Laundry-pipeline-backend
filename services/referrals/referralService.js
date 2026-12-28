@@ -447,6 +447,35 @@ async function signInCodeResult({ userId, code: raw, newAccount, deviceId = null
   }
 }
 
+/** How long after a Google / Apple account is made the app may still offer the code step. */
+const SIGN_IN_PROMPT_MINUTES = 30;
+
+/**
+ * After a Google / Apple sign-in: should the app / website show the optional "Got a friend's
+ * code?" step? Only for an account made in the last few minutes (so the Apple phone step,
+ * which signs in twice, still gets it), referrals on, no referral yet, no order yet.
+ * Never throws: the sign-in must not fail on it.
+ * @returns {null | { friendOffer: string|null }}
+ */
+async function signInPrompt(userId) {
+  try {
+    if (!userId) return null;
+    const program = await getCurrentProgram();
+    if (!program?.enabled) return null;
+    const user = await User.findByPk(userId, { attributes: ['id', 'createdAt', 'userTypeId'] });
+    if (!user || Number(user.userTypeId) !== 2 || !user.createdAt) return null;
+    if (Date.now() - new Date(user.createdAt).getTime() > SIGN_IN_PROMPT_MINUTES * 60 * 1000) return null;
+    if (await Referral.count({ where: { refereeId: userId } })) return null;
+    if ((await nonCancelledOrderCount(userId)) > 0) return null;
+    await warmCurrencySymbols().catch(() => {});
+    const sym = currencySymbolOf(program.currency) || '£';
+    return { friendOffer: rules.friendOfferLabel(program, sym) || null };
+  } catch (err) {
+    console.warn(`[referrals] sign-in prompt check failed for user ${userId}: ${err.message}`);
+    return null;
+  }
+}
+
 /** A sign-up confirmed (OTP): its referral starts now, after the checks. Never throws. */
 async function activateAfterSignup(userId, deviceId = null) {
   try {
@@ -1160,6 +1189,7 @@ module.exports = {
   linkReferral,
   activateAfterSignup,
   checkoutRefusal,
+  signInPrompt,
   referralSegments,
   grantReward,
   onBookingCompleted,

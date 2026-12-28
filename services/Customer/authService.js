@@ -112,6 +112,21 @@ const referralService = require('../referrals/referralService');
  * Customer Authentication Service
  * Handles all customer authentication related business logic
  */
+/**
+ * Google / Apple: the optional "Got a friend's code?" step after sign-in. Not when a code
+ * was just added with this sign-in (it is linked, or waiting for a check).
+ */
+async function referralPromptFor(userId, referral) {
+    if (referral?.added) return {};
+    try {
+        const prompt = await referralService.signInPrompt(userId);
+        return prompt ? { referralPrompt: prompt } : {};
+    } catch (err) {
+        console.warn(`[referrals] sign-in prompt skipped for user ${userId}: ${err.message}`);
+        return {};
+    }
+}
+
 class CustomerAuthService {
     /**
      * Verifies social sign-ins (services/shared/firebaseSocialIdentity.js). Created on first use;
@@ -648,6 +663,7 @@ class CustomerAuthService {
                 zoneId: zoneData ? zoneData.id : null,
                 zoneName: zoneData ? zoneData.name : null,
                 ...(referral ? { referral } : {}),
+                ...(await referralPromptFor(userData.id, referral)),
             };
         }
 
@@ -763,6 +779,7 @@ class CustomerAuthService {
                 zoneId: zoneData ? zoneData.id : null,
                 zoneName: zoneData ? zoneData.name : null,
                 ...(referral ? { referral } : {}),
+                ...(await referralPromptFor(socialUserFind.id, referral)),
             };
         }
 

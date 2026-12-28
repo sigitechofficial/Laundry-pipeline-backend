@@ -166,6 +166,8 @@ async function loginUser(req, res) {
             }
             // Google / Apple with a friend's code: added or not, and why (shown by the app / website).
             if (result.referral) output.data.referral = result.referral;
+            // New Google / Apple account with no friend's code yet: the app / website offers the optional code step.
+            if (result.referralPrompt) output.data.referralPrompt = result.referralPrompt;
             return res.json(output);
         }
     }
