@@ -49,7 +49,7 @@ as for any offer, and:
 | Sign-up (email) | `POST /customer/registerCustomer` `referralCode` — a bad code is a 400 before the account is made. Linked as `unverified`, starts at OTP. |
 | Sign-up (Google/Apple) | `POST /customer/loginUser` `referralCode` — new accounts only; a bad code never blocks sign-in. |
 | App / website after joining | `POST /customer/referral/apply { code }` |
-| Checkout code box | `/customer/applyCoupon`, `/promotions/validate-code`, `/promotions/evaluate`, `createBooking` — a referral code links the customer; the order carries no code, the offer applies by itself. Works on old app builds. |
+| Checkout code box | **Not a way in (from 28 Dec 2026).** The box is for discount codes only. `/customer/applyCoupon` and `/promotions/validate-code` answer 400 with the reason and never link: `REFERRAL_SIGNUP_ONLY` ("Invite codes can only be added when you sign up"), or for a customer already linked to that code `REFERRAL_ALREADY_ON_ACCOUNT` (applies by itself, no code needed) / `REFERRAL_IN_REVIEW` / `REFERRAL_REJECTED` / `REFERRAL_NOT_NEW` / `REFERRAL_EXPIRED`. `/promotions/evaluate` and `createBooking` drop a referral code silently, never failing the order. Backend only, so old app builds behave the same. |
 | Invite link | `https://www.justdrycleans.com/invite/CODE` (shared from the app and website). App installed → opens the app (Android App Links, iOS Universal Links). Not installed → website invite page: Android goes to Google Play with `referrer=ref=CODE` (the app reads it after install), iPhone gets the App Store and sees the code, computers sign up on the website. Older `/?ref=CODE` links still work on the website. The page checks the code with `GET /customer/referral/check?code=` (public, rate limited) |
 
 Refused (400, `details.code`): referrals off (`REFERRAL_OFF`), unknown code or inviter
@@ -95,5 +95,5 @@ offer is ready / used / expired, and whether a code can still be added.
 
 - `node tests/referralRules.test.js` (in `npm test`)
 - `PROMO_TEST_BASE_URL=http://localhost:3010 npm run test:referral-e2e` — local stack only,
-  84 checks: sign-up, checkout code, discount, reward, limit, review, refund, reports,
+  90 checks: sign-up, checkout code box refused, discount, reward, limit, review, refund, reports,
   settings change.

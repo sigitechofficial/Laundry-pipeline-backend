@@ -4,8 +4,9 @@
  * Refer a friend (docs/REFERRALS.md).
  *
  * - Every customer has a code (users.referralCode, made on first use).
- * - A new customer links to a code at sign-up, from a link, or by typing it in the checkout
- *   code box (older apps too). One referral per customer; never their own code.
+ * - A new customer links to a code at sign-up, from a link, or in Refer a friend. The checkout
+ *   code box is for discount codes only: a friend's code typed there is turned away
+ *   (checkoutRefusal) and never links. One referral per customer; never their own code.
  * - The friend's discount is a Promotions offer made by Referral settings (systemKey
  *   'referral', automatic, only for customers in segment "referral-offer:<id>", first order
  *   only). So bills, receipts, limits, cancel/refund and reports work as for any offer, and
@@ -475,33 +476,39 @@ async function activateAfterSignup(userId, deviceId = null) {
 }
 
 /**
- * A code typed in the checkout code box. Not a referral code → null (the normal code
- * checks run). Otherwise links the customer (if needed) and checks the offer can be used.
- * @param {{ soft?: boolean }} opts soft: never throw (placing an order must not fail on it)
- * @returns {null | { referral: object, promotionId: number, code: string, error?: string }}
+ * A code typed in the checkout code box. Friend's codes are added at sign-up only (business
+ * rule, Dec 2026), so the box never links anyone: it says why the code is not taken.
+ * Not a referral code → null (the normal code checks run).
+ * @returns {null | { code: string, errorCode: string, message: string }}
  */
-async function checkoutCode({ customerId, code: raw, deviceId = null, soft = false }) {
+async function checkoutRefusal({ customerId, code: raw }) {
   const code = rules.normalizeReferralCode(raw);
-  if (!customerId || !rules.isReferralCodeShape(code)) return null;
+  if (!rules.isReferralCodeShape(code)) return null;
   if (!(await User.count({ where: { referralCode: code, userTypeId: 2 } }))) return null;
-  try {
-    const { referral } = await linkReferral({ refereeId: customerId, code, source: 'checkout', deviceId });
-    if (referral.status === 'review') {
-      throw fail('Thanks! Your referral is being checked. The offer is ready once it is approved.', 'REFERRAL_IN_REVIEW');
-    }
-    if (referral.status === 'rejected') throw fail("This referral offer can't be used on your account.", 'REFERRAL_REJECTED');
-    if (referral.expiresAt && new Date(referral.expiresAt) < new Date()) {
-      throw fail('Your referral offer has expired.', 'REFERRAL_EXPIRED');
-    }
-    if ((await nonCancelledOrderCount(customerId)) > 0) {
-      throw fail('Your referral offer was for your first order only.', 'REFERRAL_NOT_NEW');
-    }
-    return { referral, promotionId: referral.promotionId, code };
-  } catch (err) {
-    if (!soft) throw err;
-    console.warn(`[referrals] checkout code for customer ${customerId} not used: ${err.message}`);
-    return { referral: null, promotionId: null, code, error: err.message };
+  const refuse = (message, errorCode) => ({ code, errorCode, message });
+  const mine = customerId
+    ? await Referral.findOne({ where: { refereeId: customerId }, attributes: ['id', 'code', 'status', 'expiresAt', 'referrerId'] })
+    : null;
+  if (!mine || mine.code !== code) {
+    return refuse(
+      "This is a friend's invite code. Invite codes can only be added when you sign up. This box is for discount codes.",
+      'REFERRAL_SIGNUP_ONLY'
+    );
   }
+  if (mine.status === 'rejected') return refuse("This referral offer can't be used on your account.", 'REFERRAL_REJECTED');
+  if (mine.status === 'review' || mine.status === 'unverified') {
+    return refuse('Your referral is being checked. The offer is ready once it is approved.', 'REFERRAL_IN_REVIEW');
+  }
+  if ((await nonCancelledOrderCount(customerId)) > 0) {
+    return refuse('Your referral offer was for your first order only.', 'REFERRAL_NOT_NEW');
+  }
+  if (mine.expiresAt && new Date(mine.expiresAt) < new Date()) {
+    return refuse('Your referral offer has expired.', 'REFERRAL_EXPIRED');
+  }
+  return refuse(
+    "Your friend's offer is already on your account. It is added by itself at checkout, no code needed.",
+    'REFERRAL_ALREADY_ON_ACCOUNT'
+  );
 }
 
 /**
@@ -1152,7 +1159,7 @@ module.exports = {
   assertSignupCode,
   linkReferral,
   activateAfterSignup,
-  checkoutCode,
+  checkoutRefusal,
   referralSegments,
   grantReward,
   onBookingCompleted,

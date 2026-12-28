@@ -1851,11 +1851,10 @@ class CustomerOrderService {
             ValidationError
         );
 
-        // A friend's referral code in the code box (services/referrals/referralService.js): the
-        // customer is linked to the inviter and the referral offer applies by itself, so the
-        // order carries no code. Never fails the order (the code box already told them why).
+        // A friend's referral code sent as the order's code (services/referrals/referralService.js):
+        // sign-up only, so it is dropped and never links the customer. Never fails the order (the
+        // code box already said why); a referral offer already on the account applies by itself.
         if (couponCode && (await require('../referrals/referralService').isReferralCode(couponCode))) {
-            await require('../referrals/referralService').checkoutCode({ customerId: userId, code: couponCode, soft: true });
             couponCode = null;
         }
 

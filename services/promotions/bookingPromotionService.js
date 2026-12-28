@@ -208,27 +208,13 @@ async function codeOfferResponse(promo, { zoneId, laundryCartAmount = 0, code, r
 
 /**
  * A friend's referral code typed in the checkout code box (services/referrals/referralService.js).
- * Not a referral code → null, and the normal code checks run. Otherwise the customer is linked
- * to the inviter (if not yet) and gets the referral offer's answer, or a ValidationError
- * saying why it cannot be used. The offer itself is automatic: the order needs no code.
+ * Not a referral code → null, and the normal code checks run. Otherwise a ValidationError says
+ * why: friend's codes are added at sign-up only, and the box never links anyone.
  */
-async function referralCheckoutOffer({ code, customerId, zoneId, laundryCartAmount = 0, paymentType, collectionDate, deliveryDate, serviceIds }) {
-  const referrals = require('../referrals/referralService');
-  const hit = await referrals.checkoutCode({ customerId, code });
-  if (!hit) return null;
-  if (zoneId == null || zoneId === '') {
-    throw new ValidationError('Choose a collection address in a valid zone to use this code.');
-  }
-  if (!isPromotionsCheckoutEnabled(zoneId)) throw new ValidationError('Referral offers are not available in your area yet.');
-  const context = await bookingContext({ zoneId, customerId, couponCode: null, paymentType, collectionDate, deliveryDate });
-  const { eligible, rejected } = await evaluateBookingEligibility(context);
-  const own = eligible.find((e) => Number(e.promotion.id) === Number(hit.promotionId));
-  if (!own) {
-    const why = rejected.find((r) => Number(r.promotion?.id ?? r.promotionId) === Number(hit.promotionId));
-    throw new ValidationError(customerReason(why?.reasons?.[0], why?.promotion) || 'Your referral offer is not available right now.');
-  }
-  await assertOrderHasOfferService(own.promotion, serviceIds);
-  return codeOfferResponse(own.promotion, { zoneId, laundryCartAmount, code: hit.code, referral: true });
+async function referralCheckoutOffer({ code, customerId }) {
+  const refusal = await require('../referrals/referralService').checkoutRefusal({ customerId, code });
+  if (!refusal) return null;
+  throw new ValidationError(refusal.message, { code: refusal.errorCode });
 }
 
 /**

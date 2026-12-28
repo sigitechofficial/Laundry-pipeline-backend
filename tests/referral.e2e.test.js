@@ -318,16 +318,32 @@ async function main() {
       await agent('POST', '/agentCancelBooking', { bookingId: second.id, reasonText: 'QA cancel' });
     }
 
-    // ── F. Linked at checkout (older app: code typed in the code box) ──
+    // ── F. Code box is for discount codes: a friend's code is sign-up only, never links ──
     let F2;
     {
       F2 = await customer('Chen');
       const ap = await F2.api('POST', '/applyCoupon', { code: codeA, zoneId, laundryCartAmount: 0 });
-      check('checkout', 'referral code in the coupon box: accepted, links the friend', ap.status === 200 && ap.json?.data?.referral === true && (await referralOf(F2.id))?.source === 'checkout', `${ap.status} ${ap.message}`);
-      const b = await book(F2, 'checkout code', { couponCode: codeA });
+      check('checkout', 'referral code in the coupon box (applyCoupon): 400, sign-up only, not linked', ap.status === 400 && /when you sign up/.test(ap.message) && !(await referralOf(F2.id)), `${ap.status} ${ap.message}`);
+      const vc = await validateCode(F2, codeA);
+      check('checkout', 'referral code in the coupon box (validate-code): 400 REFERRAL_SIGNUP_ONLY, not linked', vc.status === 400 && vc.code === 'REFERRAL_SIGNUP_ONLY' && !(await referralOf(F2.id)), `${vc.status} ${vc.code} ${vc.message}`);
+      const lower = await validateCode(F2, ` ${codeA.toLowerCase()} `);
+      check('checkout', 'same code in lower case with spaces: also turned away', lower.status === 400 && lower.code === 'REFERRAL_SIGNUP_ONLY', `${lower.status} ${lower.code}`);
+      const ev = await F2.api('POST', '/promotions/evaluate', { zoneId, items: [], couponCodes: [codeA] });
+      check('checkout', 'evaluate with the code: no error, not linked', ev.status === 200 && !(await referralOf(F2.id)), `${ev.status} ${ev.message}`);
+      const F2b = await customer('Chen B');
+      const sneaky = await book(F2b, 'checkout code ignored', { couponCode: codeA });
+      const sneakyHold = await models.promotionRedemption.count({ where: { bookingId: sneaky.id, promotionId: promoId } });
+      check('checkout', 'order sent with the code anyway: placed, code dropped, no referral, no offer', Boolean(sneaky.id) && !(await referralOf(F2b.id)) && sneakyHold === 0, `${sneaky.id} holds=${sneakyHold}`);
+      await agent('POST', '/agentCancelBooking', { bookingId: sneaky.id, reasonText: 'QA cancel' });
+
+      // Linked the allowed way (Refer a friend), the offer applies by itself, no code needed.
+      const link = await F2.api('POST', '/referral/apply', { code: codeA });
+      check('checkout', 'Refer a friend still links a new customer', link.status === 200 && (await referralOf(F2.id))?.source === 'app', `${link.status} ${link.message}`);
+      const own = await validateCode(F2, codeA);
+      check('checkout', 'linked friend typing the same code: told it applies by itself', own.status === 400 && own.code === 'REFERRAL_ALREADY_ON_ACCOUNT' && /no code needed/.test(own.message), `${own.status} ${own.code} ${own.message}`);
+      const b = await book(F2, 'linked first order');
       const hold = await models.promotionRedemption.findOne({ where: { bookingId: b.id, promotionId: promoId } });
-      const codeHolds = await models.promotionRedemption.count({ where: { bookingId: b.id, couponCodeId: { [Op.ne]: null } } });
-      check('checkout', 'order placed with the code: referral offer held, no code kept on the order', hold?.status === 'RESERVED' && !hold.couponCodeId && codeHolds === 0, `${hold?.status} ${hold?.couponCodeId}`);
+      check('checkout', 'first order without a code: referral offer held', hold?.status === 'RESERVED' && !hold.couponCodeId, `${hold?.status} ${hold?.couponCodeId}`);
       const d = await shopAdds(F2, b.id);
       check('checkout', 'invoice: £10 off', discountOf(d) === 10, `£${discountOf(d)}`);
       await payCash(F2, b.id);

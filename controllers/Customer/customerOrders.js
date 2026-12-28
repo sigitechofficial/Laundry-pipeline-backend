@@ -1105,28 +1105,21 @@ async function applyCoupon(req, res) {
     // One code box: a Promotions code (flag on for the zone) answers in the legacy shape below.
     const bookingPromotionService = require('../../services/promotions/bookingPromotionService');
     const serviceIds = Array.isArray(req.body?.serviceIds) ? req.body.serviceIds : undefined;
-    // A friend's referral code (services/referrals/referralService.js) works in the same box.
-    let result = await bookingPromotionService.referralCheckoutOffer({
-        code,
-        customerId: userId,
-        zoneId: resolvedZoneId,
-        laundryCartAmount: laundry,
-        serviceIds,
-    });
-    if (!result) {
-        await bookingPromotionService.assertLegacyCodeAllowed(code, resolvedZoneId);
-        result = (await bookingPromotionService.usesPromotionCode(code, resolvedZoneId))
-            ? await bookingPromotionService.validateCodeForCheckout({
-                  code,
-                  customerId: userId,
-                  zoneId: resolvedZoneId,
-                  laundryCartAmount: laundry,
-                  serviceIds,
-              })
-            : await couponService.validateCoupon(code, laundry, userId, {
-                  zoneId: resolvedZoneId,
-              });
-    }
+    // A friend's referral code (services/referrals/referralService.js) is sign-up only: the
+    // box answers 400 with the reason and never links the customer.
+    await bookingPromotionService.referralCheckoutOffer({ code, customerId: userId });
+    await bookingPromotionService.assertLegacyCodeAllowed(code, resolvedZoneId);
+    const result = (await bookingPromotionService.usesPromotionCode(code, resolvedZoneId))
+        ? await bookingPromotionService.validateCodeForCheckout({
+              code,
+              customerId: userId,
+              zoneId: resolvedZoneId,
+              laundryCartAmount: laundry,
+              serviceIds,
+          })
+        : await couponService.validateCoupon(code, laundry, userId, {
+              zoneId: resolvedZoneId,
+          });
 
     return ResponseHelper.success(res, result.customerMessage || 'Coupon reserved', {
         couponId: result.couponId,

@@ -12,7 +12,6 @@ const { ValidationError } = require('../../middlewares/universalErrorHandler');
 const customerCredit = require('../../services/promotions/customerCreditService');
 const { quoteCreditAtBooking } = require('../../services/promotions/bookingPromotionService');
 const referrals = require('../../services/referrals/referralService');
-const { promotion: Promotion } = require('../../models');
 
 /** Zone from the request (query/body) or the customer's token; never trusted for anything else. */
 function zoneIdOf(req) {
@@ -35,31 +34,15 @@ module.exports = {
     const code = String(req.body?.code ?? '').trim();
     if (!code) throw new ValidationError('Enter a coupon code');
     const zoneId = zoneIdOf(req);
-    // A friend's referral code (services/referrals/referralService.js): links the customer;
-    // the offer then applies by itself, no code needed on the order.
-    let referral;
-    try {
-      referral = await referrals.checkoutCode({ customerId: req.user?.id, code });
-    } catch (err) {
-      if (!(err instanceof ValidationError)) throw err;
-      const errorCode = err.details?.code || 'REFERRAL_INVALID';
-      return res.status(400).json({ success: false, code: errorCode, message: err.message, errors: [{ code, error: errorCode, message: err.message }] });
-    }
-    if (referral) {
-      const promo = await Promotion.findByPk(referral.promotionId);
-      return res.json({
-        success: true,
-        data: {
-          couponCode: referral.code,
-          referral: true,
-          promotion: promo ? {
-            id: promo.id,
-            name: promo.name,
-            description: promo.description,
-            benefitType: promo.benefitType,
-            label: buildOfferLabel(promo),
-          } : null,
-        },
+    // A friend's referral code (services/referrals/referralService.js) is added at sign-up only:
+    // the code box says why it is not taken and never links the customer.
+    const refusal = await referrals.checkoutRefusal({ customerId: req.user?.id, code });
+    if (refusal) {
+      return res.status(400).json({
+        success: false,
+        code: refusal.errorCode,
+        message: refusal.message,
+        errors: [{ code, error: refusal.errorCode, message: refusal.message }],
       });
     }
     const { valid, errors } = await validateCouponCodes([code], { customerId: req.user?.id, zoneId });
@@ -91,12 +74,11 @@ module.exports = {
    */
   async evaluate(req, res) {
     const body = req.body || {};
-    // Referral codes are not order codes: link the customer (best effort) and leave them out.
+    // Referral codes are not order codes (sign-up only): leave them out, never link.
     const sent = body.couponCodes ?? (body.couponCode ? [body.couponCode] : []);
     const couponCodes = [];
     for (const c of Array.isArray(sent) ? sent : [sent]) {
-      const hit = await referrals.checkoutCode({ customerId: req.user?.id, code: c, soft: true });
-      if (!hit) couponCodes.push(c);
+      if (!(await referrals.isReferralCode(c))) couponCodes.push(c);
     }
     const context = await buildPromotionContext({
       zoneId: zoneIdOf(req),
