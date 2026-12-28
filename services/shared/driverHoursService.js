@@ -303,7 +303,10 @@ async function getDriverHours(driverId, query = {}, { shopOwnerId = null } = {})
   const id = Number(driverId);
   if (!Number.isInteger(id) || id <= 0) throw new ValidationError('Invalid driver id');
   const driver = await models.users.findByPk(id, { attributes: ['id', 'firstName', 'lastName', 'image', 'employeeOff'], paranoid: false });
-  if (!driver) throw new NotFoundError('Driver not found');
+  // A shop opens its own people, and somebody who left but has driven for it.
+  const own = !shopOwnerId || id === shopOwnerId || Number(driver?.employeeOff) === shopOwnerId
+    || (driver && await models.driverTrip.count({ where: { driverId: id, shopOwnerId } }) > 0);
+  if (!driver || !own) throw new NotFoundError('Driver not found');
   const timeZone = await zoneOfShop(shopOwnerId || driver.employeeOff || id);
   const range = rangeOf(query, timeZone);
   const trips = await tripsOf(range, { driverId: id, shopOwnerId, details: true });
