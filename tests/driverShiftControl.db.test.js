@@ -8,6 +8,7 @@ require('dotenv').config();
 const assert = require('assert');
 const models = require('../models');
 const svc = require('../services/shared/driverShiftService');
+const { SYSTEM_ROLES } = require('../constants/systemRoles');
 
 const { booking, driverTrip, driverShift, driverShiftChange, addressDb, users } = models;
 const { Op } = models.Sequelize;
@@ -31,7 +32,7 @@ const near = (a, b, by = 5) => Math.abs(a - b) <= by;
     return u.id;
   };
   const pushes = [];
-  const sendNotification = async (id, title, body) => { pushes.push({ id, title, body }); };
+  const sendNotification = async (id, title, body, data) => { pushes.push({ id, title, body, data }); };
   const mine = (id) => pushes.filter((p) => p.id === id);
   const sweep = async () => { await svc.sweepShifts({ sendNotification }); await new Promise((r) => setTimeout(r, 20)); };
   const shop = (id, action, more) => svc.controlShift(id, { action, ...more }, { role: 'shop', userId: owner, shopOwnerId: owner, sendNotification });
@@ -49,6 +50,7 @@ const near = (a, b, by = 5) => Math.abs(a - b) <= by;
     const ali = await person('Ali');
     const sam = await person('Sam');
     const off = await person('Off', { status: false });
+    const boss = await person('Boss', { roleId: SYSTEM_ROLES.LAUNDRY_SHOP_MANAGER });
 
     // ── Idle ──
     await svc.startShift(ali, owner);
@@ -61,6 +63,14 @@ const near = (a, b, by = 5) => Math.abs(a - b) <= by;
     assert.strictEqual((await svc.getShift(ali)).shift.askStillWorking, true);
     await sweep(); await sweep();
     assert.strictEqual(mine(ali).length, 1, 'asked once');
+    // The shop's owner and the manager who may change shifts hear about it, once, with the driver's name.
+    for (const id of [owner, boss]) {
+      assert.strictEqual(mine(id).length, 1);
+      assert.strictEqual(mine(id)[0].title, 'Ali Shifttest has no jobs');
+      assert.match(mine(id)[0].body, /^No jobs for 31 minutes/);
+      assert.deepStrictEqual(mine(id)[0].data, { type: 'driver_idle', driverId: String(ali), driverName: 'Ali Shifttest' });
+    }
+    assert.strictEqual(mine(sam).length + mine(off).length, 0, 'not other drivers');
     assert.strictEqual((await shift()).endedAt, null, 'the shift goes on');
     // A job for today, for next week, and one long forgotten.
     await set({ idleAskedAt: null });

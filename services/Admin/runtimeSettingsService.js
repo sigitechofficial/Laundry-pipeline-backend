@@ -15,6 +15,26 @@ const DEFINITIONS = {
     envKey: "GEOFENCE_BYPASS_ENABLED",
     defaultValue: false,
   },
+  noShowBypassEnabled: {
+    type: "boolean",
+    label: "No-show outside the booked time",
+    description:
+      "When on, a driver who has arrived can mark \"Customer not available\" outside the booked window too (earlier, later or on another day), once they have waited the minutes below. Marked before the window starts, the customer pays no fee. Off = not before the window starts.",
+    group: "no_show",
+    envKey: "NO_SHOW_BYPASS_ENABLED",
+    defaultValue: false,
+  },
+  noShowBypassMinutes: {
+    type: "integer",
+    label: "No-show outside the booked time: wait (minutes)",
+    description:
+      "Minutes after \"Arrived\" before the driver can mark the customer as not available outside the booked window. 0 = at once. Inside the window the no-show policy's own wait applies.",
+    group: "no_show",
+    envKey: "NO_SHOW_BYPASS_MINUTES",
+    defaultValue: 15,
+    min: 0,
+    max: 1440,
+  },
   invoiceAutoChargeEnabled: {
     type: "boolean",
     label: "Invoice auto-charge",

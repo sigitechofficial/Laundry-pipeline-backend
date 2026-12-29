@@ -11,6 +11,7 @@ const {
 const { chargeOffSession, getIntent, cancelPaymentIntent } = require('../../controllers/stripe');
 const { buildStripeChargePresentation } = require('../../utils/stripePaymentMetadata');
 const { slotDateTime } = require('../../utils/bookingPunctuality');
+const { noShowWait } = require('../../utils/noShowWait');
 const {
     resolveNoShowPolicyForBooking,
     loadBookingForAttempts,
@@ -690,6 +691,7 @@ class NoShowEnforcementService {
         bookingData,
         attemptType,
         driverLateMinutes = 0,
+        beforeWindow = false,
         policyRecord,
     }) {
         const config = policyRecord?.noShowConfig;
@@ -730,6 +732,13 @@ class NoShowEnforcementService {
             feeWaived = true;
             feeWaiveReason = `Driver arrived ${driverLateMinutes}m after the scheduled window`;
             policyApplied = 'driver_late_waiver';
+        }
+        // Marked before the customer had to be there (admin's bypass): never a fee.
+        if (beforeWindow) {
+            feeAmount = 0;
+            feeWaived = true;
+            feeWaiveReason = 'Marked before the booked window started';
+            policyApplied = 'before_window';
         }
 
         // Per-customer cap: after N no-shows in the cap window the customer has used up their
@@ -799,18 +808,41 @@ class NoShowEnforcementService {
         return lateMs > 0 ? Math.floor(lateMs / 60000) : 0;
     }
 
-    _graceState(arrivedAt, graceMinutes) {
-        const arrived = moment(arrivedAt);
-        const graceEnd = arrived.clone().add(graceMinutes || 0, 'minutes');
-        const now = moment();
-        const graceElapsed = now.isSameOrAfter(graceEnd);
-        const graceSecondsRemaining = graceElapsed ? 0 : graceEnd.diff(now, 'seconds');
-        return {
+    /**
+     * From when the driver may mark a no-show (utils/noShowWait.js), as the app shows it.
+     * `waitMessage`: why they cannot yet, when it is not the ordinary wait at the door.
+     */
+    async _graceState(bookingData, attemptType, arrivedAt, graceMinutes) {
+        const isPickup = attemptType === 'pickup';
+        const day = isPickup ? bookingData.collectionDate : bookingData.deliveryDate;
+        const from = isPickup ? bookingData.collectionTimeFrom : bookingData.deliveryTimeFrom;
+        const windowStart = slotDateTime(day, from, false);
+        const runtimeSettings = require('../Admin/runtimeSettingsService');
+        const bypassOn = await runtimeSettings.getBoolean('noShowBypassEnabled');
+        const now = Date.now();
+        const wait = noShowWait({
+            arrivedAt,
             graceMinutes,
-            graceEndAt: graceEnd.toISOString(),
+            windowStart,
+            windowEnd: slotDateTime(day, isPickup ? bookingData.collectionTimeTo : bookingData.deliveryTimeTo, true),
+            bypassMinutes: bypassOn ? await runtimeSettings.getInteger('noShowBypassMinutes') : null,
+            now,
+        });
+        const graceElapsed = now >= wait.allowedAt;
+        let waitMessage = null;
+        if (!graceElapsed && wait.reason === 'window') {
+            const start = moment(windowStart);
+            const when = `${start.isSame(moment(now), 'day') ? '' : `${start.format('ddd D MMM')} at `}${start.format('HH:mm')}`;
+            waitMessage = `The ${isPickup ? 'collection' : 'delivery'} window starts ${start.isSame(moment(now), 'day') ? 'at' : 'on'} ${when}. You can mark the customer as not available only once it has started.`;
+        }
+        return {
+            graceMinutes: wait.waitMinutes,
+            graceEndAt: new Date(wait.allowedAt).toISOString(),
             graceElapsed,
-            graceSecondsRemaining,
+            graceSecondsRemaining: graceElapsed ? 0 : Math.ceil((wait.allowedAt - now) / 1000),
             canMarkFailed: graceElapsed,
+            waitMessage,
+            beforeWindow: wait.beforeWindow,
         };
     }
 
@@ -940,11 +972,12 @@ class NoShowEnforcementService {
               );
         const config = policyRecord?.noShowConfig;
         const graceMinutes = resolveGraceMinutesOnSite(config);
-        const grace = this._graceState(openAttempt.arrivedAt, graceMinutes);
+        const { beforeWindow, ...grace } = await this._graceState(bookingData, normalizedType, openAttempt.arrivedAt, graceMinutes);
         const feePreview = await this.calculateNoShowFee({
             bookingData,
             attemptType: normalizedType,
             driverLateMinutes: 0,
+            beforeWindow,
             policyRecord,
         });
 
@@ -1148,22 +1181,23 @@ class NoShowEnforcementService {
 
         // The customer only has to be home from the start of their window: a driver who arrives
         // early waits (or comes back) instead of marking a no-show that may cost the customer a fee.
-        const isPickupLeg = normalizedType === 'pickup';
-        const windowStart = slotDateTime(
-            isPickupLeg ? bookingData.collectionDate : bookingData.deliveryDate,
-            isPickupLeg ? bookingData.collectionTimeFrom : bookingData.deliveryTimeFrom,
-            false
-        );
-        if (windowStart && Date.now() < windowStart.getTime()) {
-            const startsAt = String(isPickupLeg ? bookingData.collectionTimeFrom : bookingData.deliveryTimeFrom).slice(0, 5);
-            throw new ValidationError(
-                `The ${isPickupLeg ? 'collection' : 'delivery'} window starts at ${startsAt}. You can mark the customer as not available only once it has started.`
-            );
-        }
-
+        // The admin can allow it outside the window (Runtime checks: noShowBypassEnabled).
         const openAttempt = await this.getOpenAttempt(bookingId, normalizedType);
         if (!openAttempt) {
             throw new ConflictError('No open attempt found. Mark Arrived first.');
+        }
+        const policyRecord = await this.resolveNoShowPolicy(bookingData);
+        const grace = await this._graceState(
+            bookingData,
+            normalizedType,
+            openAttempt.arrivedAt,
+            resolveGraceMinutesOnSite(policyRecord?.noShowConfig)
+        );
+        if (!grace.graceElapsed) {
+            throw new ValidationError(
+                grace.waitMessage ||
+                    `Grace period not elapsed. Wait ${grace.graceSecondsRemaining}s or ${grace.graceMinutes} minutes from arrival.`
+            );
         }
 
         let contactedAtFail = {
@@ -1185,17 +1219,6 @@ class NoShowEnforcementService {
             );
         }
 
-        const policyRecord = await this.resolveNoShowPolicy(bookingData);
-        const config = policyRecord?.noShowConfig;
-        const graceMinutes = resolveGraceMinutesOnSite(config);
-        const grace = this._graceState(openAttempt.arrivedAt, graceMinutes);
-
-        if (!grace.graceElapsed) {
-            throw new ValidationError(
-                `Grace period not elapsed. Wait ${grace.graceSecondsRemaining}s or ${graceMinutes} minutes from arrival.`
-            );
-        }
-
         // Authoritative driver-lateness computed from the recorded arrival vs
         // the scheduled window — never trust the client's driverLateMinutes.
         const computedLateMinutes = this._computeDriverLateMinutes(
@@ -1212,12 +1235,14 @@ class NoShowEnforcementService {
             bookingData,
             attemptType: normalizedType,
             driverLateMinutes: effectiveLateMinutes,
+            beforeWindow: grace.beforeWindow,
             policyRecord,
         });
         // Flag the booking as "driver was late" only when the policy actually
         // waived the fee for that reason — this keeps the customer's free
         // reschedule aligned with the admin's waiveFeeIfDriverLate toggle.
-        const driverArrivedLate = policyFee.policyApplied === 'driver_late_waiver';
+        // Too early is not the customer's fault either: no fee and a free reschedule.
+        const driverArrivedLate = ['driver_late_waiver', 'before_window'].includes(policyFee.policyApplied);
         const feeResult = attemptFailReasonService.applyReasonToFee(
             policyFee,
             resolvedReason

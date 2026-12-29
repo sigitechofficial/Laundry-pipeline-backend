@@ -331,7 +331,29 @@ async function askIdle({ now, send }) {
     if (askAt == null || now < askAt || ms(shift.idleAskedAt) >= askAt) continue;
     // One server process asks; `idleAskedAt` is what it was when read.
     const [mine] = await models.driverShift.update({ idleAskedAt: DB_DATE(now) }, { where: { id: shift.id, idleAskedAt: shift.idleAskedAt, endedAt: null } });
-    if (mine) send(shift.driverId, 'Still working?', 'You have no jobs right now. If you have finished, open the app and end your shift.', { type: 'driver_shift' });
+    if (!mine) continue;
+    send(shift.driverId, 'Still working?', 'You have no jobs right now. If you have finished, open the app and end your shift.', { type: 'driver_shift' });
+    await tellShopIdle(shift, now - work.get(shift.id).idleSince, send).catch((err) => console.error('[driverShift] shop:', err.message));
+  }
+}
+
+/** The shop can end or pause the shift itself: the owner, and managers who may (as `controlShift`'s route asks). */
+async function tellShopIdle(shift, idle, send) {
+  const owner = Number(shift.shopOwnerId);
+  const { getEffectiveShopCapabilities } = require('../../utils/shopAgentContext');
+  const [driver, staff] = await Promise.all([
+    models.users.findByPk(shift.driverId, { attributes: ['id', 'firstName', 'lastName'] }),
+    models.users.findAll({ where: { employeeOff: owner, status: true }, attributes: ['id', 'employeeOff', 'classifiedAsId', 'roleId'] }),
+  ]);
+  const may = await Promise.all(staff.map(async (u) => {
+    const caps = await getEffectiveShopCapabilities(u);
+    return u.id !== shift.driverId && caps.canAssignStaff && caps.canViewStaffActivity ? u.id : null;
+  }));
+  const name = [driver?.firstName, driver?.lastName].filter(Boolean).join(' ') || 'A driver';
+  const minutes = Math.floor(idle / MINUTE);
+  const time = minutes < 60 ? `${minutes} minutes` : hoursAndMinutes(minutes * 60);
+  for (const id of [owner, ...may]) {
+    if (id) send(id, `${name} has no jobs`, `No jobs for ${time}, but the shift is still running. Tap to end or pause it.`, { type: 'driver_idle', driverId: String(shift.driverId), driverName: name });
   }
 }
 
