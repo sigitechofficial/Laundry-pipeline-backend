@@ -364,5 +364,6 @@ router.get('/support/tickets', validateAccessToken, asyncMiddleware(supportTicke
 router.post('/support/tickets', validateAccessToken, supportPhotos.array('photos', 10), asyncMiddleware(supportTicketController.customerCreate))
 router.get('/support/tickets/:ticketId', validateAccessToken, asyncMiddleware(supportTicketController.customerGet))
 router.post('/support/tickets/:ticketId/messages', validateAccessToken, supportPhotos.array('photos', 10), asyncMiddleware(supportTicketController.customerReply))
+router.post('/support/tickets/:ticketId/solved', validateAccessToken, asyncMiddleware(supportTicketController.customerConfirm))
 
 module.exports=router

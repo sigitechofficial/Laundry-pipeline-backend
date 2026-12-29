@@ -56,6 +56,13 @@ module.exports = (sequelize, DataTypes) => {
       resolvedAt: { type: DataTypes.DATE, allowNull: true },
       resolutionNote: { type: DataTypes.STRING(1000), allowNull: true },
       closedAt: { type: DataTypes.DATE, allowNull: true },
+      // The customer or shop wrote and support has not answered them yet (services/support/supportProgress.js).
+      awaitingReplySince: { type: DataTypes.DATE, allowNull: true },
+      // What the person who raised it said: it is sorted, and how we did (1-5).
+      confirmedAt: { type: DataTypes.DATE, allowNull: true },
+      rating: { type: DataTypes.TINYINT, allowNull: true },
+      ratingComment: { type: DataTypes.STRING(500), allowNull: true },
+      ratedAt: { type: DataTypes.DATE, allowNull: true },
     },
     { sequelize, modelName: 'supportTicket', tableName: 'support_tickets' }
   );

@@ -1097,6 +1097,7 @@ router.get("/support/tickets", validateAccessToken, requireShopStaff, asyncMiddl
 router.post("/support/tickets", validateAccessToken, requireShopStaff, supportPhotos.array("photos", 10), asyncMiddleware(supportTicketController.shopCreate));
 router.get("/support/tickets/:ticketId", validateAccessToken, requireShopStaff, asyncMiddleware(supportTicketController.shopGet));
 router.post("/support/tickets/:ticketId/messages", validateAccessToken, requireShopStaff, supportPhotos.array("photos", 10), asyncMiddleware(supportTicketController.shopReply));
+router.post("/support/tickets/:ticketId/solved", validateAccessToken, requireShopStaff, asyncMiddleware(supportTicketController.shopConfirm));
 // Help & support: the questions written for shops and drivers (and for everyone), switched on.
 router.get("/support/faqs", validateAccessToken, requireShopStaff, asyncMiddleware(async (req, res) => {
     const faqs = await require("../services/Admin/faqService").getAllFAQs({ status: true, audience: "shop" });

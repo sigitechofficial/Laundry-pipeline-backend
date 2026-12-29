@@ -106,6 +106,11 @@ const customerReply = withUploads(async (req, res) => {
   return ResponseHelper.success(res, 'Message sent', data);
 });
 
+async function customerConfirm(req, res) {
+  const data = await service.customerConfirm(req.user.id, req.params.ticketId, req.body || {});
+  return ResponseHelper.success(res, 'Thanks for telling us', data);
+}
+
 // ─── shop ───────────────────────────────────────────────────────────────────
 
 /** The signed-in shop person (role from requireShopStaff) and the shop they act for. */
@@ -157,7 +162,23 @@ const shopReply = withUploads(async (req, res) => {
   return ResponseHelper.success(res, 'Reply sent', data);
 });
 
+async function shopConfirm(req, res) {
+  const data = await service.shopConfirm(await viewerOf(req), req.params.ticketId, req.body || {});
+  return ResponseHelper.success(res, 'Thanks for telling us', data);
+}
+
 // ─── admin ──────────────────────────────────────────────────────────────────
+
+async function adminOverview(req, res) {
+  const data = await service.adminOverview({ authz: req.adminAuthz || {}, days: req.query.days });
+  return ResponseHelper.success(res, 'Support overview', data);
+}
+
+async function adminNoReplyNeeded(req, res) {
+  const data = await service.adminNoReplyNeeded(req.adminAuthz || {}, await adminActor(req), req.params.ticketId);
+  return ResponseHelper.success(res, 'No reply needed', data);
+}
+
 
 async function adminList(req, res) {
   const data = await service.adminList({ authz: req.adminAuthz || {}, adminId: req.user.id, ...req.query });
@@ -179,6 +200,7 @@ async function adminMeta(req, res) {
     priorities: catalog.PRIORITIES.map((value) => ({ value, label: catalog.PRIORITY_LABELS[value] })),
     sources: catalog.SOURCES.map((value) => ({ value, label: catalog.SOURCE_LABELS[value] })),
     queues: service.QUEUES,
+    replyTemplates: catalog.REPLY_TEMPLATES,
     safetyCodes: catalog.SAFETY_CODES,
     staffRoles: Object.entries(catalog.STAFF_ROLE_LABELS).map(([value, label]) => ({ value, label })),
     settings: cfg,
@@ -365,6 +387,10 @@ module.exports = {
   customerList,
   customerGet,
   customerReply,
+  customerConfirm,
+  shopConfirm,
+  adminOverview,
+  adminNoReplyNeeded,
   shopCategories,
   shopList,
   shopGet,

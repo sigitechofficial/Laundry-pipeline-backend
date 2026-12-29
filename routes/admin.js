@@ -1265,6 +1265,7 @@ const supportTicketController = require('../controllers/supportTicketController'
 const supportPhotos = require('../services/support/supportFiles').multerUpload(multer, 10);
 router.get('/supportTickets', asyncMiddleware(supportTicketController.adminList));
 router.get('/supportTickets/meta', asyncMiddleware(supportTicketController.adminMeta));
+router.get('/supportTickets/overview', asyncMiddleware(supportTicketController.adminOverview));
 router.get('/supportTickets/customers', asyncMiddleware(supportTicketController.adminCustomerSearch));
 router.get('/supportTickets/customers/:customerId/orders', asyncMiddleware(supportTicketController.adminCustomerOrders));
 router.post('/supportTickets', asyncMiddleware(supportTicketController.adminCreate));
@@ -1275,6 +1276,7 @@ router.patch('/supportTickets/:ticketId/assign', asyncMiddleware(supportTicketCo
 router.patch('/supportTickets/:ticketId/priority', asyncMiddleware(supportTicketController.adminPriority));
 router.patch('/supportTickets/:ticketId/category', asyncMiddleware(supportTicketController.adminCategory));
 router.patch('/supportTickets/:ticketId/manualReview', asyncMiddleware(supportTicketController.adminManualReview));
+router.patch('/supportTickets/:ticketId/noReplyNeeded', asyncMiddleware(supportTicketController.adminNoReplyNeeded));
 // Compensation from the ticket (refund, credit, coupon, shop credit): Support Tickets permission, no amount limit.
 router.get('/supportTickets/:ticketId/compensations', asyncMiddleware(supportTicketController.adminCompensations));
 router.get('/supportTickets/:ticketId/compensations/options', asyncMiddleware(supportTicketController.adminCompensationOptions));

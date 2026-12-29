@@ -19,6 +19,7 @@ const catalog = require('./supportCatalog');
 const files = require('./supportFiles');
 const orderTiming = require('./supportOrderTiming');
 const orderDetails = require('./supportOrderDetails');
+const progress = require('./supportProgress');
 const { resolveBookingOperationalTimeZone } = require('../../utils/countryTimeZone');
 const { isUserBlocked } = require('../../utils/accountBlocked');
 
@@ -309,7 +310,7 @@ function messageJson(m, attachments = [], viewer = null) {
   };
 }
 
-function summaryJson(t, audience, viewer = null) {
+function summaryJson(t, audience, viewer = null, cfg = null) {
   const base = {
     id: t.id,
     ticketNumber: t.ticketNumber,
@@ -334,7 +335,30 @@ function summaryJson(t, audience, viewer = null) {
     base.raisedByRole = t.raisedByRole || null;
     base.replyBy = t.shopAskedAt && !t.shopAnsweredAt ? t.shopReplyBy || null : null;
   }
+  if (cfg) {
+    base.progress = progress.progressFor(t, audience, { promise: promiseFor(cfg, t.priority), reopenUntil: reopenUntilOf(t, cfg) });
+  }
   return base;
+}
+
+/** Until when a reply still reopens a solved ticket. */
+function reopenUntilOf(t, cfg) {
+  return t.status === STATUS.RESOLVED && t.resolvedAt ? new Date(new Date(t.resolvedAt).getTime() + cfg.reopenDays * 86400000) : null;
+}
+
+/** What the person who raised the ticket can still tell us about the result. */
+function feedbackJson(t, cfg, isTheirs) {
+  const until = reopenUntilOf(t, cfg);
+  const open = OPEN_STATUSES.includes(t.status);
+  return {
+    // "It's sorted": while it is open, or solved and not answered yet.
+    canConfirm: isTheirs && (open || (t.status === STATUS.RESOLVED && !t.confirmedAt)),
+    canReopen: isTheirs && t.status === STATUS.RESOLVED && !(until && until < new Date()),
+    canRate: isTheirs && !open && t.rating == null,
+    confirmedAt: t.confirmedAt || null,
+    rating: t.rating ?? null,
+    ratingComment: t.ratingComment || null,
+  };
 }
 
 async function threadFor(ticketId, channels, viewer = null) {
@@ -540,6 +564,7 @@ async function createCustomerTicket({
         appVersion: clean(appVersion, 40) || null,
         deviceInfo: clean(deviceInfo, 160) || null,
         lastMessageAt: now,
+        awaitingReplySince: now,
         adminUnread: 1,
       },
       { transaction }
@@ -678,6 +703,7 @@ async function createShopTicket({ viewer, categoryCode, bookingId = null, descri
         appVersion: clean(appVersion, 40) || null,
         deviceInfo: clean(deviceInfo, 160) || null,
         lastMessageAt: now,
+        awaitingReplySince: now,
         adminUnread: 1,
       },
       { transaction }
@@ -753,6 +779,7 @@ async function createAdminTicket({ admin, source = 'phone', customerId = null, b
         assignedAdminId: admin.id,
         contactPreference: source === 'phone' ? 'phone' : 'email',
         lastMessageAt: now,
+        awaitingReplySince: now,
       },
       { transaction }
     );
@@ -791,8 +818,9 @@ async function listCustomerTickets(customerId, { status = 'all', page = 1, limit
   });
   const unread = await supportTicket.sum('customerUnread', { where: { customerId, raisedBy: { [Op.ne]: 'shop' } } });
   const last = await orderDetails.lastCustomerMessages(rows.map((t) => t.id));
+  const cfg = await settings();
   return {
-    tickets: rows.map((t) => ({ ...summaryJson(t, 'customer'), lastMessage: last.get(t.id) || null })),
+    tickets: rows.map((t) => ({ ...summaryJson(t, 'customer', null, cfg), lastMessage: last.get(t.id) || null })),
     unread: Number(unread) || 0,
     pagination: { page: pg, limit: lim, total: count, totalPages: Math.max(1, Math.ceil(count / lim)) },
   };
@@ -813,10 +841,10 @@ async function getCustomerTicket(customerId, ticketId, { markRead = true } = {})
     orderDetails.customerOrderSummary(t.bookingId, customerId, shopNameFor),
     orderDetails.customerCompensation(t.id),
   ]);
-  const reopenUntil =
-    t.status === STATUS.RESOLVED && t.resolvedAt ? new Date(new Date(t.resolvedAt).getTime() + cfg.reopenDays * 86400000) : null;
+  const reopenUntil = reopenUntilOf(t, cfg);
   return {
-    ...summaryJson(t, 'customer'),
+    ...summaryJson(t, 'customer', null, cfg),
+    feedback: feedbackJson(t, cfg, true),
     description: t.description,
     items: t.items || [],
     contactPreference: t.contactPreference,
@@ -851,8 +879,9 @@ async function addCustomerMessage({ ticket, customer, body, uploaded = [], cfg }
       { transaction }
     );
     await saveAttachments(ticket.id, m.id, CHANNEL.CUSTOMER, { type: 'customer', id: customer.id }, uploaded, transaction);
-    const patch = { lastMessageAt: new Date(), adminUnread: literal('adminUnread + 1') };
+    const patch = { lastMessageAt: new Date(), adminUnread: literal('adminUnread + 1'), awaitingReplySince: ticket.awaitingReplySince || new Date() };
     if (reopened) {
+      patch.confirmedAt = null;
       patch.status = STATUS.IN_PROGRESS;
       patch.resolvedAt = null;
       await logEvent(ticket.id, 'reopened', actor, { from: STATUS.RESOLVED, to: STATUS.IN_PROGRESS }, transaction);
@@ -919,7 +948,7 @@ async function listShopTickets(viewer, { status = 'all', page = 1, limit = 20, b
   return {
     tickets: rows.map((t) => {
       t.shopReplyBy = t.shopAskedAt ? new Date(new Date(t.shopAskedAt).getTime() + cfg.shopReplyHours * 3600000) : null;
-      return summaryJson(t, 'shop', viewer);
+      return summaryJson(t, 'shop', viewer, cfg);
     }),
     unread: Number(unread) || 0,
     pagination: { page: pg, limit: lim, total: count, totalPages: Math.max(1, Math.ceil(count / lim)) },
@@ -947,7 +976,9 @@ async function getShopTicket(viewer, ticketId, { markRead = true } = {}) {
       : (await supportTicketAttachment.findAll({ where: { ticketId: t.id, channel: CHANNEL.CUSTOMER, uploadedByType: 'customer' }, order: [['id', 'ASC']] })).map(attachmentJson);
   t.shopReplyBy = t.shopAskedAt ? new Date(new Date(t.shopAskedAt).getTime() + cfg.shopReplyHours * 3600000) : null;
   return {
-    ...summaryJson(t, 'shop', viewer),
+    ...summaryJson(t, 'shop', viewer, cfg),
+    feedback: feedbackJson(t, cfg, isRaiser(t, viewer)),
+    promise: t.raisedBy === 'shop' ? promiseFor(cfg, t.priority) : null,
     raisedBy: t.raisedBy,
     isPrivate: catalog.PRIVATE_STAFF_CODES.includes(t.categoryCode),
     problem: t.raisedBy === 'shop' ? t.description : null,
@@ -979,6 +1010,9 @@ async function shopReply(viewer, ticketId, { body, uploaded = [] }) {
     );
     await saveAttachments(t.id, m.id, CHANNEL.SHOP, { type: 'shop', id: actor.id }, uploaded, transaction);
     const patch = { lastMessageAt: new Date(), adminUnread: literal('adminUnread + 1') };
+    const reopens = t.status === STATUS.RESOLVED && t.raisedBy === 'shop';
+    // A late word on a solved customer ticket does not put it back on support's list.
+    if (OPEN_STATUSES.includes(t.status) || reopens) patch.awaitingReplySince = t.awaitingReplySince || new Date();
     if (colleagueId) patch.shopUnread = literal('shopUnread + 1');
     if (t.shopAskedAt && !t.shopAnsweredAt) {
       patch.shopAnsweredAt = new Date();
@@ -987,8 +1021,9 @@ async function shopReply(viewer, ticketId, { body, uploaded = [] }) {
     if (t.status === STATUS.WAITING_SHOP) {
       patch.status = STATUS.IN_PROGRESS;
       await logEvent(t.id, 'status', actor, { from: t.status, to: STATUS.IN_PROGRESS, note: 'Shop replied' }, transaction);
-    } else if (t.status === STATUS.RESOLVED && t.raisedBy === 'shop') {
+    } else if (reopens) {
       patch.status = STATUS.IN_PROGRESS;
+      patch.confirmedAt = null;
       patch.resolvedAt = null;
       await logEvent(t.id, 'reopened', actor, { from: STATUS.RESOLVED, to: STATUS.IN_PROGRESS }, transaction);
     }
@@ -1002,9 +1037,64 @@ async function shopReply(viewer, ticketId, { body, uploaded = [] }) {
   return getShopTicket(viewer, t.id);
 }
 
+// ─── "it's sorted" and the rating ───────────────────────────────────────────
+
+const RATING_COMMENT_MAX = 500;
+
+/** 1-5, or null when none was given. */
+function ratingOf(raw) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const n = Number(raw);
+  if (!Number.isInteger(n) || n < 1 || n > 5) throw new ValidationError('Choose 1 to 5 stars.');
+  return n;
+}
+
+/**
+ * The person who raised the ticket says it is sorted, and may rate the help (now or later).
+ * An open ticket becomes solved, and a reply still reopens it like any solved ticket. Tapping
+ * twice changes nothing.
+ */
+async function confirmSolved(t, actor, { rating, comment }) {
+  const stars = ratingOf(rating);
+  const open = OPEN_STATUSES.includes(t.status);
+  if (t.status === STATUS.CLOSED && stars == null) throw new ConflictError('This ticket is already closed.');
+  const now = new Date();
+  const patch = {};
+  if (t.status !== STATUS.CLOSED && !t.confirmedAt) patch.confirmedAt = now;
+  if (open) Object.assign(patch, { status: STATUS.RESOLVED, resolvedAt: now, resolutionNote: null, awaitingReplySince: null });
+  if (stars != null) Object.assign(patch, { rating: stars, ratingComment: clean(comment, RATING_COMMENT_MAX) || null, ratedAt: now });
+  if (!Object.keys(patch).length) return;
+  await models.sequelize.transaction(async (transaction) => {
+    // Only from the status we read: support may have closed or reopened it meanwhile.
+    const [changed] = await supportTicket.update(patch, { where: { id: t.id, status: t.status }, transaction });
+    if (!changed) throw new ConflictError('This ticket has just changed. Open it again to see it.');
+    if (open) await logEvent(t.id, 'status', actor, { from: t.status, to: STATUS.RESOLVED, note: 'They said it is sorted' }, transaction);
+    if (patch.confirmedAt) await logEvent(t.id, 'confirmed', actor, {}, transaction);
+    if (stars != null) await logEvent(t.id, 'rated', actor, { to: String(stars), note: patch.ratingComment }, transaction);
+  });
+  if (stars != null && stars <= 2) {
+    alertAdmins(t, `${stars}-star rating on ${t.ticketNumber}`, patch.ratingComment || t.subject);
+  }
+}
+
+async function customerConfirm(customerId, ticketId, body = {}) {
+  const t = await customerTicketRow(customerId, ticketId);
+  const customer = await users.findByPk(customerId, { attributes: ['id', 'firstName', 'lastName'] });
+  await confirmSolved(t, { type: 'customer', id: customerId, name: fullName(customer) }, body);
+  return getCustomerTicket(customerId, t.id);
+}
+
+/** Only the person who wrote it: an owner cannot close a driver's report for them. */
+async function shopConfirm(viewer, ticketId, body = {}) {
+  const t = await shopTicketRow(viewer, ticketId);
+  if (!isRaiser(t, viewer)) throw new ForbiddenError('Only the person who reported this can say it is sorted.');
+  await confirmSolved(t, { type: 'shop', id: viewer.id, name: fullName(viewer) }, body);
+  return getShopTicket(viewer, t.id);
+}
+
 // ─── admin side ─────────────────────────────────────────────────────────────
 
-const QUEUES = Object.freeze(['all', 'unassigned', 'mine', 'waiting', 'safety', 'shop', 'manual_review', 'resolved', 'closed']);
+const QUEUES = Object.freeze(['all', 'needs_reply', 'overdue', 'unassigned', 'mine', 'waiting', 'safety', 'shop', 'manual_review', 'resolved', 'closed']);
 
 function adminScope(authz = {}) {
   const where = {};
@@ -1014,8 +1104,23 @@ function adminScope(authz = {}) {
   return where;
 }
 
-function queueWhere(queue, adminId) {
+/** Past the reply time promised for its priority. */
+function overdueWhere(cfg, now = new Date()) {
+  return {
+    status: { [Op.in]: [...OPEN_STATUSES] },
+    [Op.or]: catalog.PRIORITIES.map((priority) => ({
+      priority,
+      awaitingReplySince: { [Op.lt]: new Date(now.getTime() - (cfg.promiseHours[priority] || cfg.promiseHours.normal) * 3600000) },
+    })),
+  };
+}
+
+function queueWhere(queue, adminId, cfg) {
   switch (queue) {
+    case 'needs_reply':
+      return { awaitingReplySince: { [Op.ne]: null }, status: { [Op.in]: [...OPEN_STATUSES] } };
+    case 'overdue':
+      return overdueWhere(cfg);
     case 'unassigned':
       return { assignedAdminId: null, status: { [Op.in]: [...OPEN_STATUSES] } };
     case 'mine':
@@ -1043,9 +1148,10 @@ function queueWhere(queue, adminId) {
 const PRIORITY_ORDER = literal("FIELD(`supportTicket`.`priority`, 'urgent', 'high', 'normal', 'low')");
 
 async function adminList({ authz = {}, adminId, queue = 'all', status, priority, category, source, raisedBy, raisedByRole, shopUserId, zoneId, bookingId, customerId, q, from, to, page = 1, limit = 25 } = {}) {
+  const cfg = await settings();
   const scope = adminScope(authz);
   // The zone scope stays apart: a queue or filter on the same column must narrow it, not replace it.
-  const where = { ...queueWhere(QUEUES.includes(queue) || queue === 'any' ? queue : 'all', adminId), [Op.and]: [scope] };
+  const where = { ...queueWhere(QUEUES.includes(queue) || queue === 'any' ? queue : 'all', adminId, cfg), [Op.and]: [scope] };
   if (status && catalog.STATUS_LABELS[status]) where.status = status;
   if (priority && catalog.PRIORITIES.includes(priority)) where.priority = priority;
   if (category) where.categoryCode = String(category);
@@ -1102,7 +1208,12 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
       { model: users, as: 'customer', attributes: ['id', 'firstName', 'lastName'] },
       { model: users, as: 'assignee', attributes: ['id', 'firstName', 'lastName'] },
     ],
-    order: [...(queue === 'any' ? [] : [[PRIORITY_ORDER, 'ASC']]), ['lastMessageAt', 'DESC'], ['id', 'DESC']],
+    // Lists of people waiting: the longest wait first within each priority.
+    order: [
+      ...(queue === 'any' ? [] : [[PRIORITY_ORDER, 'ASC']]),
+      ...(['needs_reply', 'overdue'].includes(queue) ? [['awaitingReplySince', 'ASC']] : [['lastMessageAt', 'DESC']]),
+      ['id', 'DESC'],
+    ],
     limit: lim,
     offset: (pg - 1) * lim,
     distinct: true,
@@ -1114,8 +1225,13 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
       shopNames.set(key, t.laundryShopId ? await shopNameFor(t.laundryShopId) : await shopNameForOwner(t.shopUserId));
     }
   }
+  const last = await lastRaiserMessages(rows);
   return {
     tickets: rows.map((t) => ({
+      lastMessage: last.get(t.id) || null,
+      replyClock: progress.replyClock(t, cfg.promiseHours),
+      rating: t.rating ?? null,
+      confirmedAt: t.confirmedAt || null,
       id: t.id,
       ticketNumber: t.ticketNumber,
       subject: t.subject,
@@ -1140,18 +1256,89 @@ async function adminList({ authz = {}, adminId, queue = 'all', status, priority,
       lastMessageAt: t.lastMessageAt || t.createdAt,
       createdAt: t.createdAt,
     })),
-    counts: await adminQueueCounts({ authz, adminId }),
+    counts: await adminQueueCounts({ authz, adminId, cfg }),
     pagination: { page: pg, limit: lim, total: count, totalPages: Math.max(1, Math.ceil(count / lim)) },
   };
 }
 
-async function adminQueueCounts({ authz = {}, adminId }) {
+/** Newest message people wrote on each ticket (not automatic ones, not internal notes). */
+async function lastRaiserMessages(rows) {
+  const out = new Map();
+  if (!rows.length) return out;
+  const found = await models.sequelize.query(
+    `SELECT m.ticketId, m.senderType, m.body FROM support_ticket_messages m
+       JOIN (SELECT ticketId, MAX(id) AS id FROM support_ticket_messages
+              WHERE ticketId IN (:ids) AND channel <> 'internal' AND senderType <> 'system' AND isAuto = 0
+              GROUP BY ticketId) x ON x.id = m.id`,
+    { replacements: { ids: rows.map((t) => t.id) }, type: models.sequelize.QueryTypes.SELECT }
+  );
+  for (const m of found) out.set(m.ticketId, { from: m.senderType, text: clean(m.body, 160) || 'Photo' });
+  return out;
+}
+
+async function adminQueueCounts({ authz = {}, adminId, cfg }) {
+  const conf = cfg || (await settings());
   const scope = adminScope(authz);
   const out = {};
   for (const queue of QUEUES) {
-    out[queue] = await supportTicket.count({ where: { ...queueWhere(queue, adminId), [Op.and]: [scope] } });
+    out[queue] = await supportTicket.count({ where: { ...queueWhere(queue, adminId, conf), [Op.and]: [scope] } });
   }
   return out;
+}
+
+/**
+ * How support is doing: what is waiting now, and the last `days` days (reply time, time to
+ * solve, ratings, and the problems people report most). Same zone rules as the list.
+ */
+async function adminOverview({ authz = {}, days = 30 }) {
+  const cfg = await settings();
+  const span = Math.min(Math.max(Number(days) || 30, 1), 365);
+  const since = new Date(Date.now() - span * 86400000);
+  const scope = adminScope(authz);
+  const count = (where) => supportTicket.count({ where: { ...where, [Op.and]: [scope] } });
+  const [open, needsReply, overdue, unassigned, rows] = await Promise.all([
+    count(queueWhere('all')),
+    count(queueWhere('needs_reply')),
+    count(overdueWhere(cfg)),
+    count(queueWhere('unassigned')),
+    supportTicket.findAll({
+      where: { createdAt: { [Op.gte]: since }, [Op.and]: [scope] },
+      attributes: ['id', 'categoryCode', 'subject', 'raisedBy', 'raisedByRole', 'status', 'priority', 'createdAt', 'firstRespondedAt', 'resolvedAt', 'rating'],
+      raw: true,
+    }),
+  ]);
+  const hoursBetween = (a, b) => (new Date(b) - new Date(a)) / 3600000;
+  const average = (list) => (list.length ? Math.round((list.reduce((s, n) => s + n, 0) / list.length) * 10) / 10 : null);
+  const replied = rows.filter((t) => t.firstRespondedAt);
+  const solved = rows.filter((t) => t.resolvedAt);
+  const rated = rows.filter((t) => t.rating != null);
+  const promised = (t) => cfg.promiseHours[t.priority] || cfg.promiseHours.normal;
+  const inTime = replied.filter((t) => hoursBetween(t.createdAt, t.firstRespondedAt) <= promised(t));
+  // Still no reply and the time has passed: counted as late, or a full inbox would look perfect.
+  const unanswered = rows.filter((t) => !t.firstRespondedAt && OPEN_STATUSES.includes(t.status) && hoursBetween(t.createdAt, new Date()) > promised(t));
+  const due = replied.length + unanswered.length;
+  const problems = new Map();
+  const people = { customer: 0, driver: 0, shop: 0 };
+  for (const t of rows) {
+    const p = problems.get(t.categoryCode) || { code: t.categoryCode, label: t.subject, count: 0, open: 0 };
+    p.count += 1;
+    if (OPEN_STATUSES.includes(t.status)) p.open += 1;
+    problems.set(t.categoryCode, p);
+    people[t.raisedBy !== 'shop' ? 'customer' : t.raisedByRole === 'driver' ? 'driver' : 'shop'] += 1;
+  }
+  return {
+    days: span,
+    now: { open, needsReply, overdue, unassigned },
+    created: rows.length,
+    solved: solved.length,
+    firstReplyHours: average(replied.map((t) => hoursBetween(t.createdAt, t.firstRespondedAt))),
+    repliedInTimePercent: due ? Math.round((inTime.length / due) * 100) : null,
+    neverAnsweredLate: unanswered.length,
+    solveHours: average(solved.map((t) => hoursBetween(t.createdAt, t.resolvedAt))),
+    rating: { average: average(rated.map((t) => Number(t.rating))), count: rated.length },
+    raisedBy: people,
+    topProblems: [...problems.values()].sort((a, b) => b.count - a.count).slice(0, 5),
+  };
 }
 
 async function adminTicketRow(authz, ticketId) {
@@ -1352,7 +1539,20 @@ async function adminGet(authz, admin, ticketId) {
     attributes: ['actorId', 'actorName'],
     group: ['actorId', 'actorName'],
   });
+  const safety = t.raisedBy === 'shop' && catalog.SAFETY_CODES.includes(t.categoryCode);
+  const shopReplyBy = t.shopAskedAt ? new Date(new Date(t.shopAskedAt).getTime() + cfg.shopReplyHours * 3600000) : null;
+  const clock = progress.replyClock(t, cfg.promiseHours);
+  const lastShop = thread.messages.filter((m) => m.channel === CHANNEL.SHOP && m.from === 'shop').pop();
+  const audience = t.raisedBy === 'shop' ? 'shop' : 'customer';
   return {
+    replyClock: clock,
+    nextStep: progress.nextStep(t, { clock, safety, shopReplyBy, hasShop: Boolean(shop), lastShopAt: lastShop?.createdAt }),
+    timeSpent: progress.timeSpent(t, events),
+    // What the person who raised it sees on their phone right now.
+    theySee: progress.progressFor(t, audience, { promise: promiseFor(cfg, t.priority), reopenUntil: reopenUntilOf(t, cfg) }),
+    confirmedAt: t.confirmedAt,
+    rating: t.rating ?? null,
+    ratingComment: t.ratingComment,
     id: t.id,
     ticketNumber: t.ticketNumber,
     subject: t.subject,
@@ -1366,7 +1566,7 @@ async function adminGet(authz, admin, ticketId) {
     sourceLabel: catalog.SOURCE_LABELS[t.source],
     raisedBy: t.raisedBy,
     raisedByStaff: await staffRaiserPanel(t),
-    safety: t.raisedBy === 'shop' && catalog.SAFETY_CODES.includes(t.categoryCode),
+    safety,
     manualReview: Boolean(t.manualReview),
     manualReviewReason: t.manualReviewReason,
     contactPreference: t.contactPreference,
@@ -1377,7 +1577,7 @@ async function adminGet(authz, admin, ticketId) {
     assignee: assignee ? { id: assignee.id, name: fullName(assignee) } : null,
     shopAskedAt: t.shopAskedAt,
     shopAnsweredAt: t.shopAnsweredAt,
-    shopReplyBy: t.shopAskedAt ? new Date(new Date(t.shopAskedAt).getTime() + cfg.shopReplyHours * 3600000) : null,
+    shopReplyBy,
     firstRespondedAt: t.firstRespondedAt,
     promise: promiseFor(cfg, t.priority),
     resolvedAt: t.resolvedAt,
@@ -1413,6 +1613,7 @@ async function adminMessage(authz, admin, ticketId, { channel, body, uploaded = 
     );
     await saveAttachments(t.id, m.id, channel, { type: 'admin', id: admin.id }, uploaded, transaction);
     const patch = { lastMessageAt: now };
+    if (channel === progress.raiserChannel(t)) patch.awaitingReplySince = null;
     if (!t.assignedAdminId) {
       patch.assignedAdminId = admin.id;
       await logEvent(t.id, 'assigned', actor, { to: admin.name, note: 'Took the ticket by replying' }, transaction);
@@ -1481,9 +1682,11 @@ async function adminSetStatus(authz, admin, ticketId, { status, note }) {
     patch.resolutionNote = resolutionNote;
   }
   if (status === STATUS.CLOSED) patch.closedAt = now;
+  if ([STATUS.RESOLVED, STATUS.CLOSED, STATUS.WAITING_CUSTOMER].includes(status)) patch.awaitingReplySince = null;
   if ([STATUS.NEW, STATUS.ASSIGNED, STATUS.IN_PROGRESS, STATUS.WAITING_CUSTOMER, STATUS.WAITING_SHOP].includes(status)) {
     patch.resolvedAt = null;
     patch.closedAt = null;
+    patch.confirmedAt = null;
   }
   if (status === STATUS.ASSIGNED && !t.assignedAdminId) patch.assignedAdminId = admin.id;
   await models.sequelize.transaction(async (transaction) => {
@@ -1503,6 +1706,7 @@ async function adminSetStatus(authz, admin, ticketId, { status, note }) {
       );
       patch.shopUnread = literal('shopUnread + 1');
       patch.lastMessageAt = now;
+      if (!t.firstRespondedAt) patch.firstRespondedAt = now;
     }
     await supportTicket.update(patch, { where: { id: t.id }, transaction });
     await logEvent(t.id, 'status', actor, { from: t.status, to: status, note: resolutionNote || null }, transaction);
@@ -1518,6 +1722,16 @@ async function adminSetStatus(authz, admin, ticketId, { status, note }) {
     }
   }
   if (status === STATUS.WAITING_SHOP && !t.shopAskedAt) await t.update({ shopAskedAt: now });
+  return adminGet(authz, admin, t.id);
+}
+
+/** The last message needs no answer ("thanks!"): take the ticket off the waiting list. */
+async function adminNoReplyNeeded(authz, admin, ticketId) {
+  const t = await adminTicketRow(authz, ticketId);
+  if (!t.awaitingReplySince) return adminGet(authz, admin, t.id);
+  if (!t.firstRespondedAt) throw new ValidationError('Send a first reply before you skip one.');
+  await t.update({ awaitingReplySince: null });
+  await logEvent(t.id, 'no_reply_needed', { type: 'admin', id: admin.id, name: admin.name });
   return adminGet(authz, admin, t.id);
 }
 
@@ -1624,6 +1838,10 @@ module.exports = {
   adminSetPriority,
   adminSetCategory,
   adminClearManualReview,
+  adminNoReplyNeeded,
+  adminOverview,
+  customerConfirm,
+  shopConfirm,
   listAssignableAdmins,
   attachmentFor,
   maskEmail,

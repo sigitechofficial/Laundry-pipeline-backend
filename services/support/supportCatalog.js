@@ -262,6 +262,25 @@ const SEED_CATEGORIES = Object.freeze([
   { code: 'shop_other', groupCode: 'shop', label: 'Something else', priority: 'normal', team: 'support', needsOrder: false, needsItems: false, minPhotos: 0, windowKind: null, audience: 'shop', hint: 'Tell us what happened. You can add photos.' },
 ]);
 
+/**
+ * Ready-made replies for staff, put in the reply box to read and change before sending.
+ * {name} and {order} are filled in by the panel. raisedBy: whose tickets it fits; no
+ * `groups`: any problem.
+ */
+const REPLY_TEMPLATES = Object.freeze([
+  { key: 'looking', channel: 'customer', label: "We're looking into it", body: "Hi {name}, thanks for telling us and sorry about this. I'm looking into it now and will message you here as soon as I know more." },
+  { key: 'checking_shop', channel: 'customer', groups: ['items', 'delivery'], label: 'Checking with the shop', body: "Hi {name}, sorry about this. I've asked the shop to check order {order} and will update you here as soon as they answer." },
+  { key: 'need_photo', channel: 'customer', groups: ['items'], label: 'Ask for a photo', body: 'Hi {name}, could you send a clear photo of the problem and of the care label? It helps the shop check it quickly.', waitForCustomer: true },
+  { key: 'need_details', channel: 'customer', label: 'Ask for more details', body: 'Hi {name}, could you tell us a bit more so we can fix this? What happened, and when did you notice it?', waitForCustomer: true },
+  { key: 'driver_checked', channel: 'customer', groups: ['delivery'], label: 'Sorry about the driver', body: "Hi {name}, sorry your slot was missed on order {order}. I'm checking with the shop and will confirm a new time here." },
+  { key: 'bill_check', channel: 'customer', groups: ['payment'], label: 'Checking the bill', body: "Hi {name}, thanks for letting us know. I'm checking the bill and the payment for order {order} line by line and will come back to you here." },
+  { key: 'ask_items', channel: 'shop', raisedBy: 'customer', groups: ['items'], label: 'Please check the items', body: 'The customer reported a problem with the items shown above on order {order}. Please check your intake photos and the shelf, then tell us what you found. Add a photo if you can.', askShop: true },
+  { key: 'ask_delivery', channel: 'shop', raisedBy: 'customer', groups: ['delivery'], label: 'What happened on the visit?', body: 'The customer reported a problem with the collection or delivery of order {order}. Please ask the driver what happened and tell us the times.', askShop: true },
+  { key: 'staff_looking', channel: 'shop', raisedBy: 'shop', label: "We're looking into it", body: "Hi {name}, thanks for telling us. I'm looking into it now and will message you here." },
+  { key: 'staff_go_on', channel: 'shop', raisedBy: 'shop', groups: ['shop_visit', 'shop_items'], label: 'Carry on with other jobs', body: "Hi {name}, leave this order for now and carry on with your next job. I'll sort it out with the customer and tell you here." },
+  { key: 'staff_details', channel: 'shop', raisedBy: 'shop', label: 'Ask for more details', body: 'Hi {name}, could you tell us a bit more? A photo or a screenshot helps.' },
+]);
+
 /** Ticket number shown everywhere: JDC-T-10001, JDC-T-10002, … */
 function ticketNumberFor(id) {
   return `JDC-T-${10000 + Number(id)}`;
@@ -278,6 +297,7 @@ function promiseText(hours) {
 }
 
 module.exports = {
+  REPLY_TEMPLATES,
   isOrderOptional,
   SAFETY_CODES,
   STAFF_ROLES,

@@ -490,6 +490,8 @@ async function afterGiven(ctx, comp, plan, admin) {
     else if (!forDriverTicket) patch.shopUnread = literal('shopUnread + 1');
     if (!ctx.t.assignedAdminId) patch.assignedAdminId = admin.id;
     if (channel === CHANNEL.CUSTOMER && !ctx.t.firstRespondedAt) patch.firstRespondedAt = new Date();
+    // Telling the customer what they get is an answer to them.
+    if (channel === CHANNEL.CUSTOMER) patch.awaitingReplySince = null;
     await supportTicket.update(patch, { where: { id: ctx.t.id }, transaction });
     await tickets.logEvent(
       ctx.t.id,
