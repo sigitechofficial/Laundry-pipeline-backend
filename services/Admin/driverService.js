@@ -1,4 +1,4 @@
-const { users, booking, driverInZones, proofOfDeliveries, addressDb, bussinessInformation, roles } = require('../../models');
+const { users, booking, bookingStatus, driverInZones, proofOfDeliveries, addressDb, bussinessInformation, roles } = require('../../models');
 const { Op } = require('sequelize');
 const { UNBOUNDED_LIST_SAFETY_MAX } = require('../../utils/listLimit');
 const bcrypt = require('bcryptjs');
@@ -13,6 +13,33 @@ const {
 
 /** Shop staff roles the admin panel manages: 6 Laundry Shop Driver, 8 Laundry Shop Manager. */
 const SHOP_STAFF_ROLE_IDS = [6, 8];
+const DRIVER_DETAIL_ATTRIBUTES = ['id', 'firstName', 'lastName', 'email', 'status', 'phoneNum', 'countryCode', 'employeeOff'];
+
+/**
+ * A shop driver or manager without a driverInZones row, shaped like that row:
+ * { laundaryShopId, driverInZone: user, laundaryDriver: shop }. Null when the id is not shop staff.
+ */
+async function shopStaffAsDriverInfo(userId) {
+    const user = await users.findOne({
+        where: { id: userId, roleId: SHOP_STAFF_ROLE_IDS },
+        attributes: DRIVER_DETAIL_ATTRIBUTES,
+        include: [{ model: roles, attributes: ['name'] }],
+    });
+    if (!user) return null;
+    const shop = user.employeeOff
+        ? await bussinessInformation.findOne({
+            where: { agentId: user.employeeOff },
+            attributes: ['id', 'shopName', 'shopAddressId'],
+            include: [{ model: addressDb, attributes: ['streetAddress', 'province', 'district', 'addressType'] }],
+            order: [['id', 'ASC']],
+        })
+        : null;
+    return {
+        laundaryShopId: shop ? shop.id : null,
+        driverInZone: user.toJSON(),
+        laundaryDriver: shop ? shop.toJSON() : null,
+    };
+}
 
 /** Extra where for shop staff of one zone's shops; {} = every zone. */
 async function staffInZone(zoneId) {
@@ -201,7 +228,7 @@ class DriverService {
             if (!Number.isInteger(normalizedDriverId) || normalizedDriverId <= 0) {
                 throw new ValidationError('Invalid driver ID');
             }
-            const userInfo = await driverInZones.findOne({
+            let userInfo = await driverInZones.findOne({
                 where: {
                     driverId: normalizedDriverId,
                 },
@@ -209,7 +236,7 @@ class DriverService {
                     {
                         model: users,
                         as: 'driverInZone',
-                        attributes: ['id', 'firstName', 'lastName', 'email'],
+                        attributes: DRIVER_DETAIL_ATTRIBUTES,
                         include: [
                             {
                                 model: roles,
@@ -230,7 +257,9 @@ class DriverService {
                 attributes: ['laundaryShopId']
             });
 
-            // Check if driver exists in driverInZones table
+            // Shop staff added from the admin or the shop app often have no driverInZones row.
+            // Read them from users, with their shop, in the same shape.
+            if (!userInfo) userInfo = await shopStaffAsDriverInfo(normalizedDriverId);
             if (!userInfo) {
                 throw new NotFoundError("Driver not found in the system");
             }
@@ -256,11 +285,15 @@ class DriverService {
                         model: addressDb,
                         as: 'dropOffAddress',
                         attributes: ['title', 'streetAddress', 'district', 'province', 'addressType']
-                    }
+                    },
+                    { model: bookingStatus, attributes: ['id', 'title'] },
+                    { model: users, as: 'driver', attributes: ['id', 'firstName', 'lastName'] },
+                    { model: users, as: 'deliveryDriver', attributes: ['id', 'firstName', 'lastName'] }
                 ],
                 attributes: {
-                    exclude: ['createdAt', 'updatedAt', 'onHoldReason', 'categoryId', 'serviceId', 'subCategoryId', 'vehicleTypeId', 'OnHoldOtherReasons']
-                }
+                    exclude: ['updatedAt', 'onHoldReason', 'categoryId', 'serviceId', 'subCategoryId', 'vehicleTypeId', 'OnHoldOtherReasons']
+                },
+                order: [['id', 'DESC']]
             });
 
             const driverTotalOrders = await booking.count({
