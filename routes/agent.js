@@ -365,6 +365,8 @@ router.post("/driver-shift/start", validateAccessToken, runsJobs, asyncMiddlewar
 router.post("/driver-shift/break/start", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.startBreak));
 router.post("/driver-shift/break/end", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.endBreak));
 router.post("/driver-shift/end", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.endShift));
+router.post("/driver-shift/still-working", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.stillWorking));
+router.post("/driver-hours/:employeeId(\\d+)/shift", validateAccessToken, requireCapability("canViewStaffActivity"), requireCapability("canAssignStaff"), asyncMiddleware(driverHoursController.controlShift));
 router.post("/driver-shift/track", validateAccessToken, runsJobs, asyncMiddleware(driverHoursController.addTrack));
 router.get("/driver-round", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.getRound));
 router.put("/driver-round", validateAccessToken, checkPermissions, runsJobs, asyncMiddleware(driverRoundController.saveRound));

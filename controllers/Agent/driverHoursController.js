@@ -28,6 +28,13 @@ exports.startShift = async (req, res) =>
   ResponseHelper.success(res, 'Shift started', await shifts.startShift(me(req), Number(shopAgentIdFromReq(req))));
 exports.startBreak = async (req, res) => ResponseHelper.success(res, 'Break started', await shifts.startBreak(me(req)));
 exports.endBreak = async (req, res) => ResponseHelper.success(res, 'Break ended', await shifts.endBreak(me(req)));
-exports.endShift = async (req, res) => ResponseHelper.success(res, 'Shift ended', await shifts.endShift(me(req)));
+exports.endShift = async (req, res) => ResponseHelper.success(res, 'Shift ended', await shifts.endShift(me(req), req.body?.when));
+/** POST /agent/driver-shift/still-working: the answer to "Still working?". */
+exports.stillWorking = async (req, res) => ResponseHelper.success(res, 'Saved', await shifts.stillWorking(me(req)));
+/** POST /agent/driver-hours/:employeeId/shift { action, when, reason }: the shop starts, pauses, resumes or ends it. */
+exports.controlShift = async (req, res) =>
+  ResponseHelper.success(res, 'Shift saved', await shifts.controlShift(req.params.employeeId, req.body, {
+    role: 'shop', userId: me(req), shopOwnerId: Number(shopAgentIdFromReq(req)),
+  }));
 /** POST /agent/driver-shift/track: where the driver was (only while the shift runs). */
 exports.addTrack = async (req, res) => ResponseHelper.success(res, 'Saved', await shifts.addTrack(me(req), req.body));

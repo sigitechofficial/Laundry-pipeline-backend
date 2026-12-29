@@ -249,6 +249,31 @@ async function call(who, method, url, body) {
     await shiftService.sweepShifts({ sendNotification });
     const shut = await driverShift.findByPk(auto.id);
     check('closed at the last tap', shut.endedBy === 'server' && Math.abs(shut.endedAt - (Date.now() - 15 * 3600000)) < 5000, shut.endedAt);
+    // The shop and the admin control the running shift.
+    const agentUrl = `/agent/driver-hours/${sam}/shift`;
+    const adminUrl = `/admin/driverHours/${sam}/shift`;
+    const go = async (who, url, action, more = {}) => call(who, who === 'owner' || who === 'manager' || who === 'stranger' || who === 'ali' || who === 'sam' ? 'POST' : 'PATCH', url, { action, ...more });
+    const now = async () => (await call('owner', 'GET', `/agent/driver-hours?employeeId=${sam}`)).data?.live;
+    check('control: nobody signed in', (await call('nobody', 'POST', agentUrl, { action: 'start' })).status === 403);
+    check('control: a driver may not', (await go('ali', agentUrl, 'start')).status === 403 && (await go('sam', agentUrl, 'start')).status === 403);
+    if (otherShop) check('control: another shop finds nobody', (await go('stranger', agentUrl, 'start')).status === 404);
+    check('control: view only and another zone may not', (await go('viewer', adminUrl, 'start')).status === 403 && (await go('outzone', adminUrl, 'start')).status === 404);
+    check('control: pause without a shift', (await go('owner', agentUrl, 'pause')).status === 400);
+    check('control: nonsense', (await go('owner', agentUrl, 'constructor')).status === 400 && (await go('owner', agentUrl, 'end', { when: 'x' })).status === 200);
+    check('control: the shop starts it', (await go('owner', agentUrl, 'start')).data?.changed === true && (await now())?.startedBy === 'shop');
+    check('control: the driver sees it', Boolean((await call('sam', 'GET', S)).data?.shift));
+    check('control: a manager pauses it', (await go('manager', agentUrl, 'pause')).data?.changed === true && Boolean((await now()).onBreakSince));
+    check('control: the admin of the zone resumes it', (await go('inzone', adminUrl, 'resume')).data?.changed === true && (await now()).onBreakSince === null);
+    check('driver: still working', (await post('sam', '/still-working')).data?.shift?.askStillWorking === false);
+    check('driver: no finished job to end with', (await post('sam', '/end', { when: 'last_job' })).status === 400);
+    check('control: the admin ends it', (await go('admin', adminUrl, 'end', { reason: 'E2E' })).data?.changed === true && (await now()) === null);
+    const today = (await call('admin', 'GET', `/admin/driverHours/${sam}`)).data.days.flatMap((d) => d.shifts).find((x) => x.startedBy === 'shop');
+    check('control: who did what is kept', today?.changes.map((c) => `${c.role}:${c.action}`).join() === 'shop:start,shop:pause,admin:resume,admin:end' && today.endedBy === 'admin', JSON.stringify(today?.changes.map((c) => c.action)));
+    const del = `/admin/driverHours/${sam}/shifts/${today.id}`;
+    const no2 = [await call('admin', 'DELETE', del, {}), await call('viewer', 'DELETE', del, { reason: 'E2E' }), await call('outzone', 'DELETE', del, { reason: 'E2E' })].map((r) => r.status);
+    check('delete: needs a reason and the right', no2[0] === 400 && no2[1] === 403 && [403, 404].includes(no2[2]), no2);
+    check('delete: gone, and kept in the record', (await call('admin', 'DELETE', del, { reason: 'E2E' })).status === 200 && !(await driverShift.findByPk(today.id)) && (await driverShiftChange.count({ where: { shiftId: today.id, action: 'delete' } })) === 1);
+    await driverShiftChange.destroy({ where: { shiftId: today.id } });
     // The office.
     const H = (h) => new Date(Date.now() - h * 3600000).toISOString();
     const su = `/admin/driverHours/${sam}/shifts`;

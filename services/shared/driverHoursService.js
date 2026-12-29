@@ -389,11 +389,17 @@ async function getDriverHours(driverId, query = {}, { shopOwnerId = null } = {})
     openJobsOf(owner),
     assignmentsOf(id, range, timeZone, owner),
   ]);
+  const [live, changes] = await Promise.all([
+    shiftService.liveOf([id], { shopOwnerId }), shiftService.changesOf(shifts.map((s) => s.id)),
+  ]);
+  const summary = summarise(trips, { ...range, timeZone, shifts, parts: track, shop: shop.position });
+  for (const s of summary.days.flatMap((d) => d.shifts)) s.changes = changes.get(s.id) || [];
   return {
     driver: { id, name: nameOf(driver), image: driver.image || null, isOwner: !driver.employeeOff },
     openJobs: openJobs(id),
     assignments,
-    ...summarise(trips, { ...range, timeZone, shifts, parts: track, shop: shop.position }),
+    live: live.get(id) || null,
+    ...summary,
   };
 }
 
@@ -424,9 +430,10 @@ async function getShopHours(shopOwnerId, query = {}) {
   const people = ids.length
     ? await models.users.findAll({ where: { id: { [Op.in]: ids } }, attributes: ['id', 'firstName', 'lastName', 'image', 'employeeOff'], paranoid: false })
     : [];
+  const live = await shiftService.liveOf(ids, { shopOwnerId: owner });
   const drivers = people.map((u) => {
     const { totals, running, onShift } = summarise(by.get(u.id) || [], { ...range, timeZone, shifts: shiftsBy.get(u.id) });
-    return { driverId: u.id, name: nameOf(u), image: u.image || null, isOwner: u.id === owner, running, onShift, openJobs: openJobs(u.id), totals };
+    return { driverId: u.id, name: nameOf(u), image: u.image || null, isOwner: u.id === owner, running, onShift, live: live.get(u.id) || null, openJobs: openJobs(u.id), totals };
   }).sort((a, b) => b.totals.paidSeconds - a.totals.paidSeconds || a.name.localeCompare(b.name));
   return { ...range, timeZone, totals: addUp(drivers), drivers };
 }
@@ -468,6 +475,8 @@ async function getHoursReport(rawFilters = {}) {
     if (!totals.trips && !totals.shifts && !totals.paidSeconds && !totals.unconfirmedSeconds) continue;
     rows.push({ driverId: u.id, driverName: nameOf(u), email: u.email, shopName: u.shopName || null, isOwner: !u.employeeOff, running, onShift, totals });
   }
+  const live = await shiftService.liveOf(rows.filter((r) => r.onShift).map((r) => r.driverId));
+  for (const r of rows) r.live = live.get(r.driverId) || null;
   const search = filters.search.toLowerCase();
   const found = rows
     .filter((r) => !search || [r.driverName, r.email, r.shopName].some((x) => String(x || '').toLowerCase().includes(search)))

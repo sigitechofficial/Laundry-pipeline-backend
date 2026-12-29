@@ -54,6 +54,18 @@ for (const breaks of ['{', 'null', '[{"startedAt":"x"}]', pause(['10T07:00', '10
 r = summarise([], { from: '2026-10-24', to: '2026-10-25', timeZone: 'Europe/London', now: T('20T00:00'), shifts: [{ id: 1, startedAt: Date.parse('2026-10-24T21:00Z'), endedAt: Date.parse('2026-10-25T06:00Z') }] });
 assert.strictEqual(r.totals.paidSeconds, 9 * 3600);
 
+// ── Nothing to do: when they are asked ──
+const { idleOf } = require('../utils/driverShift');
+const idle = (more = {}) => { const x = idleOf({ startedAt: 0, hasJobs: false, ...more }); return [x.idleSince, x.askAt].map((v) => v && v / M); };
+assert.deepStrictEqual(idle(), [0, 30], 'no job at all: from the start');
+assert.deepStrictEqual(idle({ lastJobAt: 60 * M }), [60, 90]);
+assert.deepStrictEqual(idle({ lastJobAt: 60 * M, lastGivenAt: 80 * M }), [80, 110], 'a job was given and taken back');
+assert.deepStrictEqual(idle({ hasJobs: true }), [null, null]);
+assert.deepStrictEqual(idle({ breaks: [{ startedAt: 5 * M, endedAt: null }] }), [null, null], 'on a break');
+assert.deepStrictEqual(idle({ breaks: [{ startedAt: 5 * M, endedAt: 45 * M }] }), [0, 75], 'back from a break');
+assert.deepStrictEqual(idle({ stillWorkingAt: 31 * M }), [0, 91], 'said yes: asked again an hour later');
+assert.deepStrictEqual(idle({ stillWorkingAt: 31 * M, lastJobAt: 100 * M }), [100, 130]);
+
 // ── Following the driver ──
 const walk = (list) => { // [place, from, to] every 30 seconds
   const out = [];

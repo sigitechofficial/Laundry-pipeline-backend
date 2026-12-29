@@ -28,6 +28,10 @@ const STILL_THERE = 60 * MINUTE;
 /** A stop this near to the shop or a customer is at the shop or that customer. */
 const AT_PLACE = 150;
 const WORST_ACCURACY = 100;
+/** No jobs for this long: the driver is asked whether they still work… */
+const ASK_AFTER = 30 * MINUTE;
+/** …and again this long after "Still working". */
+const ASK_AGAIN = 60 * MINUTE;
 
 const ms = (v) => {
   if (v == null || v === '') return null;
@@ -167,6 +171,18 @@ function paidTime(shifts, jobs) {
   return { paid: subtract(union([...shifts.flatMap((s) => s.paid), ...jobs]), away), away };
 }
 
+/**
+ * Whether a driver on a shift has nothing to do.
+ * @param {{ startedAt, breaks: object[], hasJobs: boolean, lastJobAt, lastGivenAt, stillWorkingAt }} f moments
+ * @returns {{ idleSince: number|null, askAt: number|null }} null while they have work or are on a break
+ */
+function idleOf({ startedAt, breaks = [], hasJobs, lastJobAt = null, lastGivenAt = null, stillWorkingAt = null }) {
+  if (hasJobs || breaks.some((b) => b.endedAt == null)) return { idleSince: null, askAt: null };
+  const idleSince = Math.max(startedAt, lastJobAt ?? 0, lastGivenAt ?? 0);
+  const back = Math.max(idleSince, ...breaks.map((b) => b.endedAt));
+  return { idleSince, askAt: Math.max(back + ASK_AFTER, stillWorkingAt == null ? 0 : stillWorkingAt + ASK_AGAIN) };
+}
+
 function presentShift(s) {
   const reviewed = ms(s.row.reviewedAt) != null;
   return {
@@ -176,6 +192,7 @@ function presentShift(s) {
     running: s.ended == null,
     onBreak: s.breaks.some((b) => b.open),
     startedBy: s.row.startedBy || 'driver',
+    endedBy: s.ended == null ? null : s.row.endedBy || 'driver',
     breaks: s.breaks.map((b) => ({ startedAt: iso(b.start), endedAt: b.open ? null : iso(b.end), seconds: Math.round((b.end - b.start) / 1000) })),
     breakSeconds: seconds(s.away),
     paidSeconds: seconds(s.paid),
@@ -255,5 +272,5 @@ function breaksAfter(breaks, { startedAt, endedAt, breakMinutes }) {
 
 module.exports = {
   MAX_SHIFT, MINUTE, HOUR, ms, spot, metresBetween, follow, joinStops, placeOf, readBreaks, readShift, paidTime,
-  presentShift, presentStop, breakdown, checkShift, breaksAfter, clip,
+  presentShift, presentStop, breakdown, checkShift, breaksAfter, clip, idleOf,
 };

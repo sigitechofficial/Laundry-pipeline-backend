@@ -18,6 +18,7 @@ module.exports = (sequelize, DataTypes) => {
       openKey: may(STRING(20)),
       trackState: may(TEXT),
       remindedAt: may(DATE),
+      idleAskedAt: may(DATE), stillWorkingAt: may(DATE),
       reviewedAt: may(DATE), reviewedByUserId: may(INTEGER), reviewReason: may(STRING(300)),
     },
     { sequelize, modelName: 'driverShift', tableName: 'driver_shifts' }
