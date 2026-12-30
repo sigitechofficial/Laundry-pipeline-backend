@@ -327,6 +327,27 @@ class RescheduleBookingService {
     }
 
     /**
+     * The customer app sends the order's own services back with a new time, without item counts,
+     * prices or (in some versions) preferences. Rebuilding the order from that list loses them,
+     * so when every service sent is already on the order only the time changes.
+     */
+    async _sendsOwnServicesBack(bookingId, services) {
+        const current = await customerSelectedService.findAll({
+            where: { bookingId, status: true },
+            attributes: ['serviceId', 'categoryId', 'subCategoryId'],
+            raw: true,
+        });
+        const same = (sent, own) => !sent || Number(sent) === Number(own);
+        return services.every((s) =>
+            current.some((c) =>
+                Number(s.serviceId) === Number(c.serviceId) &&
+                same(s.categoryId, c.categoryId) &&
+                same(s.subCategoryId, c.subCategoryId)
+            )
+        );
+    }
+
+    /**
      * Reschedule a booking
      * @param {number} bookingId
      * @param {number} customerId
@@ -353,7 +374,9 @@ class RescheduleBookingService {
                 ? Number(newSchedule.totalBags)
                 : null;
         const scheduleSameBagForAllServices =
-            newSchedule.sameBagForAllServices !== false;
+            newSchedule.sameBagForAllServices != null
+                ? newSchedule.sameBagForAllServices !== false
+                : null;
         const scheduleTotalItems =
             newSchedule.totalItems != null && newSchedule.totalItems !== ""
                 ? Number(newSchedule.totalItems)
@@ -458,7 +481,8 @@ class RescheduleBookingService {
             Array.isArray(services) &&
             services.length > 0 &&
             !isDeliveryOnlyReschedule &&
-            !invoiceLocked;
+            !invoiceLocked &&
+            !(await this._sendsOwnServicesBack(bookingId, services));
 
         let rescheduleServiceIds = servicesUpdated
             ? services.map((s) => s.serviceId).filter(Boolean)
@@ -721,7 +745,7 @@ class RescheduleBookingService {
                     Math.round(((parseFloat(bookingData.rescheduleCharge) || 0) +
                         (parseFloat(feeDetails.rescheduleCharge) || 0)) * 100) / 100,
                 ...(scheduleTotalBags != null ? { totalBags: scheduleTotalBags } : {}),
-                sameBagForAllServices: scheduleSameBagForAllServices,
+                ...(scheduleSameBagForAllServices != null ? { sameBagForAllServices: scheduleSameBagForAllServices } : {}),
                 ...(scheduleTotalItems != null ? { totalItems: scheduleTotalItems } : {}),
                 ...statusResetFields,
             },

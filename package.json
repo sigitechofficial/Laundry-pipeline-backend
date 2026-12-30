@@ -45,6 +45,7 @@
     "test:stripe-fee-shop": "node tests/stripeFeeShopPays.db.test.js",
     "test:admin-alerts-db": "node tests/adminAlertInbox.db.test.js",
     "test:failed-attempt-db": "node tests/failedAttemptFlow.db.test.js",
+    "test:reschedule-keeps-order-db": "node tests/rescheduleKeepsOrder.db.test.js",
     "test:driver-hours-e2e": "node tests/driverHours.e2e.test.js",
     "test:driver-hours-db": "node tests/driverHours.db.test.js && node tests/driverShiftControl.db.test.js",
     "test:driver-round-db": "node tests/driverRound.db.test.js && node tests/driverRoundVan.db.test.js",
