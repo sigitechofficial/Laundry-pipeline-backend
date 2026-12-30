@@ -158,9 +158,6 @@ const LEGACY_TYPE_MAP = {
     payment_review: 'payment_review',
 };
 
-const PICKUP_STATUS_IDS = new Set([3, 4, 5, 6, 7]);
-const DELIVERY_STATUS_IDS = new Set([12, 13, 14, 15]);
-
 function isValidAlertType(type) {
     return ADMIN_ALERT_TYPE_KEYS.includes(type);
 }
@@ -179,11 +176,9 @@ function inferAlertType({ title = '', body = '', data = {}, bookingStatusId = nu
 
     const combined = `${title} ${body}`.toLowerCase();
 
-    if (combined.includes('late')) {
-        if (bookingStatusId != null) {
-            if (PICKUP_STATUS_IDS.has(Number(bookingStatusId))) return 'pickup_late';
-            if (DELIVERY_STATUS_IDS.has(Number(bookingStatusId))) return 'delivery_late';
-        }
+    if (/\blate\b/.test(combined)) {
+        // Until the laundry is at the shop (8) the driver is late for the pickup, after that for the delivery.
+        if (Number(bookingStatusId) > 0) return Number(bookingStatusId) <= 7 ? 'pickup_late' : 'delivery_late';
         return 'agent_assistance';
     }
 

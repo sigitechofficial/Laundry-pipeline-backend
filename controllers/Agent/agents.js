@@ -6953,7 +6953,8 @@ exports.sendNotificationToAdmin = async (req, res) => {
         title,
         body,
         data || {},
-        adminId
+        adminId,
+        req.user?.id
     );
 
     return ResponseHelper.success(res, "Notification sent to admin", result);

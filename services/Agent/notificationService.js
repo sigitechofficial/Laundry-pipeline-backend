@@ -59,24 +59,46 @@ async function sendNotificationToCustomer(bookingId, title, body, data = {}) {
 }
 
 /**
+ * "I'm more than 15 min late" from the app, in words the office can act on: who, which order, pickup or delivery.
+ * @returns {Promise<{alertType: string, title: string, body: string}|null>} null: not a late message
+ */
+async function lateAlert({ title, body, data, bookingId, senderId }) {
+    const order = await booking.findByPk(bookingId, { attributes: ['id', 'orderTrackId', 'bookingStatusId'] });
+    if (!order) return null;
+    const alertType = inferAlertType({ title, body, data, bookingStatusId: order.bookingStatusId });
+    if (alertType !== 'pickup_late' && alertType !== 'delivery_late') return null;
+    const sender = senderId ? await users.findByPk(senderId, { attributes: ['firstName', 'lastName'] }) : null;
+    const name = [sender?.firstName, sender?.lastName].filter(Boolean).join(' ').trim() || 'The driver';
+    const leg = alertType === 'pickup_late' ? 'pickup' : 'delivery';
+    return {
+        alertType,
+        title: `Driver late for ${leg}`,
+        body: `${name} is more than 15 minutes late for the ${leg} of order #${order.orderTrackId || order.id}.`,
+    };
+}
+
+/**
  * Send notification to admin(s)
  * @param {string} title - Notification title
  * @param {string} body - Notification body
  * @param {object} data - Additional data to send with notification
  * @param {string} adminId - Optional specific admin ID, if not provided sends to all admins
+ * @param {number} senderId - The driver or shop that sent it, named in a "late" alert
  * @returns {object} Notification results
  */
-async function sendNotificationToAdmin(title, body, data = {}, adminId = null) {
+async function sendNotificationToAdmin(title, body, data = {}, adminId = null, senderId = null) {
     try {
         const bookingId = data?.bookingId != null ? Number(data.bookingId) : null;
         const alertType =
             data?.alertType ||
             (data?.type ? inferAlertType({ title, body, data }) : null);
 
+        const late = Number.isFinite(bookingId) ? await lateAlert({ title, body, data, bookingId, senderId }) : null;
+
         const result = await sendAdminAlert({
-            alertType,
-            title,
-            body,
+            alertType: late?.alertType || alertType,
+            title: late?.title || title,
+            body: late?.body || body,
             data,
             bookingId: Number.isFinite(bookingId) ? bookingId : null,
             zoneId: data?.zoneId != null ? Number(data.zoneId) : null,

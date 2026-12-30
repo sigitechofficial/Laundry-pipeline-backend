@@ -1184,6 +1184,17 @@ router.post(
   validateAccessToken,
   asyncMiddleware(adminAlertPreferencesController.sendDemo)
 )
+// The bell: every panel user has their own alerts, so these sit under the paths open to all staff.
+router.get(
+  '/notification-preferences/alerts',
+  validateAccessToken,
+  asyncMiddleware(adminAlertPreferencesController.listAlerts)
+)
+router.post(
+  '/notification-preferences/alerts/read',
+  validateAccessToken,
+  asyncMiddleware(adminAlertPreferencesController.markAlertsRead)
+)
 router.post(
   '/notification-preferences/register-fcm',
   validateAccessToken,

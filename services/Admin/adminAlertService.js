@@ -3,6 +3,7 @@
 const { users, booking, adminNotificationPreference } = require('../../models');
 const { sendNotification, sendNotificationToTokens } = require('../../utils/notification');
 const { isValidFcmRegistrationToken } = require('../../utils/fcmToken');
+const inbox = require('./adminAlertInboxService');
 const {
     ADMIN_ALERT_TYPES,
     ADMIN_ALERT_TYPE_KEYS,
@@ -29,7 +30,7 @@ async function resolveAdmins({ adminId = null, zoneId = null } = {}) {
 
     return users.findAll({
         where,
-        attributes: ['id', 'firstName', 'lastName', 'email', 'dvToken'],
+        attributes: ['id', 'firstName', 'lastName', 'email', 'dvToken', 'adminZoneId'],
     });
 }
 
@@ -223,8 +224,26 @@ async function sendAdminAlert({
     let successCount = 0;
     let skippedCount = 0;
 
+    const enabledFor = new Map();
+    for (const admin of admins) enabledFor.set(admin.id, await isAlertEnabledForAdmin(admin.id, resolvedType));
+    // Kept for the bell before any push goes out; a push that fails loses nothing.
+    let kept = new Map();
+    try {
+        kept = await inbox.keep(admins.filter((a) => enabledFor.get(a.id)), {
+            alertType: resolvedType,
+            priority: payload.priority,
+            title,
+            body,
+            bookingId,
+            ticketId: data.ticketId,
+            zoneId,
+        });
+    } catch (err) {
+        console.error('[adminAlert] could not keep the alert:', err.message);
+    }
+
     for (const admin of admins) {
-        const enabled = await isAlertEnabledForAdmin(admin.id, resolvedType);
+        const enabled = enabledFor.get(admin.id);
         if (!enabled) {
             skippedCount += 1;
             results.push({
@@ -238,7 +257,8 @@ async function sendAdminAlert({
         }
 
         try {
-            const result = await sendToAdminUser(admin, title, body, payload);
+            const alertId = kept.get(Number(admin.id));
+            const result = await sendToAdminUser(admin, title, body, alertId ? { ...payload, alertId: String(alertId) } : payload);
             if (result.sent) successCount += 1;
             results.push({
                 adminId: admin.id,
@@ -260,12 +280,13 @@ async function sendAdminAlert({
     }
 
     console.log(
-        `[adminAlert] type=${resolvedType} sent=${successCount} skipped=${skippedCount} booking=${bookingId || '-'}`
+        `[adminAlert] type=${resolvedType} kept=${kept.size} sent=${successCount} skipped=${skippedCount} booking=${bookingId || '-'}`
     );
 
     return {
         alertType: resolvedType,
         totalAdmins: admins.length,
+        keptCount: kept.size,
         successCount,
         skippedCount,
         results,

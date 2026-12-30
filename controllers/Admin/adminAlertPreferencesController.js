@@ -1,6 +1,7 @@
 'use strict';
 
 const adminAlertService = require('../../services/Admin/adminAlertService');
+const adminAlertInbox = require('../../services/Admin/adminAlertInboxService');
 const ResponseHelper = require('../../utils/responseHelper');
 const { ValidationError } = require('../../middlewares/universalErrorHandler');
 const { isValidAlertType } = require('../../constants/adminAlertTypes');
@@ -93,3 +94,17 @@ exports.registerFcm = async (req, res) => {
     const data = await authService.registerFcmToken(adminUserId, dvToken, req.body?.firebaseProjectId);
     return ResponseHelper.success(res, 'FCM token registered for admin alerts', data);
 };
+
+/**
+ * GET /admin/notification-preferences/alerts
+ * The signed-in admin's own latest alerts and how many are unread
+ */
+exports.listAlerts = async (req, res) =>
+    ResponseHelper.success(res, 'Alerts', await adminAlertInbox.list(req.user.id));
+
+/**
+ * POST /admin/notification-preferences/alerts/read
+ * Body: { id?: number } — without an id every alert is marked read
+ */
+exports.markAlertsRead = async (req, res) =>
+    ResponseHelper.success(res, 'Alerts read', await adminAlertInbox.markRead(req.user.id, req.body?.id ?? null));
