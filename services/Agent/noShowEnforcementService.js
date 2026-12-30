@@ -1535,7 +1535,9 @@ class NoShowEnforcementService {
                 failReason: failReasonPayload,
                 bookingStatusId: AWAITING_COLLECTION_STATUS,
                 contacted: contactedAtFail,
-                message: 'Pickup failed. Booking returned to Awaiting Collection for retry.',
+                message: pickupRelease.released
+                    ? 'Pickup failed. The order is back with the shop until the customer picks a new time.'
+                    : 'Pickup failed. Booking returned to Awaiting Collection for retry.',
             };
         }
 
@@ -1609,7 +1611,9 @@ class NoShowEnforcementService {
             failReason: failReasonPayload,
             bookingStatusId: DELIVERY_FAILED_STATUS,
             contacted: contactedAtFail,
-            message: 'Delivery failed. Customer must reschedule delivery.',
+            message: deliveryRelease.released
+                ? 'Delivery failed. The order is back with the shop until the customer picks a new time.'
+                : 'Delivery failed. Customer must reschedule delivery.',
         };
     }
 
