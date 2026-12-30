@@ -23,6 +23,8 @@ function emptySettlementReport() {
     customersWhoUsedBoth: 0,
     laundry: 0,
     serviceFee: 0,
+    serviceFeeKept: 0,
+    minimumKept: 0,
     platformCommission: 0,
     platformTake: 0,
     shopNet: 0,
@@ -62,10 +64,13 @@ function mapSettlementReport(row) {
   const card = channelFrom(row, "card");
   const mixed = channelFrom(row, "mixed");
   const customers = Number(row.customers || 0);
-  const orderTotal = money(row.orderTotal);
   const discount = money(row.discount);
   const refunded = money(row.refunded);
   const minimumTopUp = money(row.minimumTopUp);
+  const gross = money(row.gross);
+  // The stored bill is already after the discount, so the invoice value is built back up from
+  // what customers paid (taking the discount off the stored bill would count it twice).
+  const orderTotal = money(gross + refunded + discount - minimumTopUp);
   return {
     ordersPaid: Number(row.ordersPaid || 0),
     customers,
@@ -74,14 +79,17 @@ function mapSettlementReport(row) {
       card.customers,
       customers
     ),
-    laundry: money(row.laundry),
+    laundry: money(Math.max(0, orderTotal - money(row.serviceFee) - money(row.bookingTips))),
+    // serviceFee = charged to customers; serviceFeeKept / minimumKept = left after refunds.
     serviceFee: money(row.serviceFee),
+    serviceFeeKept: money(row.serviceFeeKept ?? row.serviceFee),
+    minimumKept: money(row.minimumKept ?? row.minimumTopUp),
     platformCommission: money(row.platformCommission),
     platformTake: money(row.platformTake),
     shopNet: money(row.shopNet),
     driverEarnings: money(row.driverEarnings),
     discount,
-    gross: money(row.gross),
+    gross,
     // Reconciliation: invoice value → what customers actually paid.
     orderTotal,
     bookingTips: money(row.bookingTips),
@@ -92,7 +100,7 @@ function mapSettlementReport(row) {
     rescheduleCharges: money(row.rescheduleCharges),
     // Card minimum kept when the laundry came to less (platform money).
     minimumTopUp,
-    customersPaidNet: money(Math.max(0, orderTotal + minimumTopUp - discount - refunded)),
+    customersPaidNet: gross,
     card,
     cash,
     mixed,

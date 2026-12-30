@@ -1,6 +1,13 @@
 "use strict";
 
-const { refundJoinSql, billGrossSql, sumRefundsByBooking } = require("../../utils/refundKinds");
+const {
+  refundJoinSql,
+  billGrossSql,
+  sumRefundsByBooking,
+  serviceFeeKeptSql,
+  minimumStillKeptSql,
+  REFUND_ATTRIBUTES,
+} = require("../../utils/refundKinds");
 const { keptMinimumSql } = require("../../utils/keptMinimum");
 const { Op } = require("sequelize");
 const sequelize = require("../../models").sequelize;
@@ -50,6 +57,9 @@ const KEPT_MINIMUM = keptMinimumSql(
 // What the customer paid for the order: bill + kept minimum − refunds taken off the bill.
 const NET_GROSS =
   `GREATEST(0, ${billGrossSql()} + ${KEPT_MINIMUM} - COALESCE(rf.refunded, 0))`;
+// Both after refunds: what the platform still has of them.
+const SERVICE_FEE = serviceFeeKeptSql();
+const MINIMUM_KEPT = minimumStillKeptSql(KEPT_MINIMUM);
 const STILL_COLLECTED = `${NET_GROSS} > 0.02`;
 const DRIVER_PAY =
   "(COALESCE(bd.pickupDriverEarning, 0) + COALESCE(bd.deliveryDriverEarning, 0))";
@@ -59,8 +69,8 @@ const SHOP_NET_EXPR = `(CASE
       WHEN ${STILL_COLLECTED} THEN
         ${NET_GROSS}
           - COALESCE(bd.zoneAdminCommission, 0)
-          - COALESCE(bd.serviceCharge, 0)
-          - ${KEPT_MINIMUM}
+          - ${SERVICE_FEE}
+          - ${MINIMUM_KEPT}
           - ${DRIVER_PAY}
       ELSE 0
     END)`;
@@ -204,10 +214,10 @@ async function loadPeriodTotals(addressId, range) {
       COUNT(DISTINCT CASE WHEN ${STILL_COLLECTED} THEN b.id END) AS ordersCompleted,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN ${NET_GROSS} ELSE 0 END), 0) AS grossRevenue,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN bd.categoryCharge ELSE 0 END), 0) AS laundrySubtotal,
-      COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN bd.serviceCharge ELSE 0 END), 0) AS serviceCharge,
+      COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN ${SERVICE_FEE} ELSE 0 END), 0) AS serviceCharge,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN bd.discount ELSE 0 END), 0) AS discount,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN bd.zoneAdminCommission ELSE 0 END), 0) AS platformCommission,
-      COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN ${KEPT_MINIMUM} ELSE 0 END), 0) AS minimumTopUp,
+      COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN ${MINIMUM_KEPT} ELSE 0 END), 0) AS minimumTopUp,
       COALESCE(SUM(${SHOP_NET_EXPR}), 0) AS shopNet,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN ${DRIVER_PAY} ELSE 0 END), 0) AS driverEarnings,
       COALESCE(SUM(CASE WHEN ${STILL_COLLECTED} THEN b.rescheduleCharge ELSE 0 END), 0) AS rescheduleCharge,
@@ -403,7 +413,7 @@ async function loadOrders(addressId, range, page, limit, search = null) {
           bookingId: { [Op.in]: bookingIds },
           status: { [Op.in]: ["succeeded", "partial_failed"] },
         },
-        attributes: ["bookingId", "amount", "creditReturned", "idempotencyKey"],
+        attributes: REFUND_ATTRIBUTES,
         raw: true,
       })
     : [];
@@ -768,5 +778,5 @@ module.exports = {
   orderSearchWhere,
   loadPeriodTotals,
   // Shared money SQL (aliases b, bd, rf) for the admin earnings page.
-  sql: { T, REFUND_JOIN, KEPT_MINIMUM, NET_GROSS, STILL_COLLECTED, SHOP_NET_EXPR, DRIVER_PAY },
+  sql: { T, REFUND_JOIN, SERVICE_FEE, MINIMUM_KEPT, NET_GROSS, STILL_COLLECTED, SHOP_NET_EXPR, DRIVER_PAY },
 };

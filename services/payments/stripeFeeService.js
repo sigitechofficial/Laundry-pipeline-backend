@@ -7,9 +7,13 @@
  * Stripe's balance transactions and never estimated. A job reads the new ones every few
  * minutes; the first run reads all of them. This only reads from Stripe.
  *
- * The platform pays the fee: shop shares and payouts are not changed by it. A refund does
- * not give the fee back, so refunded and cancelled orders have a cost too.
+ * The shop pays the fee out of what it earned on the order (stripeFeeShopShare.js); the
+ * platform pays the rest. A refund does not give the fee back, so refunded and cancelled
+ * orders have a cost too.
  */
+
+const { labelOf } = require('./stripeFeeLabels');
+const { applyShopFees, paidByShop } = require('./stripeFeeShopShare');
 
 const models = () => require('../../models');
 
@@ -19,23 +23,6 @@ const OVERLAP_SECONDS = 60 * 60;
 
 const major = (cents) => Math.round(Number(cents) || 0) / 100;
 const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
-
-const LABELS = {
-  pickup: 'Paid at pickup',
-  booking_auth_hold: 'Paid at booking',
-  delivery_balance: 'Balance payment',
-  cancellation_fee: 'Cancellation fee',
-  reschedule_fee: 'Reschedule fee',
-  no_show_fee: 'No-show fee',
-  storage_fee: 'Storage fee',
-  extra_tip: 'Extra tip',
-};
-
-function labelOf(row) {
-  if (/refund/.test(row.type)) return 'Refund';
-  if (row.type === 'adjustment') return 'Dispute or adjustment';
-  return LABELS[row.chargeType] || 'Card payment';
-}
 
 /** Balance transaction (data.source expanded) → row without a checked booking, or null. */
 function rowFromTransaction(txn) {
@@ -55,6 +42,8 @@ function rowFromTransaction(txn) {
     net: major(txn.net),
     currency: String(txn.currency || '').toUpperCase(),
     stripeCreatedAt: new Date(txn.created * 1000),
+    // The shop can pay a payment's fee, in its own currency. Dispute fees stay with the platform.
+    isPayment: source.object === 'charge' && (!source.currency || source.currency === txn.currency),
     claimedBookingId: Number(meta.bookingId) || null,
     claimedTrackId: meta.orderTrackId || null,
   };
@@ -103,6 +92,19 @@ async function matchBookings(rows) {
   return out;
 }
 
+/**
+ * Decide once, when a fee is first stored, whether the shop pays it. Payments older than the
+ * first import are history and stay with the platform.
+ */
+async function markPayer(rows) {
+  const [on, firstImport] = await Promise.all([
+    require('../Admin/runtimeSettingsService').getBoolean('stripeFeeShopPays'),
+    models().stripeFee.min('createdAt'),
+  ]);
+  const from = firstImport ? new Date(firstImport) : new Date();
+  return rows.map(({ isPayment, ...row }) => ({ ...row, shopPays: Boolean(on && isPayment && row.stripeCreatedAt >= from) }));
+}
+
 /** Start of the last complete run in this process; the database answers after a restart. */
 let lastRunStart = null;
 
@@ -129,9 +131,10 @@ async function sync({ listPage = null } = {}) {
   const read = listPage || require('../../controllers/stripe').listBalanceTransactions;
   const txns = await readSince(read);
   const rows = txns.map(rowFromTransaction).filter(Boolean);
-  const matched = await matchBookings(rows);
+  const matched = await markPayer(await matchBookings(rows));
   for (let i = 0; i < matched.length; i += 200) {
     await models().stripeFee.bulkCreate(matched.slice(i, i + 200), {
+      // shopPays is left alone: a changed setting must not rewrite fees already stored.
       updateOnDuplicate: ['amount', 'fee', 'net', 'updatedAt'],
     });
   }
@@ -146,8 +149,14 @@ async function forBooking(bookingId) {
     order: [['stripeCreatedAt', 'ASC'], ['id', 'ASC']],
     raw: true,
   });
+  const total = round(rows.reduce((t, r) => t + Number(r.fee), 0));
+  const shopPaid = (await paidByShop([bookingId])).get(Number(bookingId)) || 0;
   return {
-    total: round(rows.reduce((t, r) => t + Number(r.fee), 0)),
+    total,
+    // Marked for the shop; it is charged when it earns on the order, never above its earning.
+    shopDue: round(rows.reduce((t, r) => t + (r.shopPays ? Number(r.fee) : 0), 0)),
+    shopPaid,
+    platformPaid: round(total - shopPaid),
     currency: rows[0]?.currency || null,
     rows: rows.map((r) => ({
       id: r.id,
@@ -161,18 +170,28 @@ async function forBooking(bookingId) {
   };
 }
 
-/** Map bookingId → total Stripe fee. */
-async function totalsByBooking(bookingIds) {
+/** Map bookingId → { total, shop, platform }: the order's Stripe fees and who paid them. */
+async function splitByBooking(bookingIds) {
   const ids = (bookingIds || []).map(Number).filter(Boolean);
   if (!ids.length) return new Map();
   const { stripeFee, sequelize } = models();
-  const rows = await stripeFee.findAll({
-    where: { bookingId: ids },
-    attributes: ['bookingId', [sequelize.fn('SUM', sequelize.col('fee')), 'fee']],
-    group: ['bookingId'],
-    raw: true,
-  });
-  return new Map(rows.map((r) => [Number(r.bookingId), round(r.fee)]));
+  const [rows, paid] = await Promise.all([
+    stripeFee.findAll({
+      where: { bookingId: ids },
+      attributes: ['bookingId', [sequelize.fn('SUM', sequelize.col('fee')), 'fee']],
+      group: ['bookingId'],
+      raw: true,
+    }),
+    paidByShop(ids),
+  ]);
+  return new Map(
+    rows.map((r) => {
+      const id = Number(r.bookingId);
+      const total = round(r.fee);
+      const shop = paid.get(id) || 0;
+      return [id, { total, shop, platform: round(total - shop) }];
+    })
+  );
 }
 
 let timer = null;
@@ -187,6 +206,7 @@ function startStripeFeeSyncJob() {
     if (running) return;
     running = true;
     sync()
+      .then(() => applyShopFees())
       .catch((err) => console.error('[stripeFee] sync error:', err?.message || err))
       .finally(() => {
         running = false;
@@ -197,4 +217,4 @@ function startStripeFeeSyncJob() {
   console.log(`[stripeFee] scheduled every ${INTERVAL_MS / 1000}s`);
 }
 
-module.exports = { rowFromTransaction, labelOf, sync, forBooking, totalsByBooking, startStripeFeeSyncJob };
+module.exports = { rowFromTransaction, labelOf, sync, forBooking, splitByBooking, startStripeFeeSyncJob };

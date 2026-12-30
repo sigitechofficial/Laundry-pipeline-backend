@@ -901,7 +901,7 @@ async function getAgentSettlementDetail(agentUserId, options = {}) {
         recentActivity,
         formulas: {
             cashDue:
-                "Ledger cash due = cash collected − cash refunded − commission credited (cash + card, net of clawbacks) − cash remitted ± admin adjustments. Recording cash raises remitted and can make live due 0 — remitted history stays.",
+                "Ledger cash due = cash collected − cash refunded − commission credited (cash + card, net of clawbacks) − cash remitted + card processing fees ± admin adjustments. Recording cash raises remitted and can make live due 0 — remitted history stays.",
             outstandingFees:
                 "Customer unpaid fees: a fee from this shop's order collected later (by card or by another shop's cash) is credited to this shop in full and added to what the platform still owes it. A fee this shop collected in cash for another shop's order is added to its cash due.",
             cashInTill:

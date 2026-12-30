@@ -39,7 +39,7 @@ const { REFUNDED } = require('../../constants/bookingStatusIds');
 const { netAgentEarning } = require('../../utils/agentEarningNet');
 const { zoneCurrency } = require('../../utils/zoneCurrency');
 const { Op } = require('sequelize');
-const { isRepricedRefund } = require('../../utils/refundKinds');
+const { isRepricedRefund, refundSplit, REFUND_ATTRIBUTES } = require('../../utils/refundKinds');
 
 function money(n) {
   const v = parseFloat(n || 0);
@@ -1044,6 +1044,20 @@ async function getPublicRefundSummary(bookingId, options = {}) {
   };
 }
 
+/** Refunds taken off the bill, by whose money they were: { shop, platform }. Admin only. */
+async function refundsTakenFrom(bookingId) {
+  const rows = await bookingRefund.findAll({
+    where: { bookingId, status: { [Op.in]: REFUND_COUNTED_STATUSES } },
+    attributes: REFUND_ATTRIBUTES,
+    raw: true,
+  });
+  const parts = rows.map(refundSplit);
+  return {
+    shop: money(parts.reduce((t, p) => t + p.shop, 0)),
+    platform: money(parts.reduce((t, p) => t + p.commission + p.platform, 0)),
+  };
+}
+
 /**
  * Batch refund totals for order lists (admin + customer).
  * @returns {Map<number, { totalRefunded: number, count: number, latestReason: string|null, latestChannel: string|null }>}
@@ -1188,5 +1202,6 @@ module.exports = {
   issueRefund,
   listRefundsForBooking,
   getPublicRefundSummary,
+  refundsTakenFrom,
   getRefundAggregatesByBookingIds,
 };

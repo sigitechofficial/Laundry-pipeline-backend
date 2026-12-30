@@ -1,6 +1,6 @@
 "use strict";
 
-const { refundJoinSql, billGrossSql } = require("../../utils/refundKinds");
+const { refundJoinSql, billGrossSql, serviceFeeKeptSql, minimumStillKeptSql } = require("../../utils/refundKinds");
 const { keptMinimumSql } = require("../../utils/keptMinimum");
 const sequelize = require("../../models").sequelize;
 const { booking, billingDetails, bookingRefund, tip } = require("../../models");
@@ -45,6 +45,9 @@ const KEPT_MINIMUM = keptMinimumSql(LAUNDRY);
 // What the customer paid for the order: bill + kept minimum − refunds taken off the bill.
 const NET_GROSS =
   `GREATEST(0, ${billGrossSql()} + ${KEPT_MINIMUM} - COALESCE(rf.refunded, 0))`;
+// Both after refunds: what the platform still has of them.
+const SERVICE_FEE = serviceFeeKeptSql();
+const MINIMUM_KEPT = minimumStillKeptSql(KEPT_MINIMUM);
 const STILL = `${NET_GROSS} > 0.02`;
 // Card bookings pay minimum + fee + booking tip at pickup (upfront capture).
 // Cash bookings pay nothing at booking. (The old formula used bd.total, which
@@ -63,13 +66,13 @@ const SHOP_NET = `(CASE
   WHEN ${STILL} THEN
     ${NET_GROSS}
       - COALESCE(bd.zoneAdminCommission, 0)
-      - COALESCE(bd.serviceCharge, 0)
-      - ${KEPT_MINIMUM}
+      - ${SERVICE_FEE}
+      - ${MINIMUM_KEPT}
       - ${DRIVER_PAY}
   ELSE 0
 END)`;
 const PLATFORM_TAKE =
-  `COALESCE(bd.zoneAdminCommission, 0) + COALESCE(bd.serviceCharge, 0) + ${KEPT_MINIMUM}`;
+  `COALESCE(bd.zoneAdminCommission, 0) + ${SERVICE_FEE} + ${MINIMUM_KEPT}`;
 
 /**
  * Lifetime paid-order money + card/cash customer report for one shop address.
@@ -97,6 +100,8 @@ async function loadShopSettlementReport(laundryShopId) {
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${NET_GROSS} ELSE 0 END), 0) AS gross,
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${LAUNDRY} ELSE 0 END), 0) AS laundry,
       COALESCE(SUM(CASE WHEN ${STILL} THEN bd.serviceCharge ELSE 0 END), 0) AS serviceFee,
+      COALESCE(SUM(CASE WHEN ${STILL} THEN ${SERVICE_FEE} ELSE 0 END), 0) AS serviceFeeKept,
+      COALESCE(SUM(CASE WHEN ${STILL} THEN ${MINIMUM_KEPT} ELSE 0 END), 0) AS minimumKept,
       COALESCE(SUM(CASE WHEN ${STILL} THEN bd.zoneAdminCommission ELSE 0 END), 0) AS platformCommission,
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${PLATFORM_TAKE} ELSE 0 END), 0) AS platformTake,
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${SHOP_NET} ELSE 0 END), 0) AS shopNet,
@@ -119,9 +124,9 @@ async function loadShopSettlementReport(laundryShopId) {
       COALESCE(SUM(CASE WHEN ${STILL} AND NOT (${CASH_CHANNEL_SQL}) THEN ${LAUNDRY} ELSE 0 END), 0) AS cardLaundry,
       COALESCE(SUM(CASE WHEN ${STILL} AND ${MIXED_CHANNEL_SQL} THEN ${LAUNDRY} ELSE 0 END), 0) AS mixedLaundry,
 
-      COALESCE(SUM(CASE WHEN ${STILL} AND ${CASH_CHANNEL_SQL} THEN bd.serviceCharge ELSE 0 END), 0) AS cashServiceFee,
-      COALESCE(SUM(CASE WHEN ${STILL} AND NOT (${CASH_CHANNEL_SQL}) THEN bd.serviceCharge ELSE 0 END), 0) AS cardServiceFee,
-      COALESCE(SUM(CASE WHEN ${STILL} AND ${MIXED_CHANNEL_SQL} THEN bd.serviceCharge ELSE 0 END), 0) AS mixedServiceFee,
+      COALESCE(SUM(CASE WHEN ${STILL} AND ${CASH_CHANNEL_SQL} THEN ${SERVICE_FEE} ELSE 0 END), 0) AS cashServiceFee,
+      COALESCE(SUM(CASE WHEN ${STILL} AND NOT (${CASH_CHANNEL_SQL}) THEN ${SERVICE_FEE} ELSE 0 END), 0) AS cardServiceFee,
+      COALESCE(SUM(CASE WHEN ${STILL} AND ${MIXED_CHANNEL_SQL} THEN ${SERVICE_FEE} ELSE 0 END), 0) AS mixedServiceFee,
 
       COALESCE(SUM(CASE WHEN ${STILL} AND ${CASH_CHANNEL_SQL} THEN bd.zoneAdminCommission ELSE 0 END), 0) AS cashCommission,
       COALESCE(SUM(CASE WHEN ${STILL} AND NOT (${CASH_CHANNEL_SQL}) THEN bd.zoneAdminCommission ELSE 0 END), 0) AS cardCommission,

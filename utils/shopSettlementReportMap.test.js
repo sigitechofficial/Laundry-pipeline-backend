@@ -57,11 +57,11 @@ assert.deepStrictEqual(emptySettlementReport().card.orders, 0);
 const reconciled = mapSettlementReport({
   ordersPaid: 2,
   customers: 2,
+  gross: 334,
   laundry: 279,
   serviceFee: 80,
   discount: 15,
   refunded: 10,
-  orderTotal: 359,
   bookingTips: 0,
   paidAtBooking: 0,
   rescheduleCharges: 0,
@@ -70,5 +70,15 @@ assert.strictEqual(reconciled.orderTotal, 359);
 assert.strictEqual(reconciled.refunded, 10);
 assert.strictEqual(reconciled.customersPaidNet, 334);
 assert.strictEqual(emptySettlementReport().customersPaidNet, 0);
+
+// The stored bill (£44) is already after the £10 discount: it must not come off twice.
+const discounted = mapSettlementReport({
+  gross: 44, laundry: 15, serviceFee: 20, discount: 10, orderTotal: 44,
+  shopNet: 19.2, platformCommission: 4.8, platformTake: 24.8,
+});
+assert.strictEqual(discounted.orderTotal, 54);
+assert.strictEqual(discounted.laundry, 34);
+assert.strictEqual(discounted.customersPaidNet, 44);
+assert.strictEqual(discounted.shopNet + discounted.platformTake, discounted.customersPaidNet);
 
 console.log("shopSettlementReportMap tests passed");

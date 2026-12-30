@@ -362,6 +362,7 @@ async function buildShopPayoutStatement(agentUserId, { excludeWalletId = null, s
             cashEarnings: sum?.totalEarningCash,
             tips: sum?.totalExtraTips,
             customerFees: sum?.customerFeesOwedToShop,
+            cardFees: sum?.cardFeesCharged,
             cashDueToPlatform: sum?.cashDueToPlatform,
             paidBefore: sum?.totalAgentPayouts ?? sum?.totalPayouts,
         };

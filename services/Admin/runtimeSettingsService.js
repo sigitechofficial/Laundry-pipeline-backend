@@ -372,6 +372,15 @@ const DEFINITIONS = {
     min: 0,
     max: 100,
   },
+  stripeFeeShopPays: {
+    type: "boolean",
+    label: "Card fees: the shop pays Stripe's fee",
+    description:
+      "On = Stripe's fee on each card payment is taken from the shop of the order, never more than it earned on that order; the platform pays the rest. Off = the platform pays it. A change counts for card payments taken after it.",
+    group: "stripe_fees",
+    envKey: "STRIPE_FEE_SHOP_PAYS",
+    defaultValue: true,
+  },
   promotionShopSharePercent: {
     type: "integer",
     label: "Promotions: shop pays %",

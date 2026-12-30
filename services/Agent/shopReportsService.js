@@ -196,7 +196,10 @@ class ShopReportsService {
                 `SELECT b.id, b.createdAt,
                         COALESCE(bd.agentEarning, 0) AS earning,
                         COALESCE(bd.total, 0) AS total,
-                        (SELECT COALESCE(SUM(t.amount), 0) FROM tips t WHERE t.bookingId = b.id) AS tips
+                        (SELECT COALESCE(SUM(t.amount), 0) FROM tips t WHERE t.bookingId = b.id) AS tips,
+                        (SELECT COALESCE(SUM(CASE WHEN w.type = 'debit' THEN w.amount ELSE -w.amount END), 0)
+                           FROM wallets w WHERE w.bookingId = b.id AND w.deletedAt IS NULL AND w.status = 'completed'
+                            AND w.referenceType IN ('stripe_fee', 'stripe_fee_returned')) AS cardFees
                    FROM bookings b
                    JOIN billingDetails bd ON bd.bookingId = b.id
                   WHERE b.laundryShopId = :shopId AND b.deletedAt IS NULL
@@ -217,6 +220,7 @@ class ShopReportsService {
         const sum = (rows, key) => rows.reduce((s, r) => s + Number(r[key] || 0), 0);
         const currentEarnings = money(sum(current, 'earning'));
         const previousEarnings = money(sum(previous, 'earning'));
+        const cardFees = money(sum(current, 'cardFees'));
         const count = current.length;
 
         return {
@@ -230,6 +234,9 @@ class ShopReportsService {
             summary: {
                 currentEarnings,
                 previousEarnings,
+                // Card processing fees (Stripe) the shop paid on these orders.
+                cardFees,
+                earningsAfterCardFees: money(currentEarnings - cardFees),
                 // Null when nothing was earned before — there is no change to show.
                 growthPercentage: percentChange(currentEarnings, previousEarnings),
             },

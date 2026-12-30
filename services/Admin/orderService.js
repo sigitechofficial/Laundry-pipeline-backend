@@ -1280,7 +1280,7 @@ class OrderService {
             enriched.attempts = [];
         }
 
-        // What Stripe kept on this order's card payments (paid by the platform).
+        // What Stripe kept on this order's card payments and who paid it.
         try {
             enriched.stripeFees = await require('../payments/stripeFeeService').forBooking(orderId);
         } catch (err) {
@@ -1332,6 +1332,7 @@ class OrderService {
             const {
                 getPublicRefundSummary,
                 buildRefundPreview,
+                refundsTakenFrom,
             } = require('./adminRefundService');
             let refundableNow = null;
             let creditOnlyRefund = null;
@@ -1358,6 +1359,8 @@ class OrderService {
                     refundableNow != null ? Number(refundableNow) : null,
                 creditOnlyRefund,
                 creditReturned: enriched.refunds.creditReturned,
+                // How much of it came out of the shop's earning and out of the platform's.
+                takenFrom: await refundsTakenFrom(orderId),
                 latestReason: enriched.refunds.latest?.reason || null,
                 latestChannel: enriched.refunds.latest?.channel || null,
             };

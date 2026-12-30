@@ -14,6 +14,8 @@ module.exports = (sequelize, DataTypes) => {
       fee: { type: DataTypes.DECIMAL(10, 2), allowNull: false, defaultValue: 0 },
       net: { type: DataTypes.DECIMAL(10, 2), allowNull: false, defaultValue: 0 },
       currency: { type: DataTypes.STRING(3), allowNull: false },
+      // The shop of the order pays this fee (services/payments/stripeFeeShopShare.js).
+      shopPays: { type: DataTypes.BOOLEAN, allowNull: false, defaultValue: false },
       stripeCreatedAt: { type: DataTypes.DATE, allowNull: false },
     },
     { tableName: 'stripe_fees' }

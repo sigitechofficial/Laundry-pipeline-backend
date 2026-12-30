@@ -45,7 +45,7 @@ const { presentShopOrderFinance } = require('../utils/shopOrderFinance');
 const split = sumRefundsByBooking([
   { bookingId: 7, amount: '50.00', idempotencyKey: 'onhold-removal-7-1-2-3' },
 ]).get(7);
-assert.deepStrictEqual(split, { refunded: 0, repricedRefunded: 50 });
+assert.deepStrictEqual(split, { refunded: 0, repricedRefunded: 50, platformRefunded: 0 });
 const plain = {
   orderAmount: 20,
   paymentType: 'card',

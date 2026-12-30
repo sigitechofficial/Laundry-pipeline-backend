@@ -57,6 +57,7 @@ function payoutReference(walletId) {
  * @param {number} [p.statement.cashEarnings]
  * @param {number} [p.statement.tips]
  * @param {number} [p.statement.customerFees]
+ * @param {number} [p.statement.cardFees] Stripe fees the shop paid
  * @param {number} [p.statement.cashDueToPlatform]
  * @param {number} [p.statement.paidBefore]
  * @param {string} [p.timeZone]
@@ -96,6 +97,7 @@ function buildPayoutStatement(p) {
         ['Card order earnings (all time)', s.cardEarnings != null ? money(s.cardEarnings, cur) : null],
         ['Cash order earnings (all time)', s.cashEarnings != null ? money(s.cashEarnings, cur) : null],
         ['Tips (all time)', s.tips ? money(s.tips, cur) : null],
+        ['Card processing fees (all time)', s.cardFees ? money(-s.cardFees, cur) : null],
         ['Customer fees owed to shop', s.customerFees ? money(s.customerFees, cur) : null],
         ['Cash the shop owes platform', s.cashDueToPlatform ? money(s.cashDueToPlatform, cur) : null],
         ['Paid to shop before this', s.paidBefore != null ? money(s.paidBefore, cur) : null],

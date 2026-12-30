@@ -26,7 +26,10 @@ function presentShopOrderFinance(plain, refundedAmount = 0) {
     ? money(Math.max(money(bill.total), money(plain.orderAmount)))
     : money(bill.total != null ? bill.total : plain.orderAmount);
   const refunded = money(split.refunded);
-  const serviceCharge = money(bill.serviceCharge);
+  // A refund also gives back a part of the service fee, then of the kept minimum.
+  const platformRefunded = money(split.platformRefunded);
+  const billedServiceCharge = money(bill.serviceCharge);
+  const serviceCharge = money(Math.max(0, billedServiceCharge - platformRefunded));
 
   // Agent-built invoices historically never stored categoryCharge; derive the
   // laundry line from the invoice value (laundry + fee + booking tip) instead
@@ -42,15 +45,18 @@ function presentShopOrderFinance(plain, refundedAmount = 0) {
   const laundry =
     storedLaundry > 0
       ? storedLaundry
-      : money(Math.max(0, invoiceValue - serviceCharge - bookingTip));
+      : money(Math.max(0, invoiceValue - billedServiceCharge - bookingTip));
 
   // Card minimum kept when the laundry came to less: the customer paid it, the platform keeps it.
-  const minimumTopUp = keptMinimumTopUp({
+  const billedTopUp = keptMinimumTopUp({
     paymentType: plain.paymentType,
     upfrontAmount: bill.upfrontAmount,
     laundry,
   });
-  const gross = money(Math.max(0, billedGross + minimumTopUp - refunded));
+  const minimumTopUp = money(
+    Math.max(0, billedTopUp - Math.max(0, platformRefunded - billedServiceCharge))
+  );
+  const gross = money(Math.max(0, billedGross + billedTopUp - refunded));
   const fullyRefunded = gross <= 0.02;
   const platformCommission = fullyRefunded ? 0 : money(bill.zoneAdminCommission);
   const billedShopNet =

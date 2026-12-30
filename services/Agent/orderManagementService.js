@@ -56,6 +56,7 @@ const {
     staffHistoryMatches,
 } = require('../../utils/staffHistoryLegs');
 const { netAgentEarning } = require('../../utils/agentEarningNet');
+const { forShopOrders } = require('../payments/stripeFeeShopShare');
 const { isRepricedRefund } = require('../../utils/refundKinds');
 const { paidOrderTotal } = require('../../utils/keptMinimum');
 const { REFUNDED } = require('../../constants/bookingStatusIds');
@@ -314,8 +315,12 @@ class AgentOrderManagementService {
         const ids = list.map((o) => Number(o.id)).filter((id) => id > 0);
         if (!ids.length) return list;
 
-        const [ledger, refundRows] = await Promise.all([
+        const [ledger, cardFees, refundRows] = await Promise.all([
             getCommissionLedgerByBookingIds(ids),
+            forShopOrders(ids).catch((err) => {
+                console.warn('[order history] card fees unavailable:', err.message);
+                return new Map();
+            }),
             bookingRefund.findAll({
                 where: {
                     bookingId: { [Op.in]: ids },
@@ -403,6 +408,8 @@ class AgentOrderManagementService {
                 billingDetail,
                 bookingStatus,
                 agentEarning: earning,
+                // Stripe's fee on each card payment and what the shop was charged of it.
+                cardFees: financeHidden ? null : cardFees.get(bookingId) || null,
                 isFullyRefunded,
                 isPartiallyRefunded: flags.any && !isFullyRefunded,
                 // New-shop ramp order number: 1 = 100% admin, 2 = 50/50, 3 = 100% shop.

@@ -7,8 +7,10 @@
  * Revenue tab (services/Admin/shopRevenueService.js): collected orders only, refunds taken
  * off the bill subtracted, on-hold "returned uncleaned" refunds not counted twice.
  *
- * Stripe's fee on card payments is the platform's cost: adminTotal is before it, adminNet
- * after it. Orders that earned nothing (cancelled, fully refunded) cost a Stripe fee too;
+ * Stripe's fee on card payments is paid by the shop out of its earning on the order and by
+ * the platform for the rest (services/payments/stripeFeeShopShare.js). stripeFee here is the
+ * PLATFORM's part: adminTotal is before it, adminNet after it. stripeFeeShop is the shop's
+ * part and shopNet is before it. Orders that earned nothing (cancelled, fully refunded) cost a Stripe fee too;
  * totals.stripeFeesOther is that part, so totals.adminNet is what admin really keeps.
  */
 
@@ -26,17 +28,25 @@ const {
 } = require("./shopRevenuePeriod");
 const shopRevenueService = require("./shopRevenueService");
 
-const { REFUND_JOIN, KEPT_MINIMUM, NET_GROSS, STILL_COLLECTED, SHOP_NET_EXPR } =
+const { REFUND_JOIN, SERVICE_FEE, MINIMUM_KEPT, NET_GROSS, STILL_COLLECTED, SHOP_NET_EXPR } =
   shopRevenueService.sql;
-const { totalsByBooking } = require("../payments/stripeFeeService");
+const { splitByBooking } = require("../payments/stripeFeeService");
 
+/** Per order: fee = the platform's part, shopFee = what the shop paid. */
 const STRIPE_FEE_JOIN = `LEFT JOIN (
-      SELECT bookingId, SUM(fee) AS fee FROM \`${models.stripeFee.getTableName()}\` GROUP BY bookingId
+      SELECT f.bookingId, f.fee - COALESCE(p.paid, 0) AS fee, COALESCE(p.paid, 0) AS shopFee
+      FROM (SELECT bookingId, SUM(fee) AS fee FROM \`${models.stripeFee.getTableName()}\` GROUP BY bookingId) f
+      LEFT JOIN (
+        SELECT bookingId, SUM(CASE WHEN type = 'debit' THEN amount ELSE -amount END) AS paid
+        FROM \`${models.wallet.getTableName()}\`
+        WHERE referenceType IN ('stripe_fee', 'stripe_fee_returned') AND status = 'completed' AND deletedAt IS NULL
+        GROUP BY bookingId
+      ) p ON p.bookingId = f.bookingId
     ) sf ON sf.bookingId = b.id`;
 
-/** Stripe fees of every order in the range, whatever its status. */
+/** Stripe fees of every order in the range, whatever its status, by who paid them. */
 async function stripeFeesInRange({ range, shopAddressId = null, zoneId = null }) {
-  const { booking, stripeFee, sequelize } = models;
+  const { booking, sequelize } = models;
   const where = ["b.deletedAt IS NULL"];
   const replacements = {};
   if (range) {
@@ -53,21 +63,22 @@ async function stripeFeesInRange({ range, shopAddressId = null, zoneId = null })
     replacements.zoneId = zoneId;
   }
   const [[row]] = await sequelize.query(
-    `SELECT COALESCE(SUM(s.fee), 0) AS fee
-     FROM \`${stripeFee.getTableName()}\` s
-     INNER JOIN \`${booking.getTableName()}\` b ON b.id = s.bookingId
+    `SELECT COALESCE(SUM(sf.fee), 0) AS fee, COALESCE(SUM(sf.shopFee), 0) AS shopFee
+     FROM \`${booking.getTableName()}\` b
+     ${STRIPE_FEE_JOIN.replace("LEFT JOIN (", "INNER JOIN (")}
      WHERE ${where.join(" AND ")}`,
     { replacements }
   );
-  return money(row?.fee);
+  return { platform: money(row?.fee), shop: money(row?.shopFee) };
 }
 
 /** Totals block: fees of the listed orders, fees of the others, and what admin keeps. */
 function feeTotals({ adminTotal, listed, all }) {
-  const other = money(Math.max(0, all - listed));
+  const other = money(Math.max(0, all.platform - listed));
   return {
     stripeFees: money(listed + other),
     stripeFeesOther: other,
+    stripeFeesShop: all.shop,
     adminNet: money(adminTotal - listed - other),
   };
 }
@@ -119,9 +130,10 @@ async function listByShop(rawQuery = {}, { zoneId = null } = {}) {
       COALESCE(SUM(CASE WHEN ${STILL} THEN ${NET_GROSS} ELSE 0 END), 0) AS customerPaid,
       COALESCE(SUM(${SHOP_NET_EXPR}), 0) AS shopNet,
       COALESCE(SUM(CASE WHEN ${STILL} THEN bd.zoneAdminCommission ELSE 0 END), 0) AS commission,
-      COALESCE(SUM(CASE WHEN ${STILL} THEN bd.serviceCharge ELSE 0 END), 0) AS serviceFee,
-      COALESCE(SUM(CASE WHEN ${STILL} THEN ${KEPT_MINIMUM} ELSE 0 END), 0) AS minimumTopUp,
+      COALESCE(SUM(CASE WHEN ${STILL} THEN ${SERVICE_FEE} ELSE 0 END), 0) AS serviceFee,
+      COALESCE(SUM(CASE WHEN ${STILL} THEN ${MINIMUM_KEPT} ELSE 0 END), 0) AS minimumTopUp,
       COALESCE(SUM(CASE WHEN ${STILL} THEN COALESCE(sf.fee, 0) ELSE 0 END), 0) AS stripeFee,
+      COALESCE(SUM(CASE WHEN ${STILL} THEN COALESCE(sf.shopFee, 0) ELSE 0 END), 0) AS stripeFeeShop,
       COUNT(DISTINCT CASE WHEN ${STILL} AND b.revenueRampStep IN (1, 2, 3) THEN b.id END) AS rampOrders
     FROM \`${booking.getTableName()}\` b
     INNER JOIN \`${addressDb.getTableName()}\` a ON a.id = b.laundryShopId
@@ -173,6 +185,7 @@ async function listByShop(rawQuery = {}, { zoneId = null } = {}) {
         minimumTopUp,
         adminTotal: money(commission + serviceFee + minimumTopUp),
         stripeFee: money(r.stripeFee),
+        stripeFeeShop: money(r.stripeFeeShop),
         adminNet: money(commission + serviceFee + minimumTopUp - money(r.stripeFee)),
         rampOrders: Number(r.rampOrders || 0),
         onRamp: Number(r.rampEligible) === 1,
@@ -216,7 +229,8 @@ async function listByShop(rawQuery = {}, { zoneId = null } = {}) {
 }
 
 /** Per-order admin earning row, from a shopRevenueService.loadOrders row. */
-function orderRow(o, stripeFee = 0) {
+function orderRow(o, fees = null) {
+  const stripeFee = fees?.platform || 0;
   return {
     id: o.id,
     orderTrackId: o.orderTrackId,
@@ -233,13 +247,14 @@ function orderRow(o, stripeFee = 0) {
     minimumTopUp: o.minimumTopUp || 0,
     adminTotal: o.platformTake,
     stripeFee,
+    stripeFeeShop: fees?.shop || 0,
     adminNet: money(o.platformTake - stripeFee),
     revenueRampStep: o.revenueRampStep || null,
     rampLabel: rampLabel(o.revenueRampStep),
   };
 }
 
-/** Stripe fees of one shop's collected orders in the range (the orders the totals count). */
+/** The platform's part of the Stripe fees of one shop's collected orders in the range (the orders the totals count). */
 async function collectedStripeFees(shopAddressId, range) {
   const { booking, billingDetails, sequelize } = models;
   const replacements = { shopAddressId };
@@ -306,13 +321,13 @@ async function searchOrders(search, { zoneId = null } = {}) {
   const perShop = await Promise.all(
     wanted.map((id) => shopRevenueService.loadOrders(id, null, 1, 50, search))
   );
-  const fees = await totalsByBooking(hits.map((h) => h.id));
+  const fees = await splitByBooking(hits.map((h) => h.id));
   const rows = [];
   wanted.forEach((id, i) => {
     const info = infoOf.get(id) || {};
     for (const o of perShop[i].rows) {
       rows.push({
-        ...orderRow(o, fees.get(Number(o.id)) || 0),
+        ...orderRow(o, fees.get(Number(o.id))),
         shopAddressId: id,
         businessInfoId: info.id || null,
         shopName: info.shopName || null,
@@ -351,7 +366,7 @@ async function forShop(shopId, rawQuery = {}) {
       search
     ),
   ]);
-  const fees = await totalsByBooking(orders.rows.map((o) => o.id));
+  const fees = await splitByBooking(orders.rows.map((o) => o.id));
   return {
     shop: {
       businessInfoId: shop.businessInfoId,
@@ -372,7 +387,7 @@ async function forShop(shopId, rawQuery = {}) {
       ...feeTotals({ adminTotal: totals.platformTake, listed: listedStripeFees, all: allStripeFees }),
     },
     search,
-    orders: orders.rows.map((o) => orderRow(o, fees.get(Number(o.id)) || 0)),
+    orders: orders.rows.map((o) => orderRow(o, fees.get(Number(o.id)))),
     pagination: orders.pagination,
   };
 }

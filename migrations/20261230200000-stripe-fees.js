@@ -29,6 +29,7 @@ module.exports = {
       fee: { type: Sequelize.DECIMAL(10, 2), allowNull: false, defaultValue: 0 },
       net: { type: Sequelize.DECIMAL(10, 2), allowNull: false, defaultValue: 0 },
       currency: { type: Sequelize.STRING(3), allowNull: false },
+      shopPays: { type: Sequelize.BOOLEAN, allowNull: false, defaultValue: false },
       stripeCreatedAt: { type: Sequelize.DATE, allowNull: false },
       createdAt: { type: Sequelize.DATE, allowNull: false },
       updatedAt: { type: Sequelize.DATE, allowNull: false },
