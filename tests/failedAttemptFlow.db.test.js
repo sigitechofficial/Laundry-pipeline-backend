@@ -44,7 +44,7 @@ const { Op } = models.Sequelize;
   const base = (await users.findByPk(template.customerId)).get({ plain: true });
   const stamp = Date.now();
   const customer = await users.create({ firstName: 'Fail', lastName: 'Test', email: `fail-${stamp}@example.test`, userTypeId: base.userTypeId, status: true });
-  const driver = await users.create({ firstName: 'Ali', lastName: 'Driver', email: `fail-drv-${stamp}@example.test`, userTypeId: base.userTypeId, roleId: 6, employeeOff: OWNER, status: true });
+  const driver = await users.create({ firstName: 'Ali', lastName: 'Driver', email: `fail-drv-${stamp}@example.test`, userTypeId: base.userTypeId, roleId: 6, employeeOff: OWNER, classifiedAsId: 1, status: true });
   const DRIVER = Number(driver.id);
   const orders = [];
   const day = (n) => new Date(Date.now() + n * 86400000).toISOString().slice(0, 10);
@@ -115,6 +115,14 @@ const { Op } = models.Sequelize;
     await assert.rejects(call(agents.driverStatusArrived, stuck), (e) => e.details?.code === 'AWAITING_CUSTOMER_RESCHEDULE');
     assert.strictEqual(await bookingAttempt.count({ where: { bookingId: stuck, status: 'arrived' } }), 0, 'no new attempt opened');
 
+    // Nobody can be sent on the old slot; the owner keeping it changes nothing.
+    const assign = (bookingId, assignmentType, driverId = DRIVER) => driverManagement.assignBookingStaff({ bookingId, driverId, assignmentType }, OWNER);
+    const refused = (e) => e.details?.code === 'AWAITING_CUSTOMER_RESCHEDULE' && /after the customer picks a new time/.test(e.message);
+    for (const type of ['pickup', 'both']) await assert.rejects(assign(p, type), refused);
+    assert.strictEqual(Number((await booking.findByPk(p)).driverId), OWNER, 'still with the shop');
+    assert.strictEqual((await assign(p, 'pickup', OWNER)).unchanged, true);
+    assert.strictEqual((await driverManagement.getStaffJobs(OWNER)).jobs.find((j) => Number(j.id) === Number(p)).pickupRescheduleRequired, true);
+
     // 3. The customer picks a new time: the owner hears it and who should go.
     pushes.length = 0;
     row = await booking.findByPk(p);
@@ -125,6 +133,11 @@ const { Op } = models.Sequelize;
     pushes.length = 0;
     await rescheduleService._notifyAssignedAgentOnReschedule({ ...row.get({ plain: true }), driverId: DRIVER });
     assert.deepStrictEqual(pushes.map((x) => [x.id, x.title]), [[DRIVER, 'Booking rescheduled by customer']]);
+
+    // With the new time the same driver can be assigned again.
+    await booking.update({ pickupRescheduleRequired: false }, { where: { id: p } });
+    await assign(p, 'pickup');
+    assert.strictEqual(Number((await booking.findByPk(p)).driverId), DRIVER);
 
     // 4. Not moved when the owner did the pickup, or when someone reassigned it meanwhile.
     const own = await make({ bookingStatusId: 3, driverId: OWNER });
@@ -141,6 +154,8 @@ const { Op } = models.Sequelize;
     assert.strictEqual(row.bookingStatusId, 15);
     assert.strictEqual(Number(row.deliveryDriverId), OWNER);
     assert.strictEqual(Number(row.driverId), OWNER, 'pickup leg untouched');
+    await assert.rejects(assign(d, 'delivery'), refused);
+    assert.strictEqual(Number((await booking.findByPk(d)).deliveryDriverId), OWNER);
     const dList = (await orderManagement.getOrderHistory(OWNER, { staffUserId: DRIVER, status: 'delivery_failed', limit: 100 })).orders;
     const dItem = dList.find((o) => Number(o.id) === Number(d));
     assert.strictEqual(dItem?.staffHistory.title, 'Delivery failed');

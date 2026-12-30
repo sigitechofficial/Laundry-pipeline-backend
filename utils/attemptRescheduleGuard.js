@@ -10,6 +10,7 @@ const { ValidationError } = require('../middlewares/universalErrorHandler');
  * every app version and every screen.
  */
 const AWAITING_CUSTOMER_RESCHEDULE = 'AWAITING_CUSTOMER_RESCHEDULE';
+const DELIVERY_FAILED = 15;
 
 function isPickupAwaitingReschedule(row) {
     if (!row) return false;
@@ -30,7 +31,30 @@ function assertPickupNotAwaitingReschedule(row, bookingId) {
     );
 }
 
+/**
+ * No driver is named for a failed pickup / delivery until there is a new time:
+ * who is free depends on the slot the customer picks.
+ */
+function assertLegAssignable(row, legs) {
+    const failed = legs.includes('pickup') && isPickupAwaitingReschedule(row)
+        ? 'Pickup'
+        : legs.includes('delivery') && Number(row?.bookingStatusId) === DELIVERY_FAILED
+            ? 'Delivery'
+            : null;
+    if (!failed) return;
+    throw new ValidationError(
+        `${failed} failed. You can assign a driver after the customer picks a new time.`,
+        {
+            code: AWAITING_CUSTOMER_RESCHEDULE,
+            bookingId: Number(row.id),
+            bookingStatusId: row.bookingStatusId,
+            pickupRescheduleRequired: isPickupAwaitingReschedule(row),
+        }
+    );
+}
+
 module.exports = {
+    assertLegAssignable,
     AWAITING_CUSTOMER_RESCHEDULE,
     isPickupAwaitingReschedule,
     assertPickupNotAwaitingReschedule,

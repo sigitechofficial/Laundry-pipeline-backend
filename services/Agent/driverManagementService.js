@@ -17,6 +17,7 @@ const {
 const { bookingWallClockNow } = require('../../utils/countryTimeZone');
 const assignmentAuditService = require('./assignmentAuditService');
 const liveTrackingRtdb = require('../../utils/liveTrackingRtdb');
+const { assertLegAssignable } = require('../../utils/attemptRescheduleGuard');
 const {
     notifyStaffAssignmentChange,
 } = require('../../utils/staffAssignmentNotify');
@@ -430,6 +431,7 @@ class AgentDriverManagementService {
             }
             throw new ValidationError(`${this._staffName(staff)} already has this job.`);
         }
+        assertLegAssignable(bookingRow, legs);
 
         const results = [];
         for (const leg of legs) {
@@ -741,6 +743,7 @@ class AgentDriverManagementService {
                 'id',
                 'orderTrackId',
                 'bookingStatusId',
+                'pickupRescheduleRequired',
                 'driverId',
                 'deliveryDriverId',
                 'collectionDate',
