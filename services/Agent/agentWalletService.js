@@ -18,7 +18,7 @@ const invoiceManagementService = require("./invoiceManagementService");
 const { normalizePaymentType } = require("../../utils/invoicePaymentSummary");
 const { RATE_SNAPSHOT_ATTRIBUTES } = require("../../utils/bookingRateSnapshot");
 const { classifyAgentEarningChannel, isMixedPayChannel } = require("../../utils/earningChannel");
-const { sumRefundsByBooking, REFUND_ATTRIBUTES } = require("../../utils/refundKinds");
+const { sumRefundsByBooking, isRepricedRefund, REFUND_ATTRIBUTES } = require("../../utils/refundKinds");
 const { netAgentEarning } = require("../../utils/agentEarningNet");
 const { REFUNDED, CANCELLED } = require("../../constants/bookingStatusIds");
 const { zoneCurrencyCode, shopCurrencyCode } = require("../../utils/zoneCurrency");
@@ -473,15 +473,21 @@ async function recordCashCollectedForBooking({
     };
 }
 
+/**
+ * A refund taken off the bill. Not the automatic overpayment refunds (on-hold pieces taken
+ * off, invoice lowered): there the shop's earning was already worked out again, and it is owed.
+ */
 async function bookingHasCustomerRefund(bookingId) {
     if (!bookingId) return false;
-    const n = await bookingRefund.count({
+    const rows = await bookingRefund.findAll({
+        attributes: ["id", "idempotencyKey"],
+        raw: true,
         where: {
             bookingId,
             status: { [Op.in]: ["succeeded", "partial_failed"] },
         },
     });
-    return n > 0;
+    return rows.some((row) => !isRepricedRefund(row));
 }
 
 async function getCommissionLedgerByBookingIds(bookingIds) {

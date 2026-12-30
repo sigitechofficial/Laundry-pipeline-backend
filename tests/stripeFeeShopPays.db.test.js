@@ -221,6 +221,28 @@ const made = [];
     await check('setting off', off, before, { refunded: 0, shop: 28, admin: 10.99, shopFee: 0 });
     assert.equal((await fees.forBooking(a.id)).shopPaid, 1.01);
 
+    // Before the order is delivered and paid, admin can give back everything or nothing.
+    const early = await order('early', { bookingStatusId: 11 }, { paymentStatus: 'Pending' });
+    const earlyPi = charge(early, 25, 'booking_auth_hold');
+    await early.update({ paymentIntentId: earlyPi, pickupPaymentIntentId: earlyPi }, { hooks: false });
+    assert.match((await adminRefundService.buildRefundPreview(early.id)).partialBlockedReason, /delivered and paid/);
+    await assert.rejects(
+      adminRefundService.issueRefund(early.id, { amount: 5, reason: 'test', idempotencyKey: `${TAG}e1` }, 1),
+      /delivered and paid/
+    );
+    // The automatic refund after a piece came off the bill still goes, and the shop is still paid.
+    await adminRefundService.issueRefund(early.id, { amount: 5, reason: 'test', idempotencyKey: `onhold-removal-${TAG}`, repriced: true }, null);
+    await early.update({ bookingStatusId: 17 }, { hooks: false });
+    await billingDetails.update({ paymentStatus: 'Paid', agentEarning: 12 }, { where: { bookingId: early.id } });
+    const paidNow = await walletService.creditAgentForPaidBooking(early.id);
+    assert.equal(paidNow.credited, true, 'an automatic overpayment refund does not cost the shop its earning');
+    assert.equal(await walletService.getNetCommissionForBooking(early.id), 12);
+    // Not part of the totals below.
+    for (const m of ['stripeFee', 'wallet', 'bookingRefund', 'billingDetails']) {
+      await models[m].destroy({ where: { bookingId: early.id }, force: true });
+    }
+    account.txns = account.txns.filter((t) => t.source.payment_intent !== earlyPi);
+
     // A partly refunded order: every page shows what the wallet really holds.
     const { loadOrders, loadPeriodTotals } = require('../services/Admin/shopRevenueService');
     const line10 = (await loadOrders(16, null, 1, 5, p.orderTrackId)).rows[0];

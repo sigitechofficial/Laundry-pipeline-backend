@@ -39,6 +39,7 @@ const { REFUNDED } = require('../../constants/bookingStatusIds');
 const { netAgentEarning } = require('../../utils/agentEarningNet');
 const { zoneCurrency } = require('../../utils/zoneCurrency');
 const { Op } = require('sequelize');
+const { partialRefundBlockedReason } = require('../../utils/partialRefundGate');
 const { isRepricedRefund, refundSplit, REFUND_ATTRIBUTES } = require('../../utils/refundKinds');
 
 function money(n) {
@@ -505,6 +506,11 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
     eligibilityMessage: eligible
       ? null
       : 'Nothing refundable on this order (no successful card capture or cash collected).',
+    // Null when a part of the money may go back now; else why not (a full refund still may).
+    partialBlockedReason: partialRefundBlockedReason({
+      bookingStatusId: bookingRow.bookingStatusId,
+      paymentStatus: billing?.paymentStatus,
+    }),
     paymentChannel: channel,
     paymentType: bookingRow.paymentType,
     billingPaymentStatus: billing?.paymentStatus || null,
@@ -656,6 +662,11 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
     throw new ValidationError(
       `Refund amount exceeds refundable ${preview.currencySymbol}${preview.refundableNow.toFixed(2)}`
     );
+  }
+
+  // Automatic overpayment refunds (repriced) follow the new bill and are always allowed.
+  if (!repriced && preview.partialBlockedReason && amount < preview.refundableNow - 0.009) {
+    throw new ValidationError(preview.partialBlockedReason);
   }
 
   const livePreview = await buildRefundPreview(bookingId, amount);

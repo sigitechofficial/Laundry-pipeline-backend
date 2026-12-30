@@ -108,6 +108,8 @@ async function options(authz, ticketId) {
         alreadyRefunded: money(p.alreadyRefunded),
         eligible: Boolean(p.eligible),
         message: p.eligibilityMessage,
+        // Why only the full amount may go back now; null when a part may.
+        partialBlockedReason: p.partialBlockedReason,
       };
     } catch (err) {
       out.order = { bookingId: b.id, orderTrackId: b.orderTrackId, eligible: false, message: err.message, refundable: { card: 0, cash: 0, total: 0 } };
@@ -158,6 +160,7 @@ async function refundPlan(ctx, req) {
   const { buildRefundPreview } = require('../Admin/adminRefundService');
   const p = await buildRefundPreview(ctx.b.id, req.amount);
   if (!p.eligible) throw new ValidationError(p.eligibilityMessage || 'Nothing can be refunded on this order');
+  if (p.mode === 'partial' && p.partialBlockedReason) throw new ValidationError(p.partialBlockedReason);
   const card = money(p.impact.customerReceives.cardViaStripe);
   const cash = money(p.impact.customerReceives.cashManual);
   if (req.kind === rules.KIND.REFUND_CARD && cash > 0) {
