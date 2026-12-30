@@ -1120,6 +1120,20 @@ class NoShowEnforcementService {
         };
     }
 
+    async _releaseLegAfterFail(bookingId, attemptType, actorUserId) {
+        try {
+            const driverManagementService = require('./driverManagementService');
+            return await driverManagementService.releaseLegAfterFailedAttempt({
+                bookingId,
+                attemptType,
+                failedByUserId: actorUserId || null,
+            });
+        } catch (err) {
+            console.error(`[noShowEnforcement] release ${attemptType} for booking ${bookingId}:`, err?.message || err);
+            return { released: false };
+        }
+    }
+
     async _appendHistory(bookingId, statusId, date, time) {
         await bookingHistory.create({
             bookingId,
@@ -1471,6 +1485,9 @@ class NoShowEnforcementService {
                 { where: { id: bookingId } }
             );
             syncLiveTrackingSafe(bookingId, AWAITING_COLLECTION_STATUS, 'pickup_failed_reschedule');
+            // The next try is on the customer's new slot: the job goes back to the shop
+            // so the owner can give it to whoever is free then.
+            const pickupRelease = await this._releaseLegAfterFail(bookingId, 'pickup', actorUserId);
             if (historyDate && historyTime) {
                 await this._appendHistory(
                     bookingId,
@@ -1510,6 +1527,7 @@ class NoShowEnforcementService {
             return {
                 outcome: 'reschedule_required',
                 attemptId: openAttempt.id,
+                jobReturnedToShop: pickupRelease.released,
                 pickupAttemptCount: newPickupCount,
                 pickupRescheduleRequired: true,
                 maxPickupAttempts: maxAttempts,
@@ -1532,6 +1550,7 @@ class NoShowEnforcementService {
             { where: { id: bookingId } }
         );
         syncLiveTrackingSafe(bookingId, DELIVERY_FAILED_STATUS, 'delivery_failed');
+        const deliveryRelease = await this._releaseLegAfterFail(bookingId, 'delivery', actorUserId);
         if (historyDate && historyTime) {
             await this._appendHistory(bookingId, DELIVERY_FAILED_STATUS, historyDate, historyTime);
         }
@@ -1584,6 +1603,7 @@ class NoShowEnforcementService {
         return {
             outcome: 'delivery_failed',
             attemptId: openAttempt.id,
+            jobReturnedToShop: deliveryRelease.released,
             deliveryAttemptCount: newDeliveryCount,
             fee: feeWithStripe,
             failReason: failReasonPayload,

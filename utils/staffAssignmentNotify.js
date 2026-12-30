@@ -63,6 +63,32 @@ async function notifyStaffAssignmentChange({
         }
     };
 
+    if (action === 'attempt_failed') {
+        // The driver just marked it failed themselves: only refresh their screen.
+        if (fromUserId != null) {
+            try {
+                await sendEvent(Number(fromUserId), {
+                    type: 'staffJobUnassigned',
+                    data: { bookingId: numericBookingId, assignmentType: leg, action },
+                });
+            } catch (err) {
+                console.warn('[staffAssignNotify] sendEvent failed:', err?.message || err);
+            }
+        }
+        // The owner must find someone for the customer's new time.
+        if (ownerId != null && Number(fromUserId) !== ownerId) {
+            const who = returnedByName || 'Your driver';
+            await notifyUser(
+                ownerId,
+                'staffJobReturned',
+                `${leg[0].toUpperCase()}${leg.slice(1)} failed — back with you`,
+                `${who} could not complete the ${leg} for order #${orderLabel}. The customer has been asked to pick a new time. Assign a driver who is free then.`,
+                { pushOwner: true }
+            );
+        }
+        return;
+    }
+
     if (action === 'unassign' || action === 'self_return') {
         await notifyUser(
             fromUserId,

@@ -253,36 +253,45 @@ async function findAvailableShopsAndNotify(bookingId, updatedBooking) {
  * Handles reschedule with policy enforcement and re-notification when not yet accepted
  */
 class RescheduleBookingService {
-    async _notifyAssignedAgentOnReschedule(bookingData) {
+    async _notifyAssignedAgentOnReschedule(bookingData, { afterFailedLeg = null, newSlot = null } = {}) {
         try {
-            let targetUserId = bookingData?.driverId ? Number(bookingData.driverId) : null;
-
-            // Fallback to assigned shop owner only if no driver is currently assigned.
-            if (!targetUserId) {
-                const assignedShopAddressId = bookingData?.adminAssignedShopId || bookingData?.laundryShopId;
-                if (assignedShopAddressId) {
-                    const shopAddress = await addressDb.findOne({
-                        where: { id: assignedShopAddressId },
-                        attributes: ['id', 'userId'],
-                    });
-                    if (shopAddress?.userId) {
-                        targetUserId = Number(shopAddress.userId);
-                    }
-                }
+            const assignedShopAddressId = bookingData?.adminAssignedShopId || bookingData?.laundryShopId;
+            let shopOwnerId = null;
+            if (assignedShopAddressId) {
+                const shopAddress = await addressDb.findOne({
+                    where: { id: assignedShopAddressId },
+                    attributes: ['id', 'userId'],
+                });
+                if (shopAddress?.userId) shopOwnerId = Number(shopAddress.userId);
             }
+            const leg = afterFailedLeg === 'delivery' ? 'delivery' : 'pickup';
+            const assignedId = afterFailedLeg === 'delivery'
+                ? bookingData?.deliveryDriverId
+                : bookingData?.driverId;
+            const driverId = assignedId ? Number(assignedId) : null;
 
-            if (!targetUserId) return;
+            const orderRef = bookingData.orderTrackId || bookingData.id;
+            const slotText = newSlot ? ` New time: ${newSlot}.` : '';
+            const title = afterFailedLeg ? `New ${leg} time — assign a driver` : 'Booking rescheduled by customer';
+            const body = afterFailedLeg
+                ? `The customer picked a new ${leg} time for order #${orderRef} after the failed ${leg}.${slotText} Assign a driver who is free then.`
+                : `Order #${orderRef} has been rescheduled by the customer.`;
 
-            sendNotification(
-                targetUserId,
-                'Booking rescheduled by customer',
-                `Order #${bookingData.orderTrackId || bookingData.id} has been rescheduled by the customer.`,
-                {
+            // The assigned driver (shop owner when the failed job came back), and after
+            // a failed attempt the owner too, since they decide who goes next.
+            const targets = new Set();
+            if (driverId) targets.add(driverId);
+            else if (shopOwnerId) targets.add(shopOwnerId);
+            if (afterFailedLeg && shopOwnerId) targets.add(shopOwnerId);
+
+            for (const targetUserId of targets) {
+                sendNotification(targetUserId, title, body, {
                     bookingId: bookingData.id,
                     orderTrackId: bookingData.orderTrackId,
                     eventType: 'booking_rescheduled_by_customer',
-                }
-            );
+                    ...(afterFailedLeg ? { afterFailedLeg: leg } : {}),
+                });
+            }
         } catch (err) {
             console.error('[reschedule] Failed to send agent notification:', err?.message || err);
         }
@@ -369,7 +378,7 @@ class RescheduleBookingService {
                 'laundryShopId', 'orderTrackId', 'frequency',
                 'driverInstructionOptions', 'driverInstructionOptions1',
                 'driverInstruction', 'totalItems',                 'pickupAddresId', 'dropOffAddressId',
-                'paymentMethodId', 'paymentType', 'driverId', 'adminAssignedShopId',
+                'paymentMethodId', 'paymentType', 'driverId', 'deliveryDriverId', 'adminAssignedShopId',
                 'pickupAttemptCount', 'pickupRescheduleRequired', 'pickupDriverLate', 'deliveryAttemptCount',
                 'invoiceStatus', 'rescheduleCharge'
             ]
@@ -765,7 +774,14 @@ class RescheduleBookingService {
         });
 
         // Notify assigned agent/shop owner that customer changed schedule.
-        await this._notifyAssignedAgentOnReschedule(bookingData);
+        await this._notifyAssignedAgentOnReschedule(bookingData, {
+            afterFailedLeg: statusId === DELIVERY_FAILED_STATUS_ID ? 'delivery' : isPickupFailed ? 'pickup' : null,
+            newSlot: statusId === DELIVERY_FAILED_STATUS_ID
+                ? [normalizedDeliveryDate, normalizedDeliveryTimeFrom && `${String(normalizedDeliveryTimeFrom).slice(0, 5)}–${String(normalizedDeliveryTimeTo || '').slice(0, 5)}`].filter(Boolean).join(' ')
+                : isPickupFailed
+                    ? [normalizedCollectionDate, normalizedCollectionTimeFrom && `${String(normalizedCollectionTimeFrom).slice(0, 5)}–${String(normalizedCollectionTimeTo || '').slice(0, 5)}`].filter(Boolean).join(' ')
+                    : null,
+        });
 
         // Step 10: If status is 1 (created, no agent accepted yet) re-fire the booking event
         // so agents are notified of the updated schedule and services

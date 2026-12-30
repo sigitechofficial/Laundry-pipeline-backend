@@ -26,7 +26,7 @@ const {
     hydrateRepairItemsForBooking,
 } = require('../../utils/repairBookingInclude');
 const moment = require('moment');
-const { Op, fn, col } = require('sequelize');
+const { Op, fn, col, literal } = require('sequelize');
 const {
     UnauthorizedError,
     NotFoundError,
@@ -105,6 +105,15 @@ class AgentOrderManagementService {
                     bookingStatusId: { [Op.in]: HISTORY_DELIVERY_VISIBLE_STATUSES },
                 },
                 { deliveryCompletedByUserId: staffUserId },
+                // A failed attempt hands the job back to the shop, but the driver
+                // still sees the order they tried (booking_attempts keeps who went).
+                {
+                    id: {
+                        [Op.in]: literal(
+                            `(SELECT ba.bookingId FROM booking_attempts ba WHERE ba.driverId = ${Number(staffUserId)} AND ba.status = 'failed')`
+                        ),
+                    },
+                },
             ],
         };
     }

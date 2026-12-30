@@ -218,6 +218,7 @@ const {
     assertBookingNotCancelledForAgent,
 } = require("../../utils/assertBookingNotCancelledForAgent");
 const { redactCustomerPhone } = require("../../utils/maskPhone");
+const { assertPickupNotAwaitingReschedule } = require("../../utils/attemptRescheduleGuard");
 const { buildAddOnsForTag, addOnsForPiece, lineAddOnsForTags } = require("../../utils/printLabelAddOns");
 const {
     redactCustomerForFieldStaff,
@@ -2145,6 +2146,9 @@ exports.agentBookingStatusOnTheWay = async (req, res) => {
         return;
     }
 
+    // A failed pickup waits for the customer's new time: no new trip on the old slot.
+    assertPickupNotAwaitingReschedule(bookingfind, bookingId);
+
     if (bookingfind.bookingStatusId !== 3) {
         throw new ValidationError(
             "Booking is not ready for On the Way yet",
@@ -2482,6 +2486,8 @@ exports.driverStatusArrived = async (req, res) => {
     ) {
         return;
     }
+
+    assertPickupNotAwaitingReschedule(bookingfind, bookingId);
 
     if (bookingfind.bookingStatusId !== 4) {
         throw new ValidationError("Your driver is still not out for pickup", {

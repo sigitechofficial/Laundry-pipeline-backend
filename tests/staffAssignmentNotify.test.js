@@ -57,6 +57,23 @@ const run = async (args) => {
   await run({ action: 'unassign', fromUserId: ALI, toUserId: OWNER });
   assert.deepStrictEqual(pushes, [[ALI, 'Job returned to shop']]);
 
+  // Ali's pickup failed: the job is back with the owner. Ali (who marked it) only gets a screen
+  // refresh; the owner is pushed to find someone for the customer's new time.
+  await run({ action: 'attempt_failed', fromUserId: ALI, toUserId: OWNER, returnedByName: 'Ali Driver' });
+  assert.deepStrictEqual(pushes, [[OWNER, 'Pickup failed — back with you']]);
+  assert.ok(events.find(([id, t]) => id === ALI && t === 'staffJobUnassigned'), 'Ali screen refreshes');
+  assert.strictEqual(events.find(([id]) => id === ALI)[2], undefined, 'no toast for Ali');
+  assert.strictEqual(
+    events.find(([id, t]) => id === OWNER && t === 'staffJobReturned')[2],
+    'Ali Driver could not complete the pickup for order #1-1. The customer has been asked to pick a new time. Assign a driver who is free then.'
+  );
+  // The owner failed it themselves: nobody is pushed.
+  await run({ action: 'attempt_failed', fromUserId: OWNER, toUserId: OWNER });
+  assert.deepStrictEqual(pushes, []);
+  // Delivery wording.
+  await run({ action: 'attempt_failed', assignmentType: 'delivery', fromUserId: ALI, toUserId: OWNER });
+  assert.deepStrictEqual(pushes, [[OWNER, 'Delivery failed — back with you']]);
+
   console.log('staffAssignmentNotify: all passed');
 })().catch((e) => {
   console.error(e);

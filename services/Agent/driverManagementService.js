@@ -604,6 +604,82 @@ class AgentDriverManagementService {
     }
 
     /**
+     * A failed pickup / delivery hands the job back to the shop owner.
+     *
+     * The next try is on a new slot the customer picks later, so it goes to
+     * whoever is free then (the owner assigns, like any shop-held job) instead
+     * of staying stuck with the driver who failed. The driver's attempt stays in
+     * booking_attempts (their history, hours and fee records keep it), and the
+     * hand-back is in the assignment audit with source 'attempt_failed'.
+     *
+     * System action: no shop-context check (the caller already validated the
+     * driver and the booking). Never throws — a failed attempt must still count.
+     *
+     * @returns {Promise<{released: boolean, fromUserId: number|null, ownerId: number|null}>}
+     */
+    async releaseLegAfterFailedAttempt({ bookingId, attemptType, failedByUserId = null }) {
+        const label = attemptType === 'delivery' ? 'delivery' : 'pickup';
+        const field = label === 'delivery' ? 'deliveryDriverId' : 'driverId';
+        const result = { released: false, fromUserId: null, ownerId: null };
+        try {
+            const row = await booking.findByPk(bookingId, {
+                attributes: ['id', 'orderTrackId', 'bookingStatusId', 'driverId', 'deliveryDriverId', 'laundryShopId', 'adminAssignedShopId'],
+            });
+            if (!row) return result;
+            const shopAddressId = row.laundryShopId || row.adminAssignedShopId;
+            const shop = shopAddressId
+                ? await addressDb.findByPk(shopAddressId, { attributes: ['id', 'userId'], paranoid: false })
+                : null;
+            const ownerId = shop?.userId ? Number(shop.userId) : null;
+            const fromUserId = row[field] != null ? Number(row[field]) : null;
+            result.ownerId = ownerId;
+            result.fromUserId = fromUserId;
+            // No shop to hand it to, or the owner already holds it: nothing to move.
+            if (!ownerId || fromUserId == null || fromUserId === ownerId) return result;
+
+            // Only move it if it is still the same driver (a manager may have reassigned meanwhile).
+            const [changed] = await booking.update(
+                { [field]: ownerId },
+                { where: { id: bookingId, [field]: fromUserId } }
+            );
+            if (!changed) return result;
+            result.released = true;
+
+            await this._writeAssignmentHistory(bookingId, row.bookingStatusId);
+            await assignmentAuditService.recordEvent({
+                bookingId,
+                assignmentType: label,
+                action: 'unassign',
+                fromUserId,
+                toUserId: ownerId,
+                actedByUserId: failedByUserId != null ? Number(failedByUserId) : fromUserId,
+                source: 'attempt_failed',
+                reasonText: label === 'pickup'
+                    ? 'Pickup failed — waiting for the customer to reschedule'
+                    : 'Delivery failed — waiting for the customer to reschedule',
+            });
+
+            const who = await users.findByPk(fromUserId, { attributes: ['firstName', 'lastName'] });
+            notifyStaffAssignmentChange({
+                bookingId,
+                orderTrackId: row.orderTrackId,
+                assignmentType: label,
+                action: 'attempt_failed',
+                toUserId: ownerId,
+                fromUserId,
+                shopOwnerUserId: ownerId,
+                returnedByName: who ? this._staffName(who) : null,
+            }).catch(() => {});
+        } catch (err) {
+            console.error(
+                `[assign] release ${label} after failed attempt (booking ${bookingId}) failed:`,
+                err?.message || err
+            );
+        }
+        return result;
+    }
+
+    /**
      * Reassign to another staff member (atomic field swap).
      */
     async reassignBookingStaff(data, agentId, actorUserId = null) {
