@@ -97,6 +97,15 @@ const { Op } = models.Sequelize;
     // Ali's history still lists the order he tried.
     const mine = await booking.findAll({ where: { id: p, ...orderManagement._staffOrderHistoryScope(DRIVER) }, attributes: ['id'] });
     assert.strictEqual(mine.length, 1, 'failed attempt stays in the driver history');
+    // ... and the list the app shows him really has it (all and pickup_failed).
+    for (const status of ['all', 'pickup_failed']) {
+      const page = await orderManagement.getOrderHistory(OWNER, { staffUserId: DRIVER, status, limit: 100 });
+      const listed = page.orders.find((o) => Number(o.id) === Number(p));
+      assert.ok(listed, `listed under ${status}`);
+      assert.strictEqual(listed.staffHistory.title, 'Pickup failed');
+      assert.strictEqual(Number(listed.driverId), DRIVER, 'installed apps list it only when the leg names him');
+      assert.ok(listed.pickupStaffName);
+    }
 
     // 2. No new trip on the old slot: On the way is refused with a code the apps understand.
     await assert.rejects(call(agents.agentBookingStatusOnTheWay, p), (e) => e.details?.code === 'AWAITING_CUSTOMER_RESCHEDULE' && /reschedules this order/.test(e.message));
@@ -132,6 +141,10 @@ const { Op } = models.Sequelize;
     assert.strictEqual(row.bookingStatusId, 15);
     assert.strictEqual(Number(row.deliveryDriverId), OWNER);
     assert.strictEqual(Number(row.driverId), OWNER, 'pickup leg untouched');
+    const dList = (await orderManagement.getOrderHistory(OWNER, { staffUserId: DRIVER, status: 'delivery_failed', limit: 100 })).orders;
+    const dItem = dList.find((o) => Number(o.id) === Number(d));
+    assert.strictEqual(dItem?.staffHistory.title, 'Delivery failed');
+    assert.strictEqual(Number(dItem.deliveryDriverId), DRIVER);
 
     // 6. Data fix: stuck orders go back to Awaiting Collection and the stray open attempt closes.
     const stuck2 = await make({ bookingStatusId: 5, driverId: DRIVER, pickupRescheduleRequired: true, pickupAttemptCount: 1 }, { attemptType: 'pickup', status: 'arrived' });

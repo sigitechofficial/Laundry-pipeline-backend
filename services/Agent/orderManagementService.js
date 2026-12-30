@@ -699,10 +699,22 @@ class AgentOrderManagementService {
                 order: [['id', 'DESC']],
                 raw: true,
             });
+            const failedByBooking = new Map();
+            if (lightRows.length) {
+                const failed = await dbModels.bookingAttempt.findAll({
+                    where: { driverId: staffUserId, status: 'failed', bookingId: { [Op.in]: lightRows.map((r) => r.id) } },
+                    attributes: ['bookingId', 'attemptType', 'failedAt'],
+                    raw: true,
+                });
+                for (const a of failed) {
+                    const id = Number(a.bookingId);
+                    failedByBooking.set(id, [...(failedByBooking.get(id) || []), a]);
+                }
+            }
             statusCounts = Object.fromEntries(ORDER_HISTORY_STATUSES.map((s) => [s, 0]));
             const matching = [];
             for (const row of lightRows) {
-                const view = classifyStaffHistory(row, staffUserId);
+                const view = classifyStaffHistory(row, staffUserId, failedByBooking.get(Number(row.id)));
                 if (!view) continue;
                 staffViews.set(Number(row.id), view);
                 for (const s of ORDER_HISTORY_STATUSES) {
@@ -744,8 +756,18 @@ class AgentOrderManagementService {
 
         const totalPages = total > 0 ? Math.ceil(total / limit) : 0;
 
+        const actor = [...staffViews.values()].some((v) => v.legs.some((l) => l.state === 'failed'))
+            ? await users.findByPk(staffUserId, { attributes: ['id', 'firstName', 'lastName', 'image'], raw: true })
+            : null;
         const mappedOrders = orders.map((row) => {
             const plain = row.get ? row.get({ plain: true }) : row;
+            // The job they tried went back to the shop. In their own history the leg still names
+            // them (installed apps only list orders that do).
+            for (const { leg, state } of staffViews.get(Number(plain.id))?.legs || []) {
+                if (state !== 'failed') continue;
+                if (leg === 'pickup') Object.assign(plain, { driverId: staffUserId, driver: actor });
+                else Object.assign(plain, { deliveryDriverId: staffUserId, deliveryDriver: actor });
+            }
             const staffName = (u) => {
                 if (!u) return null;
                 const n = [u.firstName, u.lastName].filter(Boolean).join(' ').trim();

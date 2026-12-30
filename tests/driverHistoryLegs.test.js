@@ -66,4 +66,29 @@ assert.strictEqual(v.bucket, 'completed');
 assert.strictEqual(m(v, 'on_hold'), false);
 assert.ok(m(v, 'all'));
 
+// Tried and failed: the job went back to the shop, the driver still sees it (also after someone else did it).
+const failedPickup = [{ attemptType: 'pickup', failedAt: '2026-12-30T09:00:00Z' }];
+for (const row of [
+    { bookingStatusId: 3, driverId: O, pickupRescheduleRequired: 1 },
+    { bookingStatusId: 11, driverId: O, pickupCompletedByUserId: O },
+    { bookingStatusId: 19, driverId: O },
+]) {
+    v = c(row, D, failedPickup);
+    assert.strictEqual(v.bucket, 'failed');
+    assert.strictEqual(v.title, 'Pickup failed');
+    assert.deepStrictEqual(v.legs, [{ leg: 'pickup', state: 'failed', at: '2026-12-30T09:00:00Z' }]);
+    assert.ok(m(v, 'all') && m(v, 'pickup_failed') && !m(v, 'active') && !m(v, 'completed'));
+}
+assert.strictEqual(c({ bookingStatusId: 3, driverId: O }, D, []), null);
+// Sent again: live. Done on the next try: completed.
+assert.strictEqual(c({ bookingStatusId: 4, driverId: D }, D, failedPickup).bucket, 'active');
+v = c({ bookingStatusId: 11, driverId: D, pickupCompletedByUserId: D }, D, failedPickup);
+assert.strictEqual(v.title, 'Pickup completed');
+assert.strictEqual(v.pickupFailed, false);
+// Their pickup done, their delivery failed and handed back.
+v = c({ bookingStatusId: 15, driverId: D, pickupCompletedByUserId: D, deliveryDriverId: O }, D, [{ attemptType: 'delivery', failedAt: 't' }]);
+assert.strictEqual(v.title, 'Delivery failed');
+assert.ok(m(v, 'delivery_failed') && !m(v, 'completed'));
+assert.deepStrictEqual(v.legs.map((l) => `${l.leg}:${l.state}`), ['pickup:done', 'delivery:failed']);
+
 console.log('driverHistoryLegs: ok');
