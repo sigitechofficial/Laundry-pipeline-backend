@@ -1,0 +1,200 @@
+'use strict';
+
+/**
+ * What Stripe kept on each order's card payments.
+ *
+ * Stripe is the only one who knows the real fee (it depends on the card), so it is read from
+ * Stripe's balance transactions and never estimated. A job reads the new ones every few
+ * minutes; the first run reads all of them. This only reads from Stripe.
+ *
+ * The platform pays the fee: shop shares and payouts are not changed by it. A refund does
+ * not give the fee back, so refunded and cancelled orders have a cost too.
+ */
+
+const models = () => require('../../models');
+
+const INTERVAL_MS = Number(process.env.STRIPE_FEE_SYNC_INTERVAL_MS) || 5 * 60e3;
+/** Each run reads again from a little before the last one, so nothing falls between two runs. */
+const OVERLAP_SECONDS = 60 * 60;
+
+const major = (cents) => Math.round(Number(cents) || 0) / 100;
+const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
+
+const LABELS = {
+  pickup: 'Paid at pickup',
+  booking_auth_hold: 'Paid at booking',
+  delivery_balance: 'Balance payment',
+  cancellation_fee: 'Cancellation fee',
+  reschedule_fee: 'Reschedule fee',
+  no_show_fee: 'No-show fee',
+  storage_fee: 'Storage fee',
+  extra_tip: 'Extra tip',
+};
+
+function labelOf(row) {
+  if (/refund/.test(row.type)) return 'Refund';
+  if (row.type === 'adjustment') return 'Dispute or adjustment';
+  return LABELS[row.chargeType] || 'Card payment';
+}
+
+/** Balance transaction (data.source expanded) → row without a checked booking, or null. */
+function rowFromTransaction(txn) {
+  const source = txn?.source && typeof txn.source === 'object' ? txn.source : null;
+  if (!txn?.id || !source) return null;
+  // Payouts, transfers to shops and top-ups are not order payments.
+  if (!['charge', 'refund', 'dispute'].includes(source.object)) return null;
+  const pi = source.payment_intent;
+  const meta = source.metadata || {};
+  return {
+    balanceTransactionId: txn.id,
+    type: String(txn.type || source.object).slice(0, 40),
+    chargeType: meta.chargeType || null,
+    paymentIntentId: (typeof pi === 'string' ? pi : pi?.id) || null,
+    amount: major(txn.amount),
+    fee: major(txn.fee),
+    net: major(txn.net),
+    currency: String(txn.currency || '').toUpperCase(),
+    stripeCreatedAt: new Date(txn.created * 1000),
+    claimedBookingId: Number(meta.bookingId) || null,
+    claimedTrackId: meta.orderTrackId || null,
+  };
+}
+
+/**
+ * The booking of each row. The payment itself decides when the booking knows it; otherwise the
+ * order number written on the payment must match too, because a test Stripe account can be
+ * shared by several databases whose ids overlap.
+ */
+async function matchBookings(rows) {
+  const { booking, stripeFee, tip } = models();
+  const intents = [...new Set(rows.map((r) => r.paymentIntentId).filter(Boolean))];
+  const claimed = [...new Set(rows.map((r) => r.claimedBookingId).filter(Boolean))];
+  const [byIntent, byId, known, tips] = await Promise.all([
+    intents.length
+      ? booking.findAll({ where: { paymentIntentId: intents }, attributes: ['id', 'paymentIntentId'], paranoid: false, raw: true })
+      : [],
+    claimed.length
+      ? booking.findAll({ where: { id: claimed }, attributes: ['id', 'orderTrackId'], paranoid: false, raw: true })
+      : [],
+    intents.length
+      ? stripeFee.findAll({ where: { paymentIntentId: intents }, attributes: ['bookingId', 'paymentIntentId'], raw: true })
+      : [],
+    // An extra tip after delivery is charged without the order number on it.
+    intents.length
+      ? tip.findAll({ where: { stripePaymentIntentId: intents }, attributes: ['bookingId', 'stripePaymentIntentId'], raw: true })
+      : [],
+  ]);
+  const tipOf = new Map(tips.map((t) => [t.stripePaymentIntentId, t.bookingId]));
+  const ofIntent = new Map([...tipOf, ...known.map((k) => [k.paymentIntentId, k.bookingId]), ...byIntent.map((b) => [b.paymentIntentId, b.id])]);
+  const trackOf = new Map(byId.map((b) => [Number(b.id), b.orderTrackId]));
+  const out = [];
+  // Oldest first: a refund or dispute without its own order number follows its payment.
+  for (const row of [...rows].sort((a, b) => a.stripeCreatedAt - b.stripeCreatedAt)) {
+    const { claimedBookingId, claimedTrackId, ...fields } = row;
+    let bookingId = ofIntent.get(row.paymentIntentId) || null;
+    if (!bookingId && claimedBookingId && claimedTrackId && trackOf.get(claimedBookingId) === claimedTrackId) {
+      bookingId = claimedBookingId;
+    }
+    if (!bookingId) continue;
+    if (row.paymentIntentId) ofIntent.set(row.paymentIntentId, bookingId);
+    const chargeType = fields.chargeType || (tipOf.has(row.paymentIntentId) ? 'extra_tip' : null);
+    out.push({ ...fields, chargeType, bookingId: Number(bookingId) });
+  }
+  return out;
+}
+
+/** Start of the last complete run in this process; the database answers after a restart. */
+let lastRunStart = null;
+
+async function readSince(listPage) {
+  const since = lastRunStart || (await models().stripeFee.max('stripeCreatedAt'));
+  const params = { limit: 100, expand: ['data.source'] };
+  if (since) params.created = { gte: Math.floor(new Date(since).getTime() / 1000) - OVERLAP_SECONDS };
+  const txns = [];
+  let page;
+  do {
+    page = await listPage(txns.length ? { ...params, starting_after: txns[txns.length - 1].id } : params);
+    txns.push(...page.data);
+  } while (page.has_more && page.data.length);
+  return txns;
+}
+
+/**
+ * Read the new Stripe transactions and store the ones that belong to an order.
+ * Rows are written oldest first after everything was read, so a run that stops half way is
+ * picked up by the next one. Storing the same transaction twice changes nothing.
+ */
+async function sync({ listPage = null } = {}) {
+  const startedAt = new Date();
+  const read = listPage || require('../../controllers/stripe').listBalanceTransactions;
+  const txns = await readSince(read);
+  const rows = txns.map(rowFromTransaction).filter(Boolean);
+  const matched = await matchBookings(rows);
+  for (let i = 0; i < matched.length; i += 200) {
+    await models().stripeFee.bulkCreate(matched.slice(i, i + 200), {
+      updateOnDuplicate: ['amount', 'fee', 'net', 'updatedAt'],
+    });
+  }
+  lastRunStart = startedAt;
+  return { read: txns.length, stored: matched.length };
+}
+
+/** The Stripe fees of one order, for the admin's order page. */
+async function forBooking(bookingId) {
+  const rows = await models().stripeFee.findAll({
+    where: { bookingId: Number(bookingId) },
+    order: [['stripeCreatedAt', 'ASC'], ['id', 'ASC']],
+    raw: true,
+  });
+  return {
+    total: round(rows.reduce((t, r) => t + Number(r.fee), 0)),
+    currency: rows[0]?.currency || null,
+    rows: rows.map((r) => ({
+      id: r.id,
+      label: labelOf(r),
+      isRefund: /refund/.test(r.type),
+      amount: Number(r.amount),
+      fee: Number(r.fee),
+      net: Number(r.net),
+      at: r.stripeCreatedAt,
+    })),
+  };
+}
+
+/** Map bookingId → total Stripe fee. */
+async function totalsByBooking(bookingIds) {
+  const ids = (bookingIds || []).map(Number).filter(Boolean);
+  if (!ids.length) return new Map();
+  const { stripeFee, sequelize } = models();
+  const rows = await stripeFee.findAll({
+    where: { bookingId: ids },
+    attributes: ['bookingId', [sequelize.fn('SUM', sequelize.col('fee')), 'fee']],
+    group: ['bookingId'],
+    raw: true,
+  });
+  return new Map(rows.map((r) => [Number(r.bookingId), round(r.fee)]));
+}
+
+let timer = null;
+let running = false;
+function startStripeFeeSyncJob() {
+  if (timer) return;
+  if (!process.env.STRIPE_SECRET_KEY) {
+    console.log('[stripeFee] no Stripe key, not scheduled');
+    return;
+  }
+  const run = () => {
+    if (running) return;
+    running = true;
+    sync()
+      .catch((err) => console.error('[stripeFee] sync error:', err?.message || err))
+      .finally(() => {
+        running = false;
+      });
+  };
+  run();
+  timer = setInterval(run, INTERVAL_MS);
+  console.log(`[stripeFee] scheduled every ${INTERVAL_MS / 1000}s`);
+}
+
+module.exports = { rowFromTransaction, labelOf, sync, forBooking, totalsByBooking, startStripeFeeSyncJob };

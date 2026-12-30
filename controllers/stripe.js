@@ -979,7 +979,17 @@ async function createConnectAccount(email, country = 'GB') {
 
 
 
+/** One page of Stripe's balance transactions (what each payment cost). Read only. */
+async function listBalanceTransactions(params = {}) {
+    try {
+        return await stripe.balanceTransactions.list(params);
+    } catch (error) {
+        throw new customError(`Stripe Balance Error: ${error.message}`, 400);
+    }
+}
+
 module.exports = {
+    listBalanceTransactions,
     createStripeCustomer,
     deleteStripeCustomer,
     createSetupIntent,

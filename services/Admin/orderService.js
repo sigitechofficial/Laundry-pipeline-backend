@@ -1280,6 +1280,14 @@ class OrderService {
             enriched.attempts = [];
         }
 
+        // What Stripe kept on this order's card payments (paid by the platform).
+        try {
+            enriched.stripeFees = await require('../payments/stripeFeeService').forBooking(orderId);
+        } catch (err) {
+            console.warn(`[getOrderForEdit] Stripe fees unavailable for booking ${orderId}:`, err?.message || err);
+            enriched.stripeFees = null;
+        }
+
         const shopOwnerUserId =
             enriched.laundryShop?.userId != null
                 ? Number(enriched.laundryShop.userId)
