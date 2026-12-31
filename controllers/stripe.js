@@ -61,6 +61,11 @@ function applyStripePresentationFields(params, stripeOptions = {}) {
 }
 
 
+/** Stripe's fee on this payment is wanted on the order right away, not at the next interval. */
+function readFeeSoon() {
+    require('../services/payments/stripeFeeService').syncSoon();
+}
+
 /*
  *   Create Customer
  */
@@ -156,6 +161,7 @@ async function createAuthorizationHold(
         console.log(
             `✅ Auth hold created: ${paymentIntent.id}, status=${paymentIntent.status}, amount=${amount}`
         );
+        readFeeSoon();
         return paymentIntent;
     } catch (error) {
         if (error instanceof customError) throw error;
@@ -289,6 +295,7 @@ async function capturePaymentIntent(paymentIntentId, options = {}) {
             }
         }
 
+        readFeeSoon();
         return intent;
     } catch (error) {
         if (error instanceof customError) throw error;
@@ -393,6 +400,7 @@ async function chargeOffSession(
         const paymentIntent = await stripe.paymentIntents.create(params, options);
 
         console.log(`✅ Payment charged successfully: ${paymentIntent.id}, Status: ${paymentIntent.status}`);
+        readFeeSoon();
         return paymentIntent;
     } catch (error) {
         // Stripe returns the SAME result if idempotency key is reused (safe retry)
@@ -517,6 +525,7 @@ async function confirmIntend(paymentIntentId, paymentMethodId) {
         const confirmIntent = await stripe.paymentIntents.confirm(paymentIntentId, {
             payment_method: paymentMethodId,
         })
+        readFeeSoon();
         return confirmIntent
     } catch (error) {
         throw new customError(`${error.message} `, 200)
@@ -547,6 +556,7 @@ async function confirmAndCapturePayment(paymentIntentId, paymentMethodId, custom
             intent = await stripe.paymentIntents.capture(paymentIntentId);
         }
 
+        readFeeSoon();
         return intent;
     } catch (error) {
         throw new customError(`Stripe Error: ${error.message}`, 400);
@@ -631,6 +641,7 @@ async function refundPaymentIntent(paymentIntentId, amount, options = {}) {
             }
         }
 
+        readFeeSoon();
         return refund;
     } catch (error) {
         if (error instanceof customError) throw error;

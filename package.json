@@ -43,6 +43,7 @@
     "test:no-show-db": "node tests/noShowBypass.db.test.js",
     "test:stripe-fees-db": "node tests/stripeFees.db.test.js",
     "test:stripe-fee-shop": "node tests/stripeFeeShopPays.db.test.js",
+    "test:stripe-fee-soon": "node tests/stripeFeeSoon.unit.test.js",
     "test:admin-alerts-db": "node tests/adminAlertInbox.db.test.js",
     "test:failed-attempt-db": "node tests/failedAttemptFlow.db.test.js",
     "test:reschedule-keeps-order-db": "node tests/rescheduleKeepsOrder.db.test.js",

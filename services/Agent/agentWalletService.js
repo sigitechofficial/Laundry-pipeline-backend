@@ -721,6 +721,8 @@ async function creditAgentForPaidBooking(bookingId, options = {}) {
         status: "completed",
         description: `Commission for order #${orderLabel}`,
     });
+    // The shop pays the order's card fees out of this earning.
+    require("../payments/stripeFeeService").syncSoon();
 
     return {
         credited: true,

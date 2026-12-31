@@ -131,6 +131,12 @@ async function applyShopFees({ bookingIds = null } = {}) {
   return { changed };
 }
 
+/** What is still to be moved in the shop's wallet for this order (0 when settled). */
+async function shopPendingFor(bookingId) {
+  const [row] = await differences({ bookingIds: [Number(bookingId)] });
+  return row ? row.delta : 0;
+}
+
 /** Map bookingId → fee the shops paid (entries less what was given back). */
 async function paidByShop(bookingIds) {
   const ids = (bookingIds || []).map(Number).filter(Boolean);
@@ -177,6 +183,7 @@ module.exports = {
   STRIPE_FEE_RETURNED_REFERENCE,
   shopFeeFor,
   applyShopFees,
+  shopPendingFor,
   paidByShop,
   forShopOrders,
 };

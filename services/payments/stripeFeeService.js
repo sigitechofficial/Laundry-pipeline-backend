@@ -4,8 +4,9 @@
  * What Stripe kept on each order's card payments.
  *
  * Stripe is the only one who knows the real fee (it depends on the card), so it is read from
- * Stripe's balance transactions and never estimated. A job reads the new ones every few
- * minutes; the first run reads all of them. This only reads from Stripe.
+ * Stripe's balance transactions and never estimated. They are read a few seconds after each
+ * payment, refund or shop earning (syncSoon) and every few minutes for anything missed; the
+ * first run reads all of them. This only reads from Stripe.
  *
  * The shop pays the fee out of what it earned on the order (stripeFeeShopShare.js); the
  * platform pays the rest. A refund does not give the fee back, so refunded and cancelled
@@ -13,10 +14,12 @@
  */
 
 const { labelOf } = require('./stripeFeeLabels');
-const { applyShopFees, paidByShop } = require('./stripeFeeShopShare');
+const { applyShopFees, shopPendingFor, paidByShop } = require('./stripeFeeShopShare');
 
 const models = () => require('../../models');
 
+/** Long enough for the payment's own request to finish and store the order's money. */
+const SOON_MS = 5e3;
 const INTERVAL_MS = Number(process.env.STRIPE_FEE_SYNC_INTERVAL_MS) || 5 * 60e3;
 /** Each run reads again from a little before the last one, so nothing falls between two runs. */
 const OVERLAP_SECONDS = 60 * 60;
@@ -150,12 +153,15 @@ async function forBooking(bookingId) {
     raw: true,
   });
   const total = round(rows.reduce((t, r) => t + Number(r.fee), 0));
-  const shopPaid = (await paidByShop([bookingId])).get(Number(bookingId)) || 0;
+  const [paid, shopPending] = await Promise.all([paidByShop([bookingId]), shopPendingFor(bookingId)]);
+  const shopPaid = paid.get(Number(bookingId)) || 0;
   return {
     total,
     // Marked for the shop; it is charged when it earns on the order, never above its earning.
     shopDue: round(rows.reduce((t, r) => t + (r.shopPays ? Number(r.fee) : 0), 0)),
     shopPaid,
+    // Decided but not yet in the shop's wallet; the job moves it within seconds.
+    shopPending,
     platformPaid: round(total - shopPaid),
     currency: rows[0]?.currency || null,
     rows: rows.map((r) => ({
@@ -195,26 +201,54 @@ async function splitByBooking(bookingIds) {
 }
 
 let timer = null;
+let soon = null;
 let running = false;
+let runAgain = false;
+
+/** One run at a time; a call during a run makes one more run follow it. */
+async function runJob() {
+  if (running) {
+    runAgain = true;
+    return;
+  }
+  running = true;
+  try {
+    await sync();
+    await applyShopFees();
+  } catch (err) {
+    console.error('[stripeFee] sync error:', err?.message || err);
+  } finally {
+    running = false;
+  }
+  if (runAgain) {
+    runAgain = false;
+    syncSoon();
+  }
+}
+
+/**
+ * Card money or the shop's earning just moved: read the fee in a few seconds instead of at the
+ * next interval. Calls close together share one run. Does nothing where the job is not running
+ * (scripts, tests).
+ */
+function syncSoon() {
+  if (!timer || soon) return;
+  soon = setTimeout(() => {
+    soon = null;
+    runJob();
+  }, SOON_MS);
+  soon.unref?.();
+}
+
 function startStripeFeeSyncJob() {
   if (timer) return;
   if (!process.env.STRIPE_SECRET_KEY) {
     console.log('[stripeFee] no Stripe key, not scheduled');
     return;
   }
-  const run = () => {
-    if (running) return;
-    running = true;
-    sync()
-      .then(() => applyShopFees())
-      .catch((err) => console.error('[stripeFee] sync error:', err?.message || err))
-      .finally(() => {
-        running = false;
-      });
-  };
-  run();
-  timer = setInterval(run, INTERVAL_MS);
+  runJob();
+  timer = setInterval(runJob, INTERVAL_MS);
   console.log(`[stripeFee] scheduled every ${INTERVAL_MS / 1000}s`);
 }
 
-module.exports = { rowFromTransaction, labelOf, sync, forBooking, splitByBooking, startStripeFeeSyncJob };
+module.exports = { rowFromTransaction, labelOf, sync, forBooking, splitByBooking, syncSoon, startStripeFeeSyncJob };
