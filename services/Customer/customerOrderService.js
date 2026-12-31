@@ -76,7 +76,7 @@ const {
     ForbiddenError,
     ConflictError
 } = require('../../middlewares/universalErrorHandler');
-const { assertDeliveryMeetsTurnaround, parseTimeRequiredHours } = require('../../utils/turnaroundTime');
+const { assertDeliveryMeetsTurnaround, earliestDeliveryDate, parseTimeRequiredHours } = require('../../utils/turnaroundTime');
 const { sumActiveBookingServicesSubtotal, computePhysicalTotalItems } = require('../../utils/invoiceLineTotals');
 const {
     getFrozenCustomerDeclaredServices,
@@ -1092,8 +1092,7 @@ function resolveCancellationPhase(bookingStatusId) {
             phase: 'processing',
             label: 'Processing at facility',
             canCancel: false,
-            cancelBlockedReason:
-                'Cannot cancel booking. Items are currently being processed at the facility',
+            cancelBlockedReason: 'Your items are already being cleaned, so this order can no longer be cancelled.',
         };
     }
     if (statusId === 10) {
@@ -1160,7 +1159,7 @@ function mapCustomerAttemptRow(attemptRow) {
 const { POST_PICKUP_RESCHEDULE_STATUS_IDS } = require('../../utils/reschedulePhase');
 
 /** Statuses a customer may reschedule from (same rules as rescheduleBookingService). */
-const RESCHEDULE_BLOCKED_STATUS_IDS = [11, 14, 16, 17, 19];
+const RESCHEDULE_BLOCKED_STATUS_IDS = [14, 16, 17, 19];
 
 /**
  * What a reschedule would cost right now, shown before the customer confirms, plus the
@@ -1169,9 +1168,23 @@ const RESCHEDULE_BLOCKED_STATUS_IDS = [11, 14, 16, 17, 19];
 async function buildCustomerRescheduleSummary(bookingPlain) {
     const statusId = Number(bookingPlain.bookingStatusId);
     const canReschedule = !RESCHEDULE_BLOCKED_STATUS_IDS.includes(statusId);
+    const deliveryOnly = canReschedule && POST_PICKUP_RESCHEDULE_STATUS_IDS.includes(statusId);
     let feePreview = null;
     let feesOnOrder = 0;
+    let earliestDelivery = null;
     try {
+        if (deliveryOnly) {
+            const lines = await dbModels.customerSelectedService.findAll({
+                where: { bookingId: bookingPlain.id, status: true },
+                attributes: ['serviceId'],
+                raw: true,
+            });
+            earliestDelivery = await earliestDeliveryDate(
+                dbModels.service,
+                lines.map((l) => l.serviceId),
+                bookingPlain.collectionDate
+            );
+        }
         const rows = await dbModels.bookingReschedule.findAll({
             where: { bookingId: bookingPlain.id },
             attributes: ['charge'],
@@ -1196,7 +1209,9 @@ async function buildCustomerRescheduleSummary(bookingPlain) {
     return {
         canReschedule,
         // Collection already happened: only the delivery slot can move.
-        deliveryOnly: canReschedule && POST_PICKUP_RESCHEDULE_STATUS_IDS.includes(statusId),
+        deliveryOnly,
+        // The items are not ready before this day (the services' turnaround).
+        earliestDeliveryDate: earliestDelivery,
         feePreview,
         feesOnOrder: Math.round(feesOnOrder * 100) / 100,
     };

@@ -253,7 +253,7 @@ async function findAvailableShopsAndNotify(bookingId, updatedBooking) {
  * Handles reschedule with policy enforcement and re-notification when not yet accepted
  */
 class RescheduleBookingService {
-    async _notifyAssignedAgentOnReschedule(bookingData, { afterFailedLeg = null, newSlot = null } = {}) {
+    async _notifyAssignedAgentOnReschedule(bookingData, { afterFailedLeg = null, deliveryOnly = false, newSlot = null } = {}) {
         try {
             const assignedShopAddressId = bookingData?.adminAssignedShopId || bookingData?.laundryShopId;
             let shopOwnerId = null;
@@ -264,25 +264,29 @@ class RescheduleBookingService {
                 });
                 if (shopAddress?.userId) shopOwnerId = Number(shopAddress.userId);
             }
-            const leg = afterFailedLeg === 'delivery' ? 'delivery' : 'pickup';
-            const assignedId = afterFailedLeg === 'delivery'
+            const leg = afterFailedLeg === 'delivery' || deliveryOnly ? 'delivery' : 'pickup';
+            const assignedId = leg === 'delivery'
                 ? bookingData?.deliveryDriverId
                 : bookingData?.driverId;
             const driverId = assignedId ? Number(assignedId) : null;
 
             const orderRef = bookingData.orderTrackId || bookingData.id;
             const slotText = newSlot ? ` New time: ${newSlot}.` : '';
-            const title = afterFailedLeg ? `New ${leg} time — assign a driver` : 'Booking rescheduled by customer';
+            const title = afterFailedLeg
+                ? `New ${leg} time — assign a driver`
+                : deliveryOnly ? 'New delivery time' : 'Booking rescheduled by customer';
             const body = afterFailedLeg
                 ? `The customer picked a new ${leg} time for order #${orderRef} after the failed ${leg}.${slotText} Assign a driver who is free then.`
-                : `Order #${orderRef} has been rescheduled by the customer.`;
+                : deliveryOnly
+                    ? `The customer changed the delivery time of order #${orderRef}.${slotText}`
+                    : `Order #${orderRef} has been rescheduled by the customer.`;
 
             // The assigned driver (shop owner when the failed job came back), and after
-            // a failed attempt the owner too, since they decide who goes next.
+            // a failed attempt or a new delivery time the owner too, since they plan the delivery.
             const targets = new Set();
             if (driverId) targets.add(driverId);
             else if (shopOwnerId) targets.add(shopOwnerId);
-            if (afterFailedLeg && shopOwnerId) targets.add(shopOwnerId);
+            if ((afterFailedLeg || deliveryOnly) && shopOwnerId) targets.add(shopOwnerId);
 
             for (const targetUserId of targets) {
                 sendNotification(targetUserId, title, body, {
@@ -430,9 +434,6 @@ class RescheduleBookingService {
         // Step 2: Status validation — block invalid states
         const statusId = bookingData.bookingStatusId;
 
-        if (statusId === 11) {
-            throw new ValidationError("Cannot reschedule booking. Items are currently being processed at the facility");
-        }
         if (statusId === 19) {
             throw new ConflictError("Cannot reschedule a cancelled booking");
         }
@@ -800,7 +801,8 @@ class RescheduleBookingService {
         // Notify assigned agent/shop owner that customer changed schedule.
         await this._notifyAssignedAgentOnReschedule(bookingData, {
             afterFailedLeg: statusId === DELIVERY_FAILED_STATUS_ID ? 'delivery' : isPickupFailed ? 'pickup' : null,
-            newSlot: statusId === DELIVERY_FAILED_STATUS_ID
+            deliveryOnly: isDeliveryOnlyReschedule,
+            newSlot: isDeliveryOnlyReschedule
                 ? [normalizedDeliveryDate, normalizedDeliveryTimeFrom && `${String(normalizedDeliveryTimeFrom).slice(0, 5)}–${String(normalizedDeliveryTimeTo || '').slice(0, 5)}`].filter(Boolean).join(' ')
                 : isPickupFailed
                     ? [normalizedCollectionDate, normalizedCollectionTimeFrom && `${String(normalizedCollectionTimeFrom).slice(0, 5)}–${String(normalizedCollectionTimeTo || '').slice(0, 5)}`].filter(Boolean).join(' ')
@@ -1006,8 +1008,8 @@ class RescheduleBookingService {
             }
         }
 
-        // ── Phase B: post-pickup through delivery (status 4–10, 12–13, 15 delivery failed) ─────────
-        else if ([4, 5, 6, 7, 8, 9, 10, 12, 13, 15].includes(statusId)) {
+        // ── Phase B: post-pickup through delivery (status 4–13, 15 delivery failed) ─────────
+        else if (isPostPickupRescheduleStatus(statusId)) {
             currency = config.atDeliveryAbsoluteCurrency || zoneCurrency;
 
             // Check courtesy count for post-pickup phase

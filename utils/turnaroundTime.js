@@ -132,7 +132,19 @@ async function assertDeliveryMeetsTurnaround(
     }
 }
 
+/** First delivery date the order's services allow ('YYYY-MM-DD'), or null when there is no collection date. */
+async function earliestDeliveryDate(serviceModel, serviceIds, collectionDate) {
+    const collectionIso = getDatePartOnly(collectionDate);
+    if (!collectionIso) return null;
+    const ids = [...new Set((serviceIds || []).map(Number).filter(Boolean))];
+    const rows = ids.length
+        ? await serviceModel.findAll({ where: { id: ids, status: true }, attributes: ['id', 'name', 'timeRequired'] })
+        : [];
+    return getMinDeliveryDate(collectionIso, getMaxTurnaroundFromServiceRows(rows).maxDays);
+}
+
 module.exports = {
+    earliestDeliveryDate,
     parseTimeRequiredDays,
     parseTimeRequiredHours,
     addDaysToIsoDate,
