@@ -981,7 +981,8 @@ class CancelBookingService {
                 : this.resolvePrepaidChargedAmount(bookingData);
 
         // Pre-Pickup Phase (Status 1-3: Order Created, Confirmed, Awaiting Collection)
-        if ([1, 2, 3].includes(bookingStatusId)) {
+        const beforeDriverSetOff = [1, 2, 3].includes(Number(bookingStatusId));
+        if (beforeDriverSetOff) {
             const result = await this.calculatePrePickupCharge(
                 bookingData,
                 config,
@@ -1017,8 +1018,9 @@ class CancelBookingService {
             reason = 'Booking status allows free cancellation';
         }
 
-        // Apply customer leniency
-        if (config.customerLeniencyEnabled && cancellationCharge > 0) {
+        // Customer leniency, only until the driver sets off: from then on the trip and the card
+        // payment (Stripe keeps its fee) have been paid for.
+        if (beforeDriverSetOff && config.customerLeniencyEnabled && cancellationCharge > 0) {
             const leniencyResult = await this.applyCustomerLeniency(
                 customerId,
                 cancellationCharge,

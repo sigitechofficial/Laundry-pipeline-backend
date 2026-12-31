@@ -58,7 +58,7 @@ flowchart TD
   allowU -->|yes| unFee[Unprocessed fee calc]
   phase -->|12-18 etc| freeFee[Fee = 0 Free Cancellation]
   preFee --> courtesy
-  unFee --> courtesy
+  unFee --> refundMath
   freeFee --> courtesy
   courtesy[Apply customer courtesy if enabled and fee gt 0]
   courtesy --> refundMath["refundAmount = max 0 capturedPrepaid minus fee"]
@@ -141,7 +141,7 @@ Order of checks in `calculatePrePickupCharge`: free window → first-cancel leni
 
 ---
 
-### D. Customer courtesy leniency (any phase after fee > 0)
+### D. Customer courtesy leniency (only before the driver sets off, status 1-3, after fee > 0)
 
 | ID  | Case                                            | Expected                               | Audit                              | Evidence                                                          |
 | --- | ----------------------------------------------- | -------------------------------------- | ---------------------------------- | ----------------------------------------------------------------- |
