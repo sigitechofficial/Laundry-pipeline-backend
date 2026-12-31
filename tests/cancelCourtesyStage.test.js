@@ -5,6 +5,18 @@
  *   npm run test:cancel-courtesy
  */
 const assert = require('assert');
+
+process.env.STRIPE_SECRET_KEY ||= 'not-a-key'; // the Stripe client wants one to load; nothing is sent
+
+// Stand-ins for the tables: this runs without a database or its config (as in the deploy checks).
+const tables = {};
+const table = () => ({ findOne: async () => null, findByPk: async () => null, findAll: async () => [], count: async () => 0 });
+const modelsFile = require.resolve('../models');
+require.cache[modelsFile] = {
+  id: modelsFile, filename: modelsFile, loaded: true,
+  exports: new Proxy(tables, { get: (t, name) => (t[name] ||= table()) }),
+};
+
 const service = require('../services/Customer/cancelBookingService');
 
 const config = {
