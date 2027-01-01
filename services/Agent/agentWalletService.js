@@ -901,6 +901,10 @@ async function getWalletSummary(agentUserId) {
     // Customers' unpaid fees from this shop's orders, collected later (admin owes the shop).
     const outstandingFeeCredits = sumOf("credit", { referenceType: OUTSTANDING_FEE_CREDIT_REFERENCE });
     const policyFeeCredits = sumOf("credit", { referenceType: POLICY_FEE_CREDIT_REFERENCE });
+    // Of both, what went back to the customers with refunds (already in `balance` as a debit).
+    const customerFeesGivenBack = sumOf("debit", { referenceType: POLICY_FEE_CLAWBACK_REFERENCE });
+    const netPolicyFees = Math.max(0, policyFeeCredits - customerFeesGivenBack);
+    const netCustomerFees = Math.max(0, outstandingFeeCredits + policyFeeCredits - customerFeesGivenBack);
     // Other shops' customer fees this shop collected in cash (it owes them to admin).
     const outstandingFeesCollected = sumOf("debit", { referenceType: OUTSTANDING_FEE_COLLECTED_REFERENCE });
 
@@ -1010,9 +1014,9 @@ async function getWalletSummary(agentUserId) {
         totalExtraTips: netExtraTips,
         outstandingFeesOwedToShop: parseFloat(outstandingFeeCredits.toFixed(2)),
         // Customer fees for this shop's orders taken by card at the time / with the order.
-        policyFeesOwedToShop: parseFloat(policyFeeCredits.toFixed(2)),
+        policyFeesOwedToShop: parseFloat(netPolicyFees.toFixed(2)),
         // All customer fees admin owes this shop (both of the above).
-        customerFeesOwedToShop: parseFloat((outstandingFeeCredits + policyFeeCredits).toFixed(2)),
+        customerFeesOwedToShop: parseFloat(netCustomerFees.toFixed(2)),
         cardFeesCharged,
         earningAfterCardFees: parseFloat((totalEarning - cardFeesCharged).toFixed(2)),
         outstandingFeesCollectedForAdmin: parseFloat(outstandingFeesCollected.toFixed(2)),
@@ -1063,7 +1067,7 @@ async function getWalletSummary(agentUserId) {
                 cardCommission: commissionCardOnly,
                 extraTips: netExtraTips,
                 outstandingFees: parseFloat(outstandingFeeCredits.toFixed(2)),
-                policyFees: parseFloat(policyFeeCredits.toFixed(2)),
+                policyFees: parseFloat(netPolicyFees.toFixed(2)),
                 extraTipClawbacks: parseFloat(extraTipClawbacks.toFixed(2)),
                 releasedToWallet: walletCredit,
                 stillOwed: platformOwesAgent,

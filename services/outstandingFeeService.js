@@ -909,6 +909,9 @@ function describeMoneyFlow(f) {
       ? `Customer owes ${amt}; it is on the bill of order #${f.appliedBookingId}. When paid, it goes to ${owner}.`
       : `Customer owes ${amt}; it will be added to their next order. When paid, it goes to ${owner}.`;
   }
+  if (f.givenBack) {
+    return `Charged to the customer, then given back with a refund. ${f.sourceShopName || 'The shop'} does not keep it: its share was taken back.`;
+  }
   const shopPart = f.shopShareAmount != null ? round(f.shopShareAmount) : round(f.amount);
   const platformPart = f.platformShareAmount != null ? round(f.platformShareAmount) : 0;
   const to = !f.sourceShopName
@@ -936,9 +939,19 @@ async function forBooking(bookingId) {
         raw: true,
       }),
     ]);
+    const givenBack = await db.wallet.sum('amount', {
+      where: { bookingId, referenceType: WALLET_POLICY_FEE_CLAWBACK, status: 'completed' },
+    });
     const from = await withNames(fromThisOrder);
     const on = await withNames(onThisBill);
-    for (const f of [...from, ...on]) f.moneyFlow = describeMoneyFlow(f);
+    // A refund gave all of this order's collected fees back: admin owes the shop nothing for them.
+    const shopShares = round(from.filter((f) => f.status === STATUS.COLLECTED && f.sourceShopName)
+      .reduce((s, f) => s + Number(f.shopShareAmount != null ? f.shopShareAmount : f.amount), 0));
+    const allGivenBack = shopShares > 0 && Number(givenBack) >= shopShares - 0.005;
+    for (const f of [...from, ...on]) {
+      f.givenBack = allGivenBack && f.status === STATUS.COLLECTED && Number(f.sourceBookingId) === Number(bookingId);
+      f.moneyFlow = describeMoneyFlow(f);
+    }
     const sum = (list) => round(list.reduce((s, f) => s + f.amount, 0));
     const forOtherShops = on.filter((f) => f.status === STATUS.COLLECTED && f.collectedVia === 'cash');
     return {
@@ -948,6 +961,8 @@ async function forBooking(bookingId) {
         fromThisOrderOpen: sum(from.filter((f) => f.status === STATUS.OPEN)),
         fromThisOrderCollected: sum(from.filter((f) => f.status === STATUS.COLLECTED)),
         onThisBill: sum(on),
+        // Shops' share of this order's fees that went back to the customer with a refund.
+        shopShareGivenBack: round(givenBack),
         cashCollectedForAdmin: sum(forOtherShops),
       },
     };

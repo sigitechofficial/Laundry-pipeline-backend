@@ -14,7 +14,7 @@
  */
 
 const { labelOf } = require('./stripeFeeLabels');
-const { applyShopFees, shopPendingFor, paidByShop } = require('./stripeFeeShopShare');
+const { applyShopFees, shopPendingFor, paidByShop, shopsCharged } = require('./stripeFeeShopShare');
 
 const models = () => require('../../models');
 
@@ -153,10 +153,11 @@ async function forBooking(bookingId) {
     raw: true,
   });
   const total = round(rows.reduce((t, r) => t + Number(r.fee), 0));
-  const [paid, shopPending, shopFault] = await Promise.all([
+  const [paid, shopPending, shopFault, shops] = await Promise.all([
     paidByShop([bookingId]),
     shopPendingFor(bookingId),
     models().bookingRefund.count({ where: { bookingId: Number(bookingId), faultBy: 'shop', status: ['succeeded', 'partial_failed'] } }),
+    shopsCharged(bookingId),
   ]);
   const shopPaid = paid.get(Number(bookingId)) || 0;
   return {
@@ -168,6 +169,8 @@ async function forBooking(bookingId) {
     shopPending,
     // Admin refunded or cancelled it as the shop's fault: the shop pays all of it.
     shopFault: shopFault > 0,
+    // Who paid how much, when the order changed shop (one shop: shopPaid says it).
+    shops: shops.length > 1 ? shops : [],
     platformPaid: round(total - shopPaid),
     currency: rows[0]?.currency || null,
     rows: rows.map((r) => ({

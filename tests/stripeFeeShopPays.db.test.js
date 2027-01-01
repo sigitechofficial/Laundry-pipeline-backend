@@ -285,21 +285,29 @@ const made = [];
     assert.deepEqual(await inWallet(mv, other.userId), { fee: 1.01, net: 26.99 }, 'the shop that finished pays booking + balance');
     const mvFees = await fees.forBooking(mv.id);
     assert.deepEqual([mvFees.total, mvFees.shopPaid, mvFees.platformPaid, mvFees.shopPending], [1.29, 1.29, 0, 0], 'paid once');
+    assert.deepEqual(mvFees.shops.map((x) => x.paid), [1.01, 0.28]);
+    assert.ok(mvFees.shops[1].name, 'the first shop by its name');
     const mvShown = (await share.forShopOrders([mv.id])).get(mv.id);
     assert.deepEqual([mvShown.rows.map((x) => x.label), mvShown.due, mvShown.paid], [['Paid at booking', 'Balance payment'], 1.01, 1.01]);
 
     // 12. Delivered, a £10 no-show fee on the way; everything refunded: the £10 leaves the shop too.
     before = await position();
+    const feesBefore = (await walletService.getWalletSummary(owner)).customerFeesOwedToShop;
     const nf = await order('feeback');
     await payTwice(nf);
     await customerFee(nf, 10, 'no_show', 'no_show_fee');
     await walletService.creditAgentForPaidBooking(nf.id);
     await work();
     assert.equal((await inWallet(nf, owner)).net, 36.64);
+    assert.equal((await share.forShopOrders([nf.id])).get(nf.id).customerFees, 10, 'the shop app shows the £10');
     const nfRefund = await adminRefundService.issueRefund(nf.id, { mode: 'full', reason: 'test', idempotencyKey: `${TAG}nf` }, 1);
     assert.equal(nfRefund.policyFeeClawback, 10);
     assert.equal(await ofs.clawbackRefundedFees(nf.id, { charges: (await adminRefundService.buildRefundPreview(nf.id)).charges, nothingLeft: true }), 0, 'never taken twice');
     await work();
+    assert.equal((await ofs.forBooking(nf.id)).totals.shopShareGivenBack, 10);
+    assert.equal((await share.forShopOrders([nf.id])).get(nf.id).customerFees, 0);
+    assert.match((await ofs.forBooking(nf.id)).fromThisOrder[0].moneyFlow, /given back with a refund/);
+    assert.equal(r2((await walletService.getWalletSummary(owner)).customerFeesOwedToShop), feesBefore, 'the wallet no longer shows the £10 as owed');
     await check('no-show fee, all refunded', nf, before, { refunded: 50, shop: 0, admin: -1.36, shopFee: 0 });
 
     // 13. Only the order's own money goes back (£40 of £50): the shop keeps the fee, and pays Stripe from it.
@@ -311,6 +319,9 @@ const made = [];
     await work();
     const keptRefund = await adminRefundService.issueRefund(kept.id, { amount: 40, mode: 'partial', reason: 'test', idempotencyKey: `${TAG}kp` }, 1);
     assert.equal(keptRefund.policyFeeClawback, 0);
+    await work();
+    await check('order money back, no-show fee kept', kept, before, { refunded: 40, shop: 8.64, admin: 0, shopFee: 1.36 });
+    table.pop(); // its fee is not an order's laundry money: outside the totals below
 
     // 14. The £10 kept from the upfront of a cancelled order is given back later.
     before = await position();

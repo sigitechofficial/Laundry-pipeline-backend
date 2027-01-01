@@ -152,6 +152,7 @@ async function piRefundable(paymentIntentId) {
   }
 }
 
+const CUSTOMER_FEE_CHARGES = new Set(['no_show_fee', 'reschedule_fee', 'storage_fee', 'cancellation_fee']);
 const PICKUP_CHARGE_TYPES = new Set(['pickup', 'booking_auth_hold']);
 
 function chargeTypeFromIntent(intent) {
@@ -411,7 +412,13 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
 
   // This refund vs remaining refundable. Booking tip lives inside agentEarning /
   // booking_commission, so a full remaining refund claws 100% of net commission.
-  const share = creditOnly ? 1 : refundableNow > 0 ? Math.min(1, amount / refundableNow) : 0;
+  // Customer fees charged on their own are not order money (and are given back last): £40 of a
+  // £40 order + £10 no-show fee is the whole order, not 80% of it.
+  const orderRefundable = money(
+    refundableNow - chargeBuckets.reduce((s, b) => s + (CUSTOMER_FEE_CHARGES.has(b.chargeType) ? b.refundable : 0), 0)
+  );
+  const shareBase = orderRefundable > 0 ? orderRefundable : refundableNow;
+  const share = creditOnly ? 1 : shareBase > 0 ? Math.min(1, amount / shareBase) : 0;
   const sharePercent = money(share * 100);
 
   // Allocate card portion first, then cash.

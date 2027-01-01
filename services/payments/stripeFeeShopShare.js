@@ -203,6 +203,22 @@ async function paidByShop(bookingIds) {
   return new Map(rows.map((r) => [Number(r.bookingId), round(r.paid)]));
 }
 
+/** The shops charged for one order, when it changed shop: [{ name, paid }], most first. */
+async function shopsCharged(bookingId) {
+  const { sequelize } = models();
+  const rows = await sequelize.query(
+    `SELECT w.userId, ${CHARGED_SQL} AS paid,
+            (SELECT bi.shopName FROM addressDbs a JOIN bussinessInformations bi ON bi.shopAddressId = a.id
+              WHERE a.userId = w.userId AND a.addressType = 'LaundaryShopAddress' LIMIT 1) AS name
+       FROM wallets w
+      WHERE w.bookingId = :bookingId AND w.status = 'completed' AND w.deletedAt IS NULL
+        AND w.referenceType IN ('${STRIPE_FEE_REFERENCE}', '${STRIPE_FEE_RETURNED_REFERENCE}')
+      GROUP BY w.userId ORDER BY paid DESC`,
+    { type: sequelize.QueryTypes.SELECT, replacements: { bookingId: Number(bookingId) } }
+  );
+  return rows.map((r) => ({ name: r.name || null, paid: round(r.paid) })).filter((r) => r.paid > 0);
+}
+
 /**
  * For the shop app, about the shop that has the order: Map bookingId → { rows, due, paid }.
  * rows = each card payment whose fee is this shop's; due = their sum; paid = what it was charged.
@@ -211,8 +227,19 @@ async function forShopOrders(bookingIds) {
   const ids = (bookingIds || []).map(Number).filter(Boolean);
   if (!ids.length) return new Map();
   const { sequelize } = models();
-  const [fees, charged] = await Promise.all([
+  const [fees, customerFees, charged] = await Promise.all([
     feeRows(ids),
+    // No-show, reschedule, cancellation and storage fees this shop keeps on the order.
+    sequelize.query(
+      `SELECT w.bookingId, SUM(CASE WHEN w.type = 'credit' THEN w.amount ELSE -w.amount END) AS amount
+         FROM wallets w
+         JOIN bookings b ON b.id = w.bookingId
+         JOIN addressDbs a ON a.id = b.laundryShopId AND a.userId = w.userId
+        WHERE w.bookingId IN (:ids) AND w.status = 'completed' AND w.deletedAt IS NULL
+          AND w.referenceType IN ('policy_fee_credit', 'policy_fee_clawback')
+        GROUP BY w.bookingId`,
+      { type: sequelize.QueryTypes.SELECT, replacements: { ids } }
+    ),
     sequelize.query(
       `SELECT w.bookingId, ${CHARGED_SQL} AS paid
          FROM wallets w
@@ -225,11 +252,12 @@ async function forShopOrders(bookingIds) {
     ),
   ]);
   const paid = new Map(charged.map((r) => [Number(r.bookingId), round(r.paid)]));
+  const kept = new Map(customerFees.map((r) => [Number(r.bookingId), Math.max(0, round(r.amount))]));
   const out = new Map();
   for (const f of fees) {
     if (f.ownerUserId == null || Number(f.ownerUserId) !== Number(f.currentUserId)) continue;
     const id = Number(f.bookingId);
-    if (!out.has(id)) out.set(id, { rows: [], due: 0, paid: paid.get(id) || 0 });
+    if (!out.has(id)) out.set(id, { rows: [], due: 0, paid: paid.get(id) || 0, customerFees: kept.get(id) || 0 });
     const entry = out.get(id);
     entry.rows.push({ label: labelOf(f), amount: Number(f.amount), fee: Number(f.fee), at: f.stripeCreatedAt });
     entry.due = round(entry.due + Number(f.fee));
@@ -245,4 +273,5 @@ module.exports = {
   shopPendingFor,
   paidByShop,
   forShopOrders,
+  shopsCharged,
 };
