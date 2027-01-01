@@ -1364,6 +1364,9 @@ async function orderPanel(t) {
       WHERE bookingId = :id AND deletedAt IS NULL ORDER BY id`,
     { id: b.id }
   ).catch(() => []);
+  // What the cancellation itself gave back is in the customer's ledger, not in booking_refunds.
+  const cancelRefund = await cancelRefundRow(b.id);
+  if (cancelRefund) refunds.unshift(cancelRefund);
   const proofs = await q('SELECT imgUpload, deliveryType, noOfItems, noOfBags, note, createdAt FROM proofOfDeliveries WHERE bookingId = :id ORDER BY id', { id: b.id }).catch(() => []);
   const driverIds = [b.driverId, b.deliveryDriverId].filter(Boolean);
   const drivers = driverIds.length ? await users.findAll({ where: { id: { [Op.in]: driverIds } }, attributes: ['id', 'firstName', 'lastName'] }) : [];
@@ -1413,6 +1416,23 @@ async function orderPanel(t) {
   };
 }
 
+/** The refund a cancellation gave back to the card, shaped like a booking_refunds row; or null. */
+async function cancelRefundRow(bookingId) {
+  try {
+    const { byCancellation } = await require('../payments/cancellationRefund').cardRefundsOf(bookingId);
+    if (!(byCancellation > 0)) return null;
+    const row = await models.wallet.findOne({
+      where: { bookingId, referenceType: 'customer_refund' },
+      attributes: ['currency', 'createdAt'],
+      raw: true,
+    });
+    return { id: null, amount: byCancellation, currency: row?.currency || null, mode: 'cancellation', channel: 'card', reason: 'Order cancelled', status: 'succeeded', createdAt: row?.createdAt || null };
+  } catch (err) {
+    console.warn(`[support] cancellation refund of booking ${bookingId} not read:`, err?.message || err);
+    return null;
+  }
+}
+
 async function customerPanel(t) {
   if (!t.customerId) return null;
   const c = await users.findByPk(t.customerId, { attributes: ['id', 'firstName', 'lastName', 'email', 'phoneNum', 'countryCode', 'createdAt', 'status'] });
@@ -1430,6 +1450,16 @@ async function customerPanel(t) {
       WHERE b.customerId = :id AND r.deletedAt IS NULL AND r.status <> 'failed' AND r.createdAt >= :since`,
     { id: c.id, since: new Date(Date.now() - 90 * 86400000) }
   ).catch(() => [{ n: 0, amount: 0 }]);
+  // Refunds given by cancellations (an admin refund on the same order is already counted above).
+  const [cancel90] = await q(
+    `SELECT COUNT(*) AS n, COALESCE(SUM(w.amount),0) AS amount FROM wallets w
+      WHERE w.userId = :id AND w.referenceType = 'customer_refund' AND w.status = 'completed' AND w.deletedAt IS NULL
+        AND w.description LIKE '%refund for cancelled booking%' AND w.createdAt >= :since
+        AND NOT EXISTS (SELECT 1 FROM booking_refunds r WHERE r.bookingId = w.bookingId AND r.deletedAt IS NULL AND r.status <> 'failed')`,
+    { id: c.id, since: new Date(Date.now() - 90 * 86400000) }
+  ).catch(() => [{ n: 0, amount: 0 }]);
+  refund90.n = Number(refund90.n) + Number(cancel90.n);
+  refund90.amount = Number(refund90.amount) + Number(cancel90.amount);
   const [credit90] = await q(
     `SELECT COALESCE(SUM(amount),0) AS amount FROM customer_credit_entries
       WHERE customerId = :id AND amount > 0 AND createdAt >= :since`,

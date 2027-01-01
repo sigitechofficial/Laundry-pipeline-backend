@@ -352,6 +352,10 @@ async function attachInvoiceBill(paymentSummary, bookingId, known = {}) {
       closed,
       cancelled,
     });
+    // A fee kept from the booking payment is not a second payment (order history, admin).
+    if (paymentSummary.bill.cancelled && paymentSummary.paidLater) {
+      paymentSummary.paidLater = { ...paymentSummary.paidLater, totalPaid: paymentSummary.bill.cancelled.paidOnItsOwn };
+    }
   } catch (err) {
     console.warn(`[invoiceBill] booking ${bookingId}: bill skipped`, err?.message || err);
   }

@@ -2603,7 +2603,9 @@ exports.AddPickupDeliveryProof = async (req, res) => {
     const trimmedNote =
         note != null && String(note).trim() !== "" ? String(note).trim() : null;
 
-    const imgArr = req.files.map((ele) => {
+    // The counts belong to the collection, not to each photo: only the first row carries them,
+    // as every screen adds the rows up (two photos used to double the items and bags).
+    const imgArr = req.files.map((ele, index) => {
         const imagePath = ele.path.replace(/\\/g, "/");
         const row = {
             imgUpload: imagePath,
@@ -2612,10 +2614,10 @@ exports.AddPickupDeliveryProof = async (req, res) => {
             note: trimmedNote,
             deliveryType: normalizedDeliveryType,
         };
-        if (parsedItems !== undefined) {
+        if (index === 0 && parsedItems !== undefined) {
             row.noOfItems = parsedItems;
         }
-        if (parsedBags !== undefined) {
+        if (index === 0 && parsedBags !== undefined) {
             row.noOfBags = parsedBags;
         }
         return row;

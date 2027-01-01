@@ -26,6 +26,7 @@ const {
     hydrateRepairItemsForBooking,
 } = require('../../utils/repairBookingInclude');
 const moment = require('moment');
+const { historyOrderFigures } = require('../../utils/historyOrderFigures');
 const { Op, fn, col, literal } = require('sequelize');
 const {
     UnauthorizedError,
@@ -379,7 +380,8 @@ class AgentOrderManagementService {
             // Paid orders list what the customer paid: kept minimum included, and not the
             // £0 balance stored after on-hold pieces were returned uncleaned.
             const fixedTotal =
-                order.billingDetail && !financeHidden && !isFullyRefunded
+                order.billingDetail && !financeHidden && !isFullyRefunded &&
+                !(Number(order.bookingStatusId) === CANCELLED_STATUS && !(Number(order.billingDetail.total) > 0))
                     ? paidOrderTotal({
                           ...order.billingDetail,
                           paymentType: order.paymentType,
@@ -503,6 +505,40 @@ class AgentOrderManagementService {
             );
         }
         return counts;
+    }
+
+    /** Bags the driver counted at collection, per booking (Map). MAX: older proofs repeat the count on every photo. */
+    async _countedBags(bookingIds) {
+        if (!bookingIds.length) return new Map();
+        try {
+            const rows = await proofOfDeliveries.findAll({
+                where: { bookingId: { [Op.in]: bookingIds }, deliveryType: 'pickUp' },
+                attributes: ['bookingId', [fn('MAX', col('noOfBags')), 'bags']],
+                group: ['bookingId'],
+                raw: true,
+            });
+            return new Map(rows.map((r) => [Number(r.bookingId), Number(r.bags) || 0]));
+        } catch (err) {
+            console.warn('[getOrderHistory] counted bags skipped:', err.message);
+            return new Map();
+        }
+    }
+
+    /** Cancelled orders say what happened to the money: fee kept, paid, refunded. */
+    async _attachCancelledBills(orders) {
+        const cancelled = orders.filter((o) => Number(o.bookingStatusId) === CANCELLED_STATUS);
+        for (let i = 0; i < cancelled.length; i += 5) {
+            await Promise.all(cancelled.slice(i, i + 5).map(async (order) => {
+                try {
+                    const summary = await invoiceManagementService.getPaymentSummaryForBooking(order.id);
+                    if (summary?.bill?.cancelled) {
+                        order.paymentSummary = { paymentType: order.paymentType, bill: summary.bill };
+                    }
+                } catch (err) {
+                    console.warn(`[getOrderHistory] bill of cancelled booking ${order.id} skipped:`, err.message);
+                }
+            }));
+        }
     }
 
     async _enrichOrderHistoryItem(orderPlain) {
@@ -766,8 +802,10 @@ class AgentOrderManagementService {
         const actor = [...staffViews.values()].some((v) => v.legs.some((l) => l.state === 'failed'))
             ? await users.findByPk(staffUserId, { attributes: ['id', 'firstName', 'lastName', 'image'], raw: true })
             : null;
+        const countedBags = await this._countedBags(orders.map((o) => o.id));
         const mappedOrders = orders.map((row) => {
             const plain = row.get ? row.get({ plain: true }) : row;
+            Object.assign(plain, historyOrderFigures(plain, countedBags.get(Number(plain.id))));
             // The job they tried went back to the shop. In their own history the leg still names
             // them (installed apps only list orders that do).
             for (const { leg, state } of staffViews.get(Number(plain.id))?.legs || []) {
@@ -821,6 +859,7 @@ class AgentOrderManagementService {
         }));
 
         const ordersWithNet = await this._attachNetAgentEarnings(ordersWithReviews);
+        if (options.canAccessInvoice === true) await this._attachCancelledBills(ordersWithNet);
 
         return {
             filter: status,
