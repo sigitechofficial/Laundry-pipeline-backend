@@ -164,6 +164,76 @@ const GBP = { currency: 'GBP', currencySymbol: '£' };
   assert.strictEqual(bill.note, null);
 }
 
+// Cancelled orders: only the fees, what was paid and what went back (order 2363).
+{
+  const ps = (fees = [], over = {}) => ({
+    ...enrichPaymentSummary(
+      buildPaymentSummaryForBooking(over.type || 'card', { ...GBP, laundrySubtotal: 0, serviceFee: 1.99, minimumOrderPayment: 25, driverTip: 0, discount: 0, creditAtBooking: over.credit || 0 }),
+      { paymentType: over.type || 'card', billingPaymentStatus: 'Pending' }
+    ),
+    ...(fees.length ? {
+      outstandingFees: { total: fees.reduce((s, f) => s + f.amount, 0), collected: true, items: fees },
+      paidLater: { totalPaid: fees.reduce((s, f) => s + f.amount, 0) },
+    } : {}),
+  });
+  const fee = (amount, feeType = 'cancellation') => ({ amount, feeType, fromThisOrder: true, collectedVia: 'card' });
+  const m = (over = {}) => ({ captured: true, creditReturned: 0, byCancellation: 0, byAdmin: 0, ...over });
+  const ended = (summary, over) => buildInvoiceBill(summary, { closed: true, cancelled: m(over) });
+  const show = (b) => b.lines.map((l) => `${l.label} ${l.sign || ''}${l.amount.toFixed(2)}`);
+  const sum = (b) => b.lines.filter((l) => !['total', 'leftToPay'].includes(l.key))
+    .reduce((s, l) => s + (l.sign === '-' ? -l.amount : l.amount), 0);
+
+  const a = ended(ps([fee(10)]), { byCancellation: 16.99 });
+  assert.deepStrictEqual(show(a), ['Cancellation fee 10.00', 'Total 10.00', 'Paid at booking -26.99', 'Refunded to card +16.99', 'Left to pay 0.00']);
+  assert.strictEqual(a.status, '£16.99 refunded to the card');
+  assert.deepStrictEqual(a.cancelled, { fees: 10, paidAtBooking: 26.99, paidOnItsOwn: 0, refundedToCard: 16.99, creditReturned: 0 });
+
+  const free = ended(ps(), { byCancellation: 26.99 });
+  assert.deepStrictEqual(show(free), ['Total 0.00', 'Paid at booking -26.99', 'Refunded to card +26.99', 'Left to pay 0.00']);
+
+  // Cancelled before the driver set off: the card was only held.
+  const held = ended(ps(), { captured: false });
+  assert.deepStrictEqual(show(held), ['Total 0.00', 'Left to pay 0.00']);
+  assert.strictEqual(held.status, 'Nothing to pay');
+  assert.match(held.note, /£26\.99 at booking was only held on the card, not taken/);
+
+  // A £5 reschedule fee charged on its own, then £5 kept on the cancellation.
+  const moved = ended(ps([fee(5, 'reschedule'), fee(5)]), { byCancellation: 21.99 });
+  assert.deepStrictEqual(show(moved), ['Reschedule fee 5.00', 'Cancellation fee 5.00', 'Total 10.00', 'Paid at booking -26.99', 'Paid by card -5.00', 'Refunded to card +21.99', 'Left to pay 0.00']);
+
+  // £8 of the booking was paid with credit: the fee comes off the card part.
+  const credit = ended(ps([fee(10)], { credit: 8 }), { byCancellation: 8.99, creditReturned: 8 });
+  assert.deepStrictEqual(show(credit).slice(2, 6), ['Credit used at booking -8.00', 'Paid by card at booking -18.99', 'Refunded to card +8.99', 'Back in credit +8.00']);
+  assert.strictEqual(credit.status, '£8.99 refunded to the card, £8.00 back in credit');
+
+  // Admin gave the fee back afterwards.
+  const back = ended(ps([fee(10)]), { byCancellation: 16.99, byAdmin: 10 });
+  assert.deepStrictEqual(show(back), ['Cancellation fee 10.00', 'Fee given back -10.00', 'Total 0.00', 'Paid at booking -26.99', 'Refunded to card +26.99', 'Left to pay 0.00']);
+
+  // Admin or the shop cancelled: the refund is an admin refund, no fee.
+  const ours = ended(ps(), { byAdmin: 26.99 });
+  assert.deepStrictEqual(show(ours), ['Total 0.00', 'Paid at booking -26.99', 'Refunded to card +26.99', 'Left to pay 0.00']);
+  // The balance was paid too: everything went back.
+  const late = ended({ ...ps(), paidLater: { totalPaid: 15 } }, { byAdmin: 41.99 });
+  assert.deepStrictEqual(show(late), ['Total 0.00', 'Paid at booking -26.99', 'Paid by card -15.00', 'Refunded to card +41.99', 'Left to pay 0.00']);
+  for (const b of [a, free, held, moved, credit, back, ours, late]) assert.ok(Math.abs(sum(b)) < 0.005, show(b).join(' | '));
+
+  // Cash, never collected: no "still to pay" on a cancelled order.
+  const cash = ended(ps([], { type: 'cash' }), { captured: false });
+  assert.deepStrictEqual(show(cash), ['Total 0.00', 'Left to pay 0.00']);
+  assert.strictEqual(cash.note, null);
+
+  // The refund is not on record: the normal bill stays, nothing is guessed.
+  const unknown = ended(ps([fee(10)]));
+  assert.strictEqual(unknown.cancelled, undefined);
+  assert.strictEqual(line(unknown, 'refundedToCard'), undefined);
+
+  // An active order with its own reschedule fee does not call it an earlier order's.
+  const active = buildInvoiceBill(ps([fee(5, 'reschedule')]));
+  assert.strictEqual(line(active, 'rescheduleFee').label, 'Reschedule fee');
+  assert.strictEqual(line(active, 'previousUnpaidFees'), undefined);
+}
+
 // The bill speaks the summary's currency: a EUR zone shows € and EUR, never £/GBP.
 {
   const ps = buildPaymentSummaryForBooking('card', {

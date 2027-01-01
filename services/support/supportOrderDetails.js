@@ -105,7 +105,9 @@ async function refundedTotal(bookingId) {
       WHERE bookingId = :id AND deletedAt IS NULL AND status <> 'failed'`,
     { id: bookingId }
   );
-  return Number(row?.total) || 0;
+  // Plus what the cancellation itself gave back (kept in the customer's ledger, not there).
+  const { byCancellation } = await require('../payments/cancellationRefund').cardRefundsOf(bookingId);
+  return Math.round(((Number(row?.total) || 0) + byCancellation) * 100) / 100;
 }
 
 /** Booked day as stored (a wall-clock date in the order's time zone), and when it was done. */

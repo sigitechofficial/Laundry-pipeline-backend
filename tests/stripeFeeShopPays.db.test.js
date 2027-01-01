@@ -100,6 +100,18 @@ const made = [];
     charge(b, 15, 'delivery_balance');
   };
 
+  /** The bill of the order screens, from the recorded rows. */
+  const customerBill = async (id) => {
+    const { buildPaymentSummaryForBooking, enrichPaymentSummary } = require('../utils/invoicePaymentSummary');
+    const ps = enrichPaymentSummary(
+      buildPaymentSummaryForBooking('card', { laundrySubtotal: 0, serviceFee: 5, minimumOrderPayment: 20, driverTip: 0, currency: 'GBP', currencySymbol: '£' }),
+      { paymentType: 'card', billingPaymentStatus: 'Pending' }
+    );
+    await require('../services/outstandingFeeService').applyToPaymentSummary(ps, id);
+    await require('../utils/invoiceBill').attachInvoiceBill(ps, id);
+    return ps.bill;
+  };
+
   const table = [];
   /** shop = its wallet rows for the order; admin = what is left at Stripe (and in the till). */
   const check = async (name, b, before, want) => {
@@ -179,6 +191,10 @@ const made = [];
       await cancelService.cancelCustomerBooking(c.id, c.customerId, null, 'test');
       await work();
       await check(name, c, before, want);
+      // The order screens show the same money.
+      const shownBill = await customerBill(c.id);
+      assert.deepEqual(shownBill.cancelled, { fees: fee, paidAtBooking: 25, paidOnItsOwn: 0, refundedToCard: 25 - fee, creditReturned: 0 }, `${name}: bill`);
+      assert.equal(await require('../services/support/supportOrderDetails').refundedTotal(c.id), 25 - fee, `${name}: refund on tickets and tracking`);
     }
 
     // 5b. Cancel after a missed collection, with the real fee rules: a forgiven no-show costs £10
@@ -231,6 +247,7 @@ const made = [];
     await noShow.settlePickupAttemptsExhausted({ bookingId: n.id, attemptId: attempt.id });
     await work();
     await check('3 missed pickups, £10 fee', n, before, { refunded: 15, shop: 9.42, admin: 0, shopFee: 0.58 });
+    assert.deepEqual((await customerBill(n.id)).cancelled, { fees: 10, paidAtBooking: 25, paidOnItsOwn: 0, refundedToCard: 15, creditReturned: 0 });
 
     // 8. Cash order: Stripe is not used, no fee.
     before = await position();
@@ -335,6 +352,7 @@ const made = [];
     await adminRefundService.issueRefund(cb.id, { mode: 'full', reason: 'goodwill', idempotencyKey: `${TAG}cb` }, 1);
     await work();
     await check('cancel fee given back later', cb, before, { refunded: 25, shop: 0, admin: -0.58, shopFee: 0 });
+    assert.deepEqual((await customerBill(cb.id)).cancelled, { fees: 0, paidAtBooking: 25, paidOnItsOwn: 0, refundedToCard: 25, creditReturned: 0 });
 
     // 15/16. Full refund of a paid order, by fault.
     for (const [faultBy, want] of [

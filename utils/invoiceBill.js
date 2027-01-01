@@ -12,6 +12,94 @@ const { requireCurrencyCode, requireCurrencySymbol } = require('./requireCurrenc
 const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const money = (sym, n) => `${sym}${round(n).toFixed(2)}`;
 
+/** What this order's own fees are called on its bill. */
+const OWN_FEE_LABELS = {
+  cancellation: 'Cancellation fee',
+  no_show: 'Customer not available fee',
+  reschedule: 'Reschedule fee',
+  storage: 'Storage fee',
+};
+
+/** One line per kind of fee: [{ key, label, amount }]. */
+function ownFeeLines(items) {
+  const byType = new Map();
+  for (const f of items) byType.set(f.feeType, round((byType.get(f.feeType) || 0) + Number(f.amount || 0)));
+  return [...byType].map(([type, amount]) => ({ key: `${type}Fee`, label: OWN_FEE_LABELS[type] || 'Fee', amount }));
+}
+
+/**
+ * The bill of a cancelled order: nothing was cleaned, so it only costs its fees.
+ *   fees − paid at booking − paid on its own + given back = 0
+ * @param {object} ps payment summary
+ * @param {{ captured: boolean, creditReturned: number, byCancellation: number, byAdmin: number }} m
+ *   captured = the booking payment was taken (not only held); byCancellation / byAdmin = card
+ *   money given back by the cancellation and by a later admin refund
+ * @returns {object|null} null when the recorded money does not add up (older orders): the
+ *   caller then shows the normal bill instead of guessing
+ */
+function cancelledBill(ps, m, sym) {
+  const isCash = ps.paymentType === 'cash';
+  const fees = ps.outstandingFees?.collected ? ps.outstandingFees.items || [] : [];
+  if (fees.some((f) => !f.fromThisOrder)) return null; // another order's fee was paid here
+  if (ps.storageFee && round(ps.storageFee.paidWithThisOrder) + round(ps.storageFee.onThisBill) > 0) return null;
+  if (isCash && ps.paymentState === 'fully_paid') return null; // the cash was collected
+
+  const feeTotal = round(fees.reduce((s, f) => s + Number(f.amount || 0), 0));
+  const booked = isCash ? 0 : round(ps.paidAtBooking?.totalPaid);
+  const credit = Math.min(booked, round(ps.paidAtBooking?.creditUsed));
+  const held = round(booked - credit);
+  const paid = m.captured ? booked : 0;
+  const card = m.captured ? held : 0;
+  const creditReturned = m.captured ? round(m.creditReturned) : 0;
+  // A balance paid after the booking (an order cancelled when it was already paid).
+  const balance = isCash ? 0 : round(Math.max(0, round(ps.paidLater?.totalPaid) - feeTotal));
+  // An admin refund gives the order's money back first, then the fees.
+  const owedBack = round(Math.max(0, paid + balance - round(m.byCancellation) - creditReturned - feeTotal));
+  const feesBack = round(Math.max(0, round(m.byAdmin) - owedBack));
+  const orderBack = round(round(m.byCancellation) + round(m.byAdmin) - feesBack);
+  const kept = round(paid + balance - orderBack - creditReturned);
+  const paidAlone = round(feeTotal - kept); // the part of the fees charged on its own
+  if (kept < -0.01 || paidAlone < -0.01 || feesBack > feeTotal + 0.01) return null;
+
+  const lines = [];
+  const add = (key, label, amount, sign = null, strong = false) => lines.push({ key, label, amount: round(amount), sign, strong });
+  for (const f of ownFeeLines(fees)) add(f.key, f.label, f.amount);
+  if (feesBack > 0) add('feesGivenBack', 'Fee given back', feesBack, '-');
+  add('total', 'Total', feeTotal - feesBack, null, true);
+  if (paid > 0 && credit > 0) add('creditAtBooking', 'Credit used at booking', credit, '-');
+  if (card > 0) add('paidAtBooking', credit > 0 ? 'Paid by card at booking' : 'Paid at booking', card, '-');
+  if (paidAlone + balance > 0) {
+    const cash = !balance && fees.length > 0 && fees.every((f) => f.collectedVia === 'cash');
+    add('paidLater', cash ? 'Paid in cash' : 'Paid by card', paidAlone + balance, '-');
+  }
+  const toCard = round(orderBack + feesBack);
+  if (toCard > 0) add('refundedToCard', 'Refunded to card', toCard, '+');
+  if (creditReturned > 0) add('creditReturned', 'Back in credit', creditReturned, '+');
+  add('leftToPay', 'Left to pay', 0, null, true);
+
+  const back = [
+    toCard > 0 ? `${money(sym, toCard)} refunded to the card` : null,
+    creditReturned > 0 ? `${money(sym, creditReturned)} back in credit` : null,
+  ].filter(Boolean);
+  const notes = [];
+  if (toCard > 0) notes.push('A refund can take a few working days to reach the card.');
+  if (!m.captured && held > 0) {
+    notes.push(`The ${money(sym, held)} at booking was only held on the card, not taken.`);
+  }
+  return {
+    lines,
+    status: back.length ? back.join(', ') : feeTotal > 0 ? 'Nothing more to pay' : 'Nothing to pay',
+    note: notes.length ? notes.join(' ') : null,
+    cancelled: {
+      fees: round(feeTotal - feesBack),
+      paidAtBooking: paid,
+      paidOnItsOwn: round(paidAlone + balance),
+      refundedToCard: toCard,
+      creditReturned,
+    },
+  };
+}
+
 /**
  * @param {object} ps payment summary (enriched or not); carries the booking's
  *   `currency` and `currencySymbol` (required, see invoicePaymentSummary)
@@ -21,6 +109,7 @@ const money = (sym, n) => `${sym}${round(n).toFixed(2)}`;
  *   "never more than is still to pay" limit (null = not known for this order)
  * @param {number} [facts.promotionDiscount] what the promotions actually took off
  * @param {boolean} [facts.closed] the order was cancelled or refunded
+ * @param {object|null} [facts.cancelled] money of a cancelled order (see cancelledBill)
  * @returns {{ currency: string, currencySymbol: string, lines: Array<{ key: string,
  *   label: string, amount: number, sign: '+'|'-'|null, strong: boolean }>,
  *   leftToPay: number, nothingToPay: boolean, status: string, note: string|null,
@@ -79,10 +168,13 @@ function buildInvoiceBill(ps = {}, facts = {}) {
   // with the calculation when there are several, e.g. "(2 × £10.00)".
   const na = ps.outstandingFees?.notAvailable;
   const notAvailable = na ? Math.min(round(na.total), round(ps.outstandingFees?.total)) : 0;
-  const earlierFees = round(round(ps.outstandingFees?.total) - notAvailable);
+  // Other fees of this same order (e.g. a reschedule fee) are named, never "earlier orders".
+  const ownOther = ownFeeLines((ps.outstandingFees?.items || []).filter((f) => f.fromThisOrder && f.feeType !== 'no_show'));
+  const earlierFees = round(round(ps.outstandingFees?.total) - notAvailable - ownOther.reduce((s, f) => s + f.amount, 0));
   if (earlierFees > 0) {
     add('previousUnpaidFees', 'Unpaid fees from earlier orders', earlierFees, '+');
   }
+  for (const f of ownOther) add(f.key, f.label, f.amount, '+');
   if (notAvailable > 0) {
     const count = Number(na.count) || 1;
     const calc = count > 1
@@ -172,15 +264,18 @@ function buildInvoiceBill(ps = {}, facts = {}) {
     );
   }
 
+  const ended = facts.cancelled ? cancelledBill(ps, facts.cancelled, sym) : null;
   return {
     currency,
     currencySymbol: sym,
-    lines,
-    leftToPay,
-    nothingToPay,
-    status,
-    note: notes.length ? notes.join(' ') : null,
-    offer: worth != null && applied > 0 ? { worth, applied } : null,
+    lines: ended ? ended.lines : lines,
+    leftToPay: ended ? 0 : leftToPay,
+    nothingToPay: ended ? true : nothingToPay,
+    status: ended ? ended.status : status,
+    note: ended ? ended.note : notes.length ? notes.join(' ') : null,
+    offer: !ended && worth != null && applied > 0 ? { worth, applied } : null,
+    // Cancelled orders only: what the customer paid and got back.
+    ...(ended ? { cancelled: ended.cancelled } : {}),
     // Totals as shown on the bill (top-up included), for admin money views.
     totals: {
       minimumTopUp: topUp,
@@ -189,6 +284,27 @@ function buildInvoiceBill(ps = {}, facts = {}) {
       afterDiscount: totalAfter,
     },
   };
+}
+
+/** Recorded money of a cancelled order for cancelledBill; null when it cannot be read. */
+async function readCancelledMoney(paymentSummary, bookingId) {
+  try {
+    const { booking: Booking } = require('../models');
+    const [row, keptCredit, refunds] = await Promise.all([
+      Booking.findByPk(bookingId, { attributes: ['id', 'paymentConfirmed'] }),
+      require('../services/promotions/customerCreditService').prepaidOnBooking(bookingId),
+      require('../services/payments/cancellationRefund').cardRefundsOf(bookingId),
+    ]);
+    const credit = round(paymentSummary.paidAtBooking?.creditUsed);
+    return {
+      captured: Boolean(row?.paymentConfirmed) && paymentSummary.paymentType !== 'cash',
+      creditReturned: round(Math.max(0, credit - round(keptCredit?.amount))),
+      ...refunds,
+    };
+  } catch (err) {
+    console.warn(`[invoiceBill] booking ${bookingId}: cancelled money not read`, err?.message || err);
+    return null;
+  }
 }
 
 /**
@@ -221,6 +337,8 @@ async function attachInvoiceBill(paymentSummary, bookingId, known = {}) {
     ]);
     // Cancelled: by status, or by a cancel record (the agent cancel path sets status 13).
     const closed = [CANCELLED, REFUNDED].includes(Number(bookingRow?.bookingStatusId)) || cancelCount > 0;
+    const wasCancelled = Number(bookingRow?.bookingStatusId) === CANCELLED || cancelCount > 0;
+    const cancelled = wasCancelled ? await readCancelledMoney(paymentSummary, bookingId) : null;
     const priced = holds.filter((h) => h.discountAmount != null);
     const promotionDiscount = priced.reduce((s, h) => s + Number(h.discountAmount || 0), 0);
     // Worth is only known when every priced hold has it (priced after the column existed).
@@ -232,6 +350,7 @@ async function attachInvoiceBill(paymentSummary, bookingId, known = {}) {
       offerWorth,
       promotionDiscount,
       closed,
+      cancelled,
     });
   } catch (err) {
     console.warn(`[invoiceBill] booking ${bookingId}: bill skipped`, err?.message || err);
