@@ -227,12 +227,12 @@ async function prepareAdminStatusChange(bookingRow, nextStatusId, { cashCollecte
 }
 
 /** Applies a prepared change (after editOrder's other fields are saved). */
-async function applyAdminStatusChange(bookingId, plan, { adminUserId = null, cashCollected = false, reasonText = null } = {}) {
+async function applyAdminStatusChange(bookingId, plan, { adminUserId = null, cashCollected = false, reasonText = null, faultBy = null } = {}) {
     if (!plan) return null;
 
     if (plan.to === STATUS.CANCELLED) {
         const cancelBookingService = require('../Customer/cancelBookingService');
-        const result = await cancelBookingService.cancelBookingByAdmin(bookingId, { adminUserId, reasonText });
+        const result = await cancelBookingService.cancelBookingByAdmin(bookingId, { adminUserId, reasonText, faultBy });
         return { bookingStatusId: STATUS.CANCELLED, cancellation: result };
     }
 

@@ -9,6 +9,7 @@ const {
   bookingRefund,
   bookingHistory,
   users,
+  stripeFee,
 } = require('../../models');
 const { sendNotification } = require('../../utils/notification');
 const {
@@ -320,6 +321,12 @@ async function collectChargeBuckets(bookingRow) {
   return buckets;
 }
 
+/** Stripe's fees on this order that its shop may have to pay. */
+async function shopStripeFee(bookingId) {
+  const sum = await stripeFee.sum('fee', { where: { bookingId: Number(bookingId), shopPays: true } });
+  return money(sum);
+}
+
 async function buildRefundPreview(bookingId, requestedAmount = null) {
   const bookingRow = await loadBookingForRefund(bookingId);
   // A refund is in the booking's currency (its zone's).
@@ -530,6 +537,9 @@ async function buildRefundPreview(bookingId, requestedAmount = null) {
         'Agent earning = laundry share (zone %) + booking tip. Service fee stays with platform.',
     },
     charges: chargeBuckets,
+    // What Stripe kept on the order's payments and does not give back. The admin says whose
+    // fault the refund is when a shop could have to pay it.
+    stripeFee: agentUserId ? await shopStripeFee(bookingId) : 0,
     cash: {
       netCollected: netCashCollected,
       refundable: cashRefundable,
@@ -627,6 +637,12 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
   const repriced = payload.repriced === true;
   const reason = String(payload.reason || '').trim();
   if (!reason) throw new ValidationError('Refund reason is required');
+
+  // Whose fault: with 'shop' the shop pays Stripe's fee even when it earned nothing.
+  const faultBy = payload.faultBy || null;
+  if (faultBy && !['shop', 'platform'].includes(faultBy)) {
+    throw new ValidationError("faultBy must be 'shop' or 'platform'");
+  }
 
   const note = payload.note != null ? String(payload.note).trim() : null;
   const idempotencyKey =
@@ -810,6 +826,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
     amount,
     currency: refundCurrency,
     reason,
+    faultBy,
     note,
     stripeRefundIds,
     paymentAllocations,
@@ -879,6 +896,17 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
       });
     }
   }
+
+  // A no-show / reschedule / storage / cancellation fee that went back with this refund:
+  // the shop's share of it goes back too. The card refund stands whatever happens here.
+  const policyFeeClawback = repriced
+    ? 0
+    : await require('../outstandingFeeService')
+        .clawbackRefundedFees(bookingId, { charges: after.charges, nothingLeft: after.refundableNow <= 0.02 })
+        .catch((err) => {
+          console.error(`[adminRefund] booking ${bookingId}: customer fee not taken back from the shop:`, err.message);
+          return 0;
+        });
 
   // Persist billed commission = wallet net so totals cannot resurrect the refunded share.
   const billing = bookingRow.billingDetail;
@@ -952,6 +980,9 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
     emailLines: Array.isArray(payload.emailLines) ? payload.emailLines : [],
   });
 
+  // The refund is complete: who pays Stripe's fee can be worked out now.
+  require('../payments/stripeFeeService').syncSoon();
+
   let settlement = null;
   if (agentUserId) {
     try {
@@ -964,6 +995,7 @@ async function issueRefund(bookingId, payload = {}, adminUserId = null) {
   return {
     message: 'Refund issued',
     refund: refundRow,
+    policyFeeClawback,
     preview: livePreview,
     remainingRefundable: after.refundableNow,
     bookingStatusId:

@@ -56,6 +56,11 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.STRING(500),
         allowNull: false,
       },
+      // 'shop' | 'platform' | null: whose fault it was (decides who pays Stripe's fee).
+      faultBy: {
+        type: DataTypes.STRING(10),
+        allowNull: true,
+      },
       note: {
         type: DataTypes.STRING(1000),
         allowNull: true,

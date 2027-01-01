@@ -1727,6 +1727,7 @@ class OrderService {
             laundryShopId,
             cashCollected,
             cancelReason,
+            faultBy,
             couponCode,
         } = orderData;
 
@@ -2152,6 +2153,7 @@ class OrderService {
             adminUserId: options.adminUserId || null,
             cashCollected: cashCollected === true,
             reasonText: cancelReason || null,
+            faultBy: faultBy || null,
         });
 
         // Keep recurringPlans in sync only when the frequency really changed

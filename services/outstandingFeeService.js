@@ -43,6 +43,9 @@ const WALLET_FEE_COLLECTED = 'outstanding_fee_collected';
 /** Shop's share of a fee charged to the customer's card when it happened (admin owes the shop). */
 const WALLET_POLICY_FEE_CREDIT = 'policy_fee_credit';
 
+/** The shop's share taken back because the fee went back to the customer with a refund. */
+const WALLET_POLICY_FEE_CLAWBACK = 'policy_fee_clawback';
+
 const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const plain = (row) => (row && typeof row.get === 'function' ? row.get({ plain: true }) : row);
 
@@ -769,6 +772,69 @@ async function settleForBooking(bookingId, { via, lazy = false } = {}) {
   }
 }
 
+/**
+ * After a refund on this order: take back the shops' share of this order's own customer fees
+ * (no-show, reschedule, storage, cancellation) that went back to the customer.
+ *  - a fee with its own / a known card payment: what that payment can no longer cover;
+ *  - a fee paid inside the order's payment (or in cash): only once nothing is left to refund.
+ * Works out the total and writes the difference, so running it again changes nothing.
+ * @param {Array} charges the refund preview's card payments after the refund
+ * @returns {Promise<number>} what was taken back now
+ */
+async function clawbackRefundedFees(bookingId, { charges = [], nothingLeft = false } = {}) {
+  const fees = await guarded('clawback', () => db.customerOutstandingFee.findAll({
+    where: { sourceBookingId: bookingId, collectedBookingId: bookingId, status: STATUS.COLLECTED, sourceShopUserId: { [Op.ne]: null } },
+    raw: true,
+  }), []);
+  if (!fees.length) return 0;
+
+  const byPayment = new Map();
+  for (const f of fees) {
+    const key = f.stripePaymentIntentId || '';
+    byPayment.set(key, [...(byPayment.get(key) || []), f]);
+  }
+  const goneByShop = new Map();
+  for (const [intentId, list] of byPayment) {
+    const total = round(list.reduce((t, f) => t + Number(f.amount), 0));
+    let gone = nothingLeft ? total : 0;
+    if (intentId) {
+      const payment = charges.find((c) => c.paymentIntentId === intentId);
+      if (!payment || payment.status !== 'succeeded') continue; // not readable now
+      gone = Number(payment.refunded) > 0 ? round(Math.max(0, total - Number(payment.refundable))) : 0;
+    }
+    if (gone <= 0 || total <= 0) continue;
+    for (const f of list) {
+      const share = Number(f.shopShareAmount) * Math.min(1, gone / total);
+      goneByShop.set(Number(f.sourceShopUserId), (goneByShop.get(Number(f.sourceShopUserId)) || 0) + share);
+    }
+  }
+
+  let taken = 0;
+  const label = fees[0].sourceOrderTrackId || bookingId;
+  for (const [userId, target] of goneByShop) {
+    taken += await db.sequelize.transaction(async (transaction) => {
+      await db.booking.findByPk(bookingId, { attributes: ['id'], paranoid: false, transaction, lock: transaction.LOCK.UPDATE });
+      const [row, created] = await db.wallet.findOrCreate({
+        where: { userId, bookingId, referenceType: WALLET_POLICY_FEE_CLAWBACK },
+        defaults: {
+          amount: round(target),
+          currency: fees[0].currency,
+          type: 'debit',
+          status: 'completed',
+          description: `Customer fee of order #${label} given back to the customer (refund)`,
+        },
+        transaction,
+      });
+      if (created) return round(target);
+      const more = round(target - Number(row.amount));
+      if (more < 0.01) return 0;
+      await row.update({ amount: round(target) }, { transaction });
+      return more;
+    });
+  }
+  return round(taken);
+}
+
 async function waiveFee(feeId, { adminId, reason }) {
   const why = String(reason || '').trim();
   if (why.length < 3) throw new ValidationError('Write why the fee is waived');
@@ -948,6 +1014,7 @@ async function backfill() {
 }
 
 module.exports = {
+  clawbackRefundedFees,
   FEE_TYPES,
   FEE_TYPE_LABELS,
   STATUS,

@@ -198,7 +198,7 @@ class ShopReportsService {
                         COALESCE(bd.total, 0) AS total,
                         (SELECT COALESCE(SUM(t.amount), 0) FROM tips t WHERE t.bookingId = b.id) AS tips,
                         (SELECT COALESCE(SUM(CASE WHEN w.type = 'debit' THEN w.amount ELSE -w.amount END), 0)
-                           FROM wallets w WHERE w.bookingId = b.id AND w.deletedAt IS NULL AND w.status = 'completed'
+                           FROM wallets w WHERE w.bookingId = b.id AND w.userId = :ownerId AND w.deletedAt IS NULL AND w.status = 'completed'
                             AND w.referenceType IN ('stripe_fee', 'stripe_fee_returned')) AS cardFees
                    FROM bookings b
                    JOIN billingDetails bd ON bd.bookingId = b.id
@@ -206,7 +206,7 @@ class ShopReportsService {
                     AND b.bookingStatusId NOT IN (${CANCELLED}, ${REFUNDED})
                     AND bd.paymentStatus = 'Paid'
                     AND b.createdAt >= :from AND b.createdAt < :to`,
-                { ...SELECT, replacements: { shopId: shop.shopId, from, to } }
+                { ...SELECT, replacements: { shopId: shop.shopId, ownerId: shopOwnerId, from, to } }
             );
 
         const trendFrom = buckets[0].from < range.from ? buckets[0].from : range.from;

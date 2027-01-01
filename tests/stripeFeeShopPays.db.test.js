@@ -246,6 +246,121 @@ const made = [];
     await work();
     await check('ramp order 1', ramp, before, { refunded: 0, shop: 0, admin: 38.99, shopFee: 0 });
 
+    // 11-17. Who pays when the order changes shop, a customer fee is refunded, or it is the shop's fault.
+    const ofs = require('../services/outstandingFeeService');
+    const other = await models.addressDb.findOne({ where: { addressType: 'LaundaryShopAddress', userId: { [models.Sequelize.Op.notIn]: [owner], [models.Sequelize.Op.ne]: null } } });
+    assert.ok(other, 'needs a second local shop');
+    const NOTHING = { total: 0, agentEarning: 0, zoneAdminCommission: 0, categoryCharge: 0, paymentStatus: 'Pending' };
+    const inWallet = async (b, userId) => {
+      const rows = await wallet.findAll({ where: { bookingId: b.id, userId }, raw: true });
+      const sum = (type) => r2(rows.filter((w) => w.referenceType === type).reduce((t, w) => t + Number(w.amount), 0));
+      return {
+        fee: r2(sum('stripe_fee') - sum('stripe_fee_returned')),
+        net: r2(rows.reduce((t, w) => t + (w.type === 'credit' ? 1 : -1) * Number(w.amount), 0)),
+      };
+    };
+    let ref = Number(String(Date.now()).slice(-8)) * 10;
+    const customerFee = (b, amount, feeType, chargeType) => ofs.recordChargedFee({
+      feeType, sourceRefId: (ref += 1), bookingId: b.id, amount, currency: 'GBP', paymentIntentId: charge(b, amount, chargeType),
+    });
+    const upfront = async (b) => {
+      const pi = charge(b, 25, 'booking_auth_hold');
+      await b.update({ paymentIntentId: pi, pickupPaymentIntentId: pi }, { hooks: false });
+    };
+
+    // 11. Moved while the driver was out (£5), then given to another shop, which finishes it.
+    const mv = await order('moved', { bookingStatusId: 3 }, NOTHING);
+    await upfront(mv);
+    await customerFee(mv, 5, 'reschedule', 'reschedule_fee');
+    await work();
+    // It earned the £5 only: it pays both fees so far (0.28 + 0.58) out of it.
+    assert.deepEqual(await inWallet(mv, owner), { fee: 0.86, net: 4.14 });
+    await mv.update({ laundryShopId: other.id, bookingStatusId: 17 }, { hooks: false });
+    await billingDetails.update({ total: 40, agentEarning: 28, zoneAdminCommission: 7, categoryCharge: 35, paymentStatus: 'Paid' }, { where: { bookingId: mv.id } });
+    charge(mv, 15, 'delivery_balance');
+    await walletService.creditAgentForPaidBooking(mv.id);
+    await Promise.all([work(), work()]);
+    await work();
+    assert.deepEqual(await inWallet(mv, owner), { fee: 0.28, net: 4.72 }, 'the first shop pays only for the £5 it got');
+    assert.deepEqual(await inWallet(mv, other.userId), { fee: 1.01, net: 26.99 }, 'the shop that finished pays booking + balance');
+    const mvFees = await fees.forBooking(mv.id);
+    assert.deepEqual([mvFees.total, mvFees.shopPaid, mvFees.platformPaid, mvFees.shopPending], [1.29, 1.29, 0, 0], 'paid once');
+    const mvShown = (await share.forShopOrders([mv.id])).get(mv.id);
+    assert.deepEqual([mvShown.rows.map((x) => x.label), mvShown.due, mvShown.paid], [['Paid at booking', 'Balance payment'], 1.01, 1.01]);
+
+    // 12. Delivered, a £10 no-show fee on the way; everything refunded: the £10 leaves the shop too.
+    before = await position();
+    const nf = await order('feeback');
+    await payTwice(nf);
+    await customerFee(nf, 10, 'no_show', 'no_show_fee');
+    await walletService.creditAgentForPaidBooking(nf.id);
+    await work();
+    assert.equal((await inWallet(nf, owner)).net, 36.64);
+    const nfRefund = await adminRefundService.issueRefund(nf.id, { mode: 'full', reason: 'test', idempotencyKey: `${TAG}nf` }, 1);
+    assert.equal(nfRefund.policyFeeClawback, 10);
+    assert.equal(await ofs.clawbackRefundedFees(nf.id, { charges: (await adminRefundService.buildRefundPreview(nf.id)).charges, nothingLeft: true }), 0, 'never taken twice');
+    await work();
+    await check('no-show fee, all refunded', nf, before, { refunded: 50, shop: 0, admin: -1.36, shopFee: 0 });
+
+    // 13. Only the order's own money goes back (£40 of £50): the shop keeps the fee, and pays Stripe from it.
+    before = await position();
+    const kept = await order('feekept');
+    await payTwice(kept);
+    await customerFee(kept, 10, 'no_show', 'no_show_fee');
+    await walletService.creditAgentForPaidBooking(kept.id);
+    await work();
+    const keptRefund = await adminRefundService.issueRefund(kept.id, { amount: 40, mode: 'partial', reason: 'test', idempotencyKey: `${TAG}kp` }, 1);
+    assert.equal(keptRefund.policyFeeClawback, 0);
+
+    // 14. The £10 kept from the upfront of a cancelled order is given back later.
+    before = await position();
+    const cb = await order('cancelback', { bookingStatusId: 5 }, NOTHING);
+    await upfront(cb);
+    cancelService.calculateCancellationCharge = async (_b, _p, _c, prepaid) => ({ cancellationCharge: 10, refundAmount: prepaid - 10, currency: 'GBP', policyApplied: null, reason: 'test', message: 'ok' });
+    await cancelService.cancelCustomerBooking(cb.id, cb.customerId, null, 'test');
+    delete cancelService.calculateCancellationCharge;
+    await work();
+    assert.equal((await inWallet(cb, owner)).net, 9.42);
+    await adminRefundService.issueRefund(cb.id, { mode: 'full', reason: 'goodwill', idempotencyKey: `${TAG}cb` }, 1);
+    await work();
+    await check('cancel fee given back later', cb, before, { refunded: 25, shop: 0, admin: -0.58, shopFee: 0 });
+
+    // 15/16. Full refund of a paid order, by fault.
+    for (const [faultBy, want] of [
+      ['shop', { refunded: 40, shop: -1.01, admin: 0, shopFee: 1.01 }],
+      ['platform', { refunded: 40, shop: 0, admin: -1.01, shopFee: 0 }],
+    ]) {
+      before = await position();
+      const fb = await order(`fault${faultBy}`);
+      await payTwice(fb);
+      await walletService.creditAgentForPaidBooking(fb.id);
+      await work();
+      await adminRefundService.issueRefund(fb.id, { mode: 'full', reason: 'test', faultBy, idempotencyKey: `${TAG}${faultBy}` }, 1);
+      await work();
+      await work();
+      await check(`all refunded, fault: ${faultBy}`, fb, before, want);
+      assert.equal((await fees.forBooking(fb.id)).shopFault, faultBy === 'shop');
+    }
+    await assert.rejects(adminRefundService.issueRefund(a.id, { amount: 1, reason: 'test', faultBy: 'nobody' }, 1), /faultBy/);
+
+    // 17. Admin cancels after the upfront was taken because the shop failed.
+    before = await position();
+    const sc = await order('shopcancel', { bookingStatusId: 5 }, NOTHING);
+    await upfront(sc);
+    await cancelService.cancelBookingByAdmin(sc.id, { adminUserId: 1, reasonText: 'shop never came', faultBy: 'shop' });
+    await work();
+    await check("admin cancel, shop's fault", sc, before, { refunded: 25, shop: -0.58, admin: 0, shopFee: 0.58 });
+    const scEntry = await wallet.findOne({ where: { bookingId: sc.id, referenceType: 'stripe_fee' }, raw: true });
+    assert.match(scEntry.description, /because of the shop \(paid at booking 0\.58\)/);
+
+    // Not orders of one shop with plain laundry money: outside the totals compared below.
+    for (const gone of [mv, kept]) {
+      const pis = account.txns.filter((t) => t.source.metadata.bookingId === String(gone.id)).map((t) => t.source.payment_intent);
+      for (const m of ['stripeFee', 'wallet', 'bookingRefund', 'billingDetails']) await models[m].destroy({ where: { bookingId: gone.id }, force: true });
+      account.txns = account.txns.filter((t) => !pis.includes(t.source.payment_intent));
+      await gone.update({ laundryShopId: 16 }, { hooks: false });
+    }
+
     // 10. Setting off: the platform pays. Turning it off never rewrites what was charged.
     await runtimeSettings.updateSettings({ stripeFeeShopPays: false });
     before = await position();

@@ -39,6 +39,7 @@ exports.issueRefund = async (req, res) => {
         mode: body.mode,
         reason: body.reason,
         note: body.note,
+        faultBy: body.faultBy,
         idempotencyKey: body.idempotencyKey,
       },
       req.user?.id || null

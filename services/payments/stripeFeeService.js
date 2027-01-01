@@ -153,7 +153,11 @@ async function forBooking(bookingId) {
     raw: true,
   });
   const total = round(rows.reduce((t, r) => t + Number(r.fee), 0));
-  const [paid, shopPending] = await Promise.all([paidByShop([bookingId]), shopPendingFor(bookingId)]);
+  const [paid, shopPending, shopFault] = await Promise.all([
+    paidByShop([bookingId]),
+    shopPendingFor(bookingId),
+    models().bookingRefund.count({ where: { bookingId: Number(bookingId), faultBy: 'shop', status: ['succeeded', 'partial_failed'] } }),
+  ]);
   const shopPaid = paid.get(Number(bookingId)) || 0;
   return {
     total,
@@ -162,6 +166,8 @@ async function forBooking(bookingId) {
     shopPaid,
     // Decided but not yet in the shop's wallet; the job moves it within seconds.
     shopPending,
+    // Admin refunded or cancelled it as the shop's fault: the shop pays all of it.
+    shopFault: shopFault > 0,
     platformPaid: round(total - shopPaid),
     currency: rows[0]?.currency || null,
     rows: rows.map((r) => ({

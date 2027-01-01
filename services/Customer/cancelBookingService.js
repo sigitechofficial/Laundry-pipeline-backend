@@ -688,7 +688,7 @@ class CancelBookingService {
      * Money steps run before the status changes; if one fails the order stays as it was
      * (ValidationError, so the admin sees why and can try again).
      */
-    async cancelBookingByAdmin(bookingId, { adminUserId = null, reasonText = null } = {}) {
+    async cancelBookingByAdmin(bookingId, { adminUserId = null, reasonText = null, faultBy = null } = {}) {
         const bookingData = await booking.findByPk(bookingId, {
             attributes: [
                 'id', 'customerId', 'bookingStatusId', 'zoneId', 'operationalTimeZone',
@@ -749,6 +749,7 @@ class CancelBookingService {
                     mode: 'full',
                     reason: 'Order cancelled by admin',
                     note: reasonText || null,
+                    faultBy,
                     idempotencyKey: `admin-cancel-${bookingId}-${Date.now()}`,
                 },
                 adminUserId

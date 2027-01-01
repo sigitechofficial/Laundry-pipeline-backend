@@ -368,7 +368,7 @@ async function give(authz, admin, ticketId, body = {}, idempotencyKey = null) {
       patch.refundId = r.refund?.id || null;
       steps.push('refund');
       // What the refund service actually took from the shop; balance it to the admin's split.
-      const taken = money(before - (await shopHeld()));
+      const taken = money(before - (await shopHeld()) + Number(r.policyFeeClawback || 0));
       const flow = rules.moneyFlow({ kind: req.kind, amount: req.amount, shopShare: req.shopShare, refundShopCost: taken });
       patch.details = JSON.stringify({ ...comp.detailsJson, refundServiceShopCost: taken, flow });
       if (flow.balancing && ctx.shopUserId) {

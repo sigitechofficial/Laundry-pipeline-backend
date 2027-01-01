@@ -49,6 +49,8 @@ const OUTSTANDING_FEE_COLLECTED_REFERENCE = "outstanding_fee_collected";
 // Shop's share of a customer fee charged to the card at the time / paid with its own order
 // (cancellation, no-show, reschedule, storage). Admin owes it, like outstanding_fee_credit.
 const POLICY_FEE_CREDIT_REFERENCE = "policy_fee_credit";
+// Debit: such a fee went back to the customer with a refund (services/outstandingFeeService.js).
+const POLICY_FEE_CLAWBACK_REFERENCE = "policy_fee_clawback";
 // Stripe's fee on the shop's card payments (services/payments/stripeFeeShopShare.js): a debit
 // that lowers what the platform owes the shop, and the credit when part of it is given back.
 const { STRIPE_FEE_REFERENCE, STRIPE_FEE_RETURNED_REFERENCE } = require("../payments/stripeFeeShopShare");
@@ -1247,6 +1249,7 @@ async function getWalletTransactions(agentUserId, options = {}) {
                           OUTSTANDING_FEE_CREDIT_REFERENCE,
                           OUTSTANDING_FEE_COLLECTED_REFERENCE,
                           POLICY_FEE_CREDIT_REFERENCE,
+                          POLICY_FEE_CLAWBACK_REFERENCE,
                           STRIPE_FEE_REFERENCE,
                           STRIPE_FEE_RETURNED_REFERENCE,
                           AGENT_PAYOUT_REFERENCE,
@@ -1374,6 +1377,8 @@ function describeWalletReferenceType(referenceType, type) {
             return "Card processing fee given back";
         case POLICY_FEE_CREDIT_REFERENCE:
             return "Customer fee for your order (admin owes you)";
+        case POLICY_FEE_CLAWBACK_REFERENCE:
+            return "Customer fee given back (refund)";
         default:
             return referenceType || "Wallet entry";
     }
@@ -1387,6 +1392,7 @@ const LEDGER_RAILS = {
         COMMISSION_REFERENCE,
         ADMIN_SETTLEMENT_REFERENCE,
         OUTSTANDING_FEE_COLLECTED_REFERENCE,
+        POLICY_FEE_CLAWBACK_REFERENCE,
         STRIPE_FEE_REFERENCE,
         STRIPE_FEE_RETURNED_REFERENCE,
     ],
@@ -1404,6 +1410,7 @@ const LEDGER_RAILS = {
         CASH_REFUNDED_REFERENCE,
         EXTRA_TIP_CLAWBACK_REFERENCE,
         CUSTOMER_REFUND_REFERENCE,
+        POLICY_FEE_CLAWBACK_REFERENCE,
         STRIPE_FEE_RETURNED_REFERENCE,
     ],
 };
@@ -1682,6 +1689,8 @@ async function listAgentOrderBreakdown(agentUserId, options = {}) {
     const walletRows = bookingIds.length
         ? await wallet.findAll({
               where: {
+                  // An order that changed shop has entries of both; these are this shop's.
+                  userId: agentUserId,
                   bookingId: { [Op.in]: bookingIds },
                   referenceType: {
                       [Op.in]: [
@@ -1864,6 +1873,7 @@ async function listRecentSettlementActivity(agentUserId, limit = 12) {
                     OUTSTANDING_FEE_CREDIT_REFERENCE,
                     OUTSTANDING_FEE_COLLECTED_REFERENCE,
                     POLICY_FEE_CREDIT_REFERENCE,
+                    POLICY_FEE_CLAWBACK_REFERENCE,
                     STRIPE_FEE_REFERENCE,
                     STRIPE_FEE_RETURNED_REFERENCE,
                 ],
