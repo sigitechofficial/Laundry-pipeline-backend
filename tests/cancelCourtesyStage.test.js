@@ -30,9 +30,10 @@ const slotIn = (minutes) => {
   return { collectionDate: at.slice(0, 10), collectionTimeFrom: at.slice(11, 19), operationalTimeZone: 'Etc/UTC' };
 };
 /** earlier = the customer's cancelled orders in the last 30 days. */
-const cancel = async (bookingStatusId, { minutes = 60, earlier = 0, over = {}, missed = [], captured = bookingStatusId >= 4 } = {}) => {
-  const { cancelBooking, bookingAttempt } = require('../models');
+const cancel = async (bookingStatusId, { minutes = 60, earlier = 0, over = {}, missed = [], moved = [], captured = bookingStatusId >= 4 } = {}) => {
+  const { cancelBooking, bookingAttempt, bookingReschedule } = require('../models');
   bookingAttempt.findAll = async () => missed;
+  bookingReschedule.findAll = async () => moved;
   cancelBooking.count = async () => earlier;
   const paid = captured ? 26.99 : 0;
   const r = await service.calculateCancellationCharge(
@@ -76,6 +77,13 @@ const cancel = async (bookingStatusId, { minutes = 60, earlier = 0, over = {}, m
   assert.deepEqual(await after([miss({ feeWaiveReason: 'No fee for reason: Vehicle problem', failureChargesFee: 0 })]), [0, 26.99], 'a reason that never costs the customer');
   assert.deepEqual(await after([forgiven], { over: { unprocessedAbsoluteAmount: 0 } }), [0, 26.99], 'a zone without that fee');
   assert.deepEqual(await after([forgiven], { over: { allowCancelUnprocessed: false } }), [10, 16.99], 'still allowed before collection');
+
+  // The customer moved the time while the driver was out (booking_reschedules).
+  const movedTrip = (charge, driverLate = 0) => ({ charge, driverLate });
+  assert.deepEqual(await after([], { moved: [movedTrip('5.00')] }), [5, 21.99], 'reschedule fee taken: the rest of the fee');
+  assert.deepEqual(await after([], { moved: [movedTrip('10.00')] }), [0, 26.99], 'moved at the door for the whole fee');
+  assert.deepEqual(await after([], { moved: [movedTrip('0.00', 1)] }), [0, 26.99], 'the driver was late');
+  assert.deepEqual(await after([forgiven], { moved: [movedTrip('5.00')] }), [5, 21.99], 'both kinds of trip');
   console.log('cancelCourtesyStage.test.js: all assertions passed');
   process.exit(0);
 })().catch((e) => { console.error(e); process.exit(1); });

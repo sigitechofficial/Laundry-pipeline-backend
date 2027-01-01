@@ -1156,10 +1156,10 @@ function mapCustomerAttemptRow(attemptRow) {
     };
 }
 
-const { POST_PICKUP_RESCHEDULE_STATUS_IDS } = require('../../utils/reschedulePhase');
+const { POST_PICKUP_RESCHEDULE_STATUS_IDS, activeTrip } = require('../../utils/reschedulePhase');
 
 /** Statuses a customer may reschedule from (same rules as rescheduleBookingService). */
-const RESCHEDULE_BLOCKED_STATUS_IDS = [14, 16, 17, 19];
+const RESCHEDULE_BLOCKED_STATUS_IDS = [16, 17, 19];
 
 /**
  * What a reschedule would cost right now, shown before the customer confirms, plus the
@@ -1168,7 +1168,12 @@ const RESCHEDULE_BLOCKED_STATUS_IDS = [14, 16, 17, 19];
 async function buildCustomerRescheduleSummary(bookingPlain) {
     const statusId = Number(bookingPlain.bookingStatusId);
     const canReschedule = !RESCHEDULE_BLOCKED_STATUS_IDS.includes(statusId);
-    const deliveryOnly = canReschedule && POST_PICKUP_RESCHEDULE_STATUS_IDS.includes(statusId);
+    // The driver is out to collect: the collection can move too, for a fee (`moveCollection`).
+    // Apps from before that only move the delivery here, which is free.
+    const trip = canReschedule ? activeTrip(statusId) : null;
+    const collecting = trip?.leg === 'pickup';
+    const deliveryOnly = canReschedule && (collecting || POST_PICKUP_RESCHEDULE_STATUS_IDS.includes(statusId));
+    let moveCollection = null;
     let feePreview = null;
     let feesOnOrder = 0;
     let earliestDelivery = null;
@@ -1200,8 +1205,19 @@ async function buildCustomerRescheduleSummary(bookingPlain) {
             feePreview = await rescheduleBookingService.calculateRescheduleFee(
                 bookingPlain,
                 activePolicy,
-                bookingPlain.customerId
+                bookingPlain.customerId,
+                { deliveryOnly }
             );
+            if (collecting) {
+                moveCollection = {
+                    atDoor: trip.atDoor,
+                    feePreview: await rescheduleBookingService.calculateRescheduleFee(
+                        bookingPlain,
+                        activePolicy,
+                        bookingPlain.customerId
+                    ),
+                };
+            }
         }
     } catch (err) {
         console.error(`[reschedule] fee preview for booking ${bookingPlain.id} failed:`, err.message);
@@ -1210,6 +1226,10 @@ async function buildCustomerRescheduleSummary(bookingPlain) {
         canReschedule,
         // Collection already happened: only the delivery slot can move.
         deliveryOnly,
+        // Set while the driver is out to collect: moving the collection, and its fee.
+        moveCollection,
+        // A driver is out for this order now: { leg, atDoor }.
+        driverOut: trip ? { leg: trip.leg, atDoor: trip.atDoor } : null,
         // The items are not ready before this day (the services' turnaround).
         earliestDeliveryDate: earliestDelivery,
         feePreview,

@@ -15,13 +15,22 @@ const {
     categories,
     subCategories,
     zone,
-    bookingReschedule
+    bookingReschedule,
+    bookingAttempt
 } = require('../../models');
 const { Op } = require('sequelize');
 const { snapshotPolicy } = require('../../utils/bookingPolicyAttach');
 const moment = require('moment-timezone');
 const { assertDeliveryMeetsTurnaround } = require('../../utils/turnaroundTime');
-const { isPostPickupRescheduleStatus } = require('../../utils/reschedulePhase');
+const {
+    STATUS_AFTER_TRIP,
+    isPostPickupRescheduleStatus,
+    activeTrip,
+    tripEndedBy,
+    reschedulePhaseName,
+} = require('../../utils/reschedulePhase');
+const { driverLateness } = require('../shared/driverLatenessService');
+const { RESCHEDULE_ON_THE_ROAD_CODE, notifyTripEndedByCustomer } = require('../../utils/tripEndedNotify');
 const {
     ValidationError,
     NotFoundError,
@@ -370,6 +379,8 @@ class RescheduleBookingService {
             deliveryTimeFrom,
             deliveryTimeTo,
             rescheduleType,
+            // The fee the customer was shown and agreed to (newer apps and the website send it).
+            expectedFee,
         } = newSchedule;
         let isDeliveryOnlyReschedule = rescheduleType === 'delivery';
 
@@ -407,7 +418,7 @@ class RescheduleBookingService {
                 'driverInstruction', 'totalItems',                 'pickupAddresId', 'dropOffAddressId',
                 'paymentMethodId', 'paymentType', 'driverId', 'deliveryDriverId', 'adminAssignedShopId',
                 'pickupAttemptCount', 'pickupRescheduleRequired', 'pickupDriverLate', 'deliveryAttemptCount',
-                'invoiceStatus', 'rescheduleCharge'
+                'invoiceStatus', 'rescheduleCharge', 'noShowPolicyId', 'subTotal'
             ]
         });
 
@@ -420,6 +431,14 @@ class RescheduleBookingService {
         // slot or block on it), and skip the collection checks.
         if (isPostPickupRescheduleStatus(bookingData.bookingStatusId)) {
             isDeliveryOnlyReschedule = true;
+        }
+        // The driver is out to collect and the customer kept that slot: only the delivery moves.
+        if (activeTrip(bookingData.bookingStatusId)?.leg === 'pickup' && !isDeliveryOnlyReschedule) {
+            const minute = (time, name) => this._getTimePart(String(time || ''), name).slice(0, 5);
+            isDeliveryOnlyReschedule =
+                this._getDatePart(collectionDate, 'collectionDate') === this._getDatePart(bookingData.collectionDate, 'collectionDate') &&
+                minute(collectionTimeFrom, 'collectionTimeFrom') === minute(bookingData.collectionTimeFrom, 'collectionTimeFrom') &&
+                minute(collectionTimeTo, 'collectionTimeTo') === minute(bookingData.collectionTimeTo, 'collectionTimeTo');
         }
         const normalizedCollectionTimeFrom = isDeliveryOnlyReschedule
             ? this._getTimePart(String(bookingData.collectionTimeFrom || collectionTimeFrom || ''), 'collectionTimeFrom')
@@ -440,9 +459,8 @@ class RescheduleBookingService {
         if ([16, 17].includes(statusId)) {
             throw new ValidationError("Cannot reschedule a completed booking");
         }
-        if (statusId === 14) {
-            throw new ValidationError("Cannot reschedule booking at this stage. Items are out for delivery");
-        }
+        // A driver is out on the slot the customer is moving: the trip ends and has to be paid for.
+        const endedTrip = tripEndedBy(statusId, { deliveryOnly: isDeliveryOnlyReschedule });
 
         // Step 3: Validate new dates are in the future.
         // Collection and delivery slots are wall clock in the booking's operational zone,
@@ -482,6 +500,7 @@ class RescheduleBookingService {
             Array.isArray(services) &&
             services.length > 0 &&
             !isDeliveryOnlyReschedule &&
+            !endedTrip &&
             !invoiceLocked &&
             !(await this._sendsOwnServicesBack(bookingId, services));
 
@@ -508,7 +527,24 @@ class RescheduleBookingService {
         const activePolicy = snapshotPolicy(bookingData, 'reschedule') || await this.getActiveReschedulePolicy(bookingData.zoneId);
 
         // Step 5: Calculate reschedule fee based on booking phase
-        const feeDetails = await this.calculateRescheduleFee(bookingData, activePolicy, customerId);
+        const feeDetails = await this.calculateRescheduleFee(bookingData, activePolicy, customerId, {
+            deliveryOnly: isDeliveryOnlyReschedule,
+        });
+        await this._assertFeeWasShown(feeDetails, endedTrip, expectedFee);
+
+        // Step 5b: End the trip first, only if the order is still where it was: the driver may
+        // have arrived, collected or delivered while the customer was choosing.
+        let statusAfterTrip = null;
+        if (endedTrip) {
+            statusAfterTrip = STATUS_AFTER_TRIP[endedTrip.leg];
+            const [claimed] = await booking.update(
+                { bookingStatusId: statusAfterTrip },
+                { where: { id: bookingId, bookingStatusId: statusId } }
+            );
+            if (!claimed) {
+                throw new ConflictError('Your order has just moved on. Open it again to see what you can change now');
+            }
+        }
 
         // Step 6: Update services only when this is a safe, pre-invoice reschedule
         // (see servicesUpdated computed above — invoice-locked / delivery-only
@@ -726,6 +762,12 @@ class RescheduleBookingService {
             // Consume the late-driver waiver: this reschedule was free; a later
             // voluntary reschedule should be charged normally.
             statusResetFields.pickupDriverLate = false;
+        } else if (endedTrip) {
+            resolvedBookingStatusId = statusAfterTrip;
+            if (endedTrip.leg === 'pickup') {
+                statusResetFields.pickupRescheduleRequired = false;
+                statusResetFields.pickupDriverLate = false;
+            }
         }
 
         // Step 8: Update booking with new dates, new order amount and reschedule metadata
@@ -753,14 +795,14 @@ class RescheduleBookingService {
             { where: { id: bookingId } }
         );
 
-        // Step 8b: One log row per reschedule (courtesy counts these). A late-driver reschedule
-        // is logged but never uses up a courtesy reschedule.
+        // Step 8b: One log row per reschedule. `phase` says whether it ended a driver's trip
+        // (cancelling later takes that fee into account).
         const rescheduleRow = await bookingReschedule.create({
             bookingId,
             customerId,
-            phase: [1, 2, 3].includes(statusId) ? 'pickup' : 'delivery',
+            phase: reschedulePhaseName(statusId, endedTrip),
             charge: feeDetails.rescheduleCharge || 0,
-            driverLate: feeDetails.policyApplied === 'Free Reschedule — Driver Late',
+            driverLate: feeDetails.driverLate === true,
         });
         // Not charged now (cash order, no card, declined card): the customer owes it to this
         // order's shop and it is added to their next bill (services/outstandingFeeService.js).
@@ -798,14 +840,28 @@ class RescheduleBookingService {
             time: rescheduleMoment.format('HH:mm:ss')
         });
 
+        const slotText = (day, from, to) =>
+            [day, from && `${String(from).slice(0, 5)}–${String(to || '').slice(0, 5)}`].filter(Boolean).join(' ');
+        if (endedTrip) {
+            await this._endTrip(bookingData, endedTrip, {
+                customerId,
+                newSlot: endedTrip.leg === 'pickup'
+                    ? slotText(normalizedCollectionDate, normalizedCollectionTimeFrom, normalizedCollectionTimeTo)
+                    : slotText(normalizedDeliveryDate, normalizedDeliveryTimeFrom, normalizedDeliveryTimeTo),
+                fee: chargeAmount,
+                currency: feeDetails.currency,
+                charged: stripeChargeResult !== null,
+                driverLate: feeDetails.driverLate === true,
+            });
+        }
         // Notify assigned agent/shop owner that customer changed schedule.
-        await this._notifyAssignedAgentOnReschedule(bookingData, {
+        else await this._notifyAssignedAgentOnReschedule(bookingData, {
             afterFailedLeg: statusId === DELIVERY_FAILED_STATUS_ID ? 'delivery' : isPickupFailed ? 'pickup' : null,
             deliveryOnly: isDeliveryOnlyReschedule,
             newSlot: isDeliveryOnlyReschedule
-                ? [normalizedDeliveryDate, normalizedDeliveryTimeFrom && `${String(normalizedDeliveryTimeFrom).slice(0, 5)}–${String(normalizedDeliveryTimeTo || '').slice(0, 5)}`].filter(Boolean).join(' ')
+                ? slotText(normalizedDeliveryDate, normalizedDeliveryTimeFrom, normalizedDeliveryTimeTo)
                 : isPickupFailed
-                    ? [normalizedCollectionDate, normalizedCollectionTimeFrom && `${String(normalizedCollectionTimeFrom).slice(0, 5)}–${String(normalizedCollectionTimeTo || '').slice(0, 5)}`].filter(Boolean).join(' ')
+                    ? slotText(normalizedCollectionDate, normalizedCollectionTimeFrom, normalizedCollectionTimeTo)
                     : null,
         });
 
@@ -929,153 +985,127 @@ class RescheduleBookingService {
     }
 
     /**
-     * Calculate reschedule fee based on booking phase and policy config
-     * Phase A (pre-pickup):  status 1, 2, 3    → atPickup charges
-     * Phase B (post-pickup): status 4–10        → atDelivery charges
+     * What moving the slot costs now.
+     *  - No driver is out for it: free, always (also after a missed collection or delivery).
+     *  - The driver is on the way: the policy's fee (rescheduleConfig atDelivery*: "once the driver
+     *    has set off"), every time.
+     *  - The driver is at the door in the booked slot: the no-show fee when that is higher, so
+     *    moving the slot is never a cheaper way out of a missed visit.
+     *  - The driver is late for the slot: free.
      */
-    async calculateRescheduleFee(bookingData, activePolicy, customerId) {
-        const statusId = bookingData.bookingStatusId;
+    async calculateRescheduleFee(bookingData, activePolicy, customerId, { deliveryOnly = false } = {}) {
         const config = activePolicy?.rescheduleConfig;
         // Fees are in the policy's currency when it names one, else the booking zone's.
-        const zoneCurrency = await zoneCurrencyCode(bookingData.zoneId);
+        const currency = config?.atDeliveryAbsoluteCurrency || await zoneCurrencyCode(bookingData.zoneId);
+        const free = (policyApplied, message, extra = {}) =>
+            ({ rescheduleCharge: 0, currency, policyApplied, message, ...extra });
 
-        // No policy or no config → free reschedule
-        if (!config) {
-            return {
-                rescheduleCharge: 0,
-                currency: zoneCurrency,
-                policyApplied: 'Free Reschedule',
-                message: 'No reschedule charges applied (no active policy)'
-            };
+        const trip = tripEndedBy(bookingData.bookingStatusId, { deliveryOnly });
+        if (!trip) return free('Free Reschedule', 'Changing the time is free');
+
+        const lateness = await driverLateness(bookingData, trip.leg);
+        if (lateness.late) {
+            return free('Free Reschedule — Driver Late', 'No charge, because our driver is late', { trip, driverLate: true });
         }
 
-        // ReschedulePolicyConfig.isActive — when false, no monetary charges
-        if (config.isActive === false) {
-            return {
-                rescheduleCharge: 0,
-                currency: config.atPickupAbsoluteCurrency || config.atDeliveryAbsoluteCurrency || zoneCurrency,
-                policyApplied: 'Free Reschedule',
-                message: 'No reschedule charges applied (reschedule policy config is inactive)'
-            };
-        }
-
-        // No penalty when this reschedule is needed because the DRIVER arrived
-        // after the scheduled pickup window — the failed pickup wasn't the
-        // customer's fault, so the reschedule is free.
-        if (bookingData.pickupRescheduleRequired && bookingData.pickupDriverLate) {
-            return {
-                rescheduleCharge: 0,
-                currency: config.atPickupAbsoluteCurrency || zoneCurrency,
-                policyApplied: 'Free Reschedule — Driver Late',
-                message: 'No charge — the driver arrived after the scheduled pickup time'
-            };
-        }
-
+        const round = (n) => Math.round((Number(n) || 0) * 100) / 100;
         let charge = 0;
-        let currency = zoneCurrency;
-        let policyApplied = 'Free Reschedule';
-
-        // ── Phase A: pre-pickup (status 1, 2, 3) ────────────────────────────────
-        if ([1, 2, 3].includes(statusId)) {
-            currency = config.atPickupAbsoluteCurrency || zoneCurrency;
-
-            // Check courtesy count for pre-pickup phase
-            if (config.atPickupCourtesyCountEnabled) {
-                const recentReschedules = await this.countRecentReschedules(customerId, config.courtesyWindowDays || 30, 'pickup');
-                if (recentReschedules < (config.atPickupCourtesyCount || 1)) {
-                    return {
-                        rescheduleCharge: 0,
-                        currency,
-                        policyApplied: 'Pre-Pickup Courtesy Reschedule',
-                        message: `No charge — courtesy reschedule ${recentReschedules + 1} of ${config.atPickupCourtesyCount}`
-                    };
-                }
-            }
-
-            // Apply absolute amount
-            if (config.atPickupAbsoluteAmount) {
-                charge = parseFloat(config.atPickupAbsoluteAmount);
-                policyApplied = 'Pre-Pickup Absolute Charge';
-            }
-
-            // Apply percentage if higher
-            if (config.atPickupPercentage && bookingData.orderAmount) {
-                const pctCharge = (parseFloat(bookingData.orderAmount) * parseFloat(config.atPickupPercentage)) / 100;
-                if (pctCharge > charge) {
-                    charge = pctCharge;
-                    policyApplied = 'Pre-Pickup Percentage Charge';
-                }
-            }
+        let policyApplied = 'Driver On The Way';
+        if (config && config.isActive !== false) {
+            const orderAmount = parseFloat(bookingData.orderAmount) || 0;
+            charge = Math.max(
+                parseFloat(config.atDeliveryAbsoluteAmount) || 0,
+                (orderAmount * (parseFloat(config.atDeliveryPercentage) || 0)) / 100
+            );
         }
-
-        // ── Phase B: post-pickup through delivery (status 4–13, 15 delivery failed) ─────────
-        else if (isPostPickupRescheduleStatus(statusId)) {
-            currency = config.atDeliveryAbsoluteCurrency || zoneCurrency;
-
-            // Check courtesy count for post-pickup phase
-            if (config.atDeliveryCourtesyCountEnabled) {
-                const recentReschedules = await this.countRecentReschedules(customerId, config.courtesyWindowDays || 30, 'delivery');
-                if (recentReschedules < (config.atDeliveryCourtesyCount || 1)) {
-                    return {
-                        rescheduleCharge: 0,
-                        currency,
-                        policyApplied: 'Post-Pickup Courtesy Reschedule',
-                        message: `No charge — courtesy reschedule ${recentReschedules + 1} of ${config.atDeliveryCourtesyCount}`
-                    };
-                }
+        let message = 'Our driver is already on the way, so changing the time has a fee';
+        let feeCurrency = currency;
+        if (trip.atDoor && !lateness.beforeWindow) {
+            const noShow = require('../Agent/noShowEnforcementService');
+            const visit = noShow._calculateBaseFee(
+                lateness.policyRecord?.noShowConfig,
+                trip.leg,
+                noShow._resolveOrderValue(bookingData),
+                currency
+            );
+            if (visit.fee > charge) {
+                charge = visit.fee;
+                feeCurrency = visit.currency || currency;
             }
-
-            // Apply absolute amount
-            if (config.atDeliveryAbsoluteAmount) {
-                charge = parseFloat(config.atDeliveryAbsoluteAmount);
-                policyApplied = 'Post-Pickup Absolute Charge';
-            }
-
-            // Apply percentage if higher
-            if (config.atDeliveryPercentage && bookingData.orderAmount) {
-                const pctCharge = (parseFloat(bookingData.orderAmount) * parseFloat(config.atDeliveryPercentage)) / 100;
-                if (pctCharge > charge) {
-                    charge = pctCharge;
-                    policyApplied = 'Post-Pickup Percentage Charge';
-                }
-            }
+            policyApplied = 'Driver At The Door';
+            message = 'Our driver is at your door, so changing the time has a fee';
         }
+        charge = round(charge);
+        if (!(charge > 0)) return free('Free Reschedule', 'Changing the time is free', { trip });
+        return { rescheduleCharge: charge, currency: feeCurrency, policyApplied, message, trip };
+    }
 
-        // Apply global leniency cap if enabled
-        if (config.customerLeniencyEnabled && charge > 0 && config.courtesyCapAmount) {
-            const recentReschedules = await this.countRecentReschedules(customerId, config.courtesyWindowDays || 30);
-            if (recentReschedules < (config.courtesyCount || 1)) {
-                charge = Math.min(charge, parseFloat(config.courtesyCapAmount));
-                policyApplied = 'Customer Leniency Cap Applied';
-            }
-        }
-
-        const finalCharge = parseFloat(charge.toFixed(2));
-
-        return {
-            rescheduleCharge: finalCharge,
-            currency,
-            policyApplied,
-            message: finalCharge > 0
-                ? `A reschedule charge of ${currency} ${finalCharge.toFixed(2)} will be applied`
-                : 'No reschedule charges applied'
-        };
+    /** A fee is only taken when the customer saw it: it may have started while they were choosing. */
+    async _assertFeeWasShown(feeDetails, endedTrip, expectedFee) {
+        const fee = Number(feeDetails.rescheduleCharge) || 0;
+        if (!endedTrip) return;
+        const shown = expectedFee === undefined || expectedFee === null || expectedFee === '' ? null : Number(expectedFee);
+        if (shown !== null && Number.isFinite(shown) && shown + 0.001 >= fee) return;
+        if (shown === null && fee === 0) return;
+        const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
+        await warmCurrencySymbols();
+        const money = `${currencySymbolOf(feeDetails.currency) || ''}${fee.toFixed(2)}`;
+        const where = endedTrip.atDoor ? 'at your door' : 'on the way';
+        throw new ConflictError(
+            shown === null
+                ? `Our driver is ${where}. Changing the time now costs ${money}. Please update the app to change it.`
+                : `Our driver is now ${where}, so changing the time costs ${money}. Please check the new fee and confirm again.`,
+            { code: RESCHEDULE_ON_THE_ROAD_CODE, rescheduleCharge: fee, currency: feeDetails.currency }
+        );
     }
 
     /**
-     * How many times the customer rescheduled in the last windowDays days (reschedules, not
-     * orders). phase 'pickup' / 'delivery' counts that stage only; rows copied from older data
-     * have no phase and count for both. Late-driver reschedules never count.
+     * The customer moved the slot a driver was out for: the visit is closed, the job goes back to
+     * the shop, the map stops, and everybody hears it. The time is already saved: never throws.
      */
-    async countRecentReschedules(customerId, windowDays, phase = null) {
-        const windowStart = moment().subtract(windowDays, 'days').toDate();
-        return bookingReschedule.count({
-            where: {
-                customerId,
-                driverLate: false,
-                createdAt: { [Op.gte]: windowStart },
-                ...(phase ? { [Op.or]: [{ phase }, { phase: null }] } : {}),
+    async _endTrip(bookingData, trip, { customerId, newSlot, fee, currency, charged, driverLate }) {
+        const bookingId = bookingData.id;
+        const safely = async (what, fn) => {
+            try { return await fn(); } catch (err) {
+                console.error(`[reschedule] ${what} for booking ${bookingId} failed:`, err?.message || err);
+                return null;
             }
+        };
+        await safely('closing the visit', () => bookingAttempt.update(
+            { status: 'superseded' },
+            { where: { bookingId, attemptType: trip.leg, status: 'arrived' } }
+        ));
+        const released = await safely('handing the job back', () =>
+            require('../Agent/driverManagementService').releaseLegAfterFailedAttempt({
+                bookingId,
+                attemptType: trip.leg,
+                failedByUserId: customerId,
+                movedByCustomer: true,
+            })
+        );
+        await safely('stopping the map', () =>
+            require('../../utils/liveTrackingRtdb').closeLiveTrackingSession(bookingId, { reason: 'customer_rescheduled', clearPosition: true })
+        );
+        await safely('notifications', async () => {
+            const shopAddressId = bookingData.laundryShopId || bookingData.adminAssignedShopId;
+            const shop = shopAddressId
+                ? await addressDb.findOne({ where: { id: shopAddressId }, attributes: ['userId'] })
+                : null;
+            const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
+            await warmCurrencySymbols();
+            await notifyTripEndedByCustomer({
+                bookingId,
+                orderTrackId: bookingData.orderTrackId,
+                leg: trip.leg,
+                atDoor: trip.atDoor,
+                driverId: released?.fromUserId || (trip.leg === 'pickup' ? bookingData.driverId : bookingData.deliveryDriverId),
+                ownerId: released?.ownerId || shop?.userId || null,
+                customerId,
+                newSlot,
+                feeText: fee > 0 ? `${currencySymbolOf(currency) || ''}${Number(fee).toFixed(2)}` : '',
+                charged,
+                driverLate,
+            }, { sendEvent, sendNotification });
         });
     }
 

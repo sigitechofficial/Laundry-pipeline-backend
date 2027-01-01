@@ -51,6 +51,14 @@ const ADMIN_ALERT_TYPES = {
         defaultEnabled: true,
         priority: 'high',
     },
+    pickup_failed_by_us: {
+        label: 'We Missed Several Collections',
+        description:
+            'Three collections of one order failed because of the driver or the shop. The order stays open: call the customer.',
+        category: 'pickup',
+        defaultEnabled: true,
+        priority: 'high',
+    },
     pickup_cancelled: {
         label: 'Pickup Cancelled',
         description:
@@ -142,6 +150,7 @@ const LEGACY_TYPE_MAP = {
     no_eligible_agent_for_services: 'no_eligible_agent',
     PAYMENT_FAILED: 'payment_failed',
     pickup_failed: 'pickup_failed',
+    pickup_failed_by_us: 'pickup_failed_by_us',
     pickup_cancelled: 'pickup_cancelled',
     delivery_failed: 'delivery_failed',
     agent_assistance: 'agent_assistance',
@@ -222,6 +231,10 @@ const DEMO_ALERT_SAMPLES = {
     pickup_failed: {
         title: '[DEMO] Pickup Failed',
         body: 'Order #DEMO-1001: pickup attempt failed. Customer must reschedule.',
+    },
+    pickup_failed_by_us: {
+        title: '[DEMO] We missed 3 collections',
+        body: 'Order #DEMO-1001: 3 collections failed because of the driver or the shop. Please call the customer.',
     },
     pickup_cancelled: {
         title: '[DEMO] Pickup Cancelled',

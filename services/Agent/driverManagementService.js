@@ -614,12 +614,15 @@ class AgentDriverManagementService {
      * booking_attempts (their history, hours and fee records keep it), and the
      * hand-back is in the assignment audit with source 'attempt_failed'.
      *
+     * `movedByCustomer`: the customer moved the slot while the driver was out. Same hand-back,
+     * audit source 'customer_moved'; the caller tells everybody (utils/tripEndedNotify.js).
+     *
      * System action: no shop-context check (the caller already validated the
      * driver and the booking). Never throws — a failed attempt must still count.
      *
      * @returns {Promise<{released: boolean, fromUserId: number|null, ownerId: number|null}>}
      */
-    async releaseLegAfterFailedAttempt({ bookingId, attemptType, failedByUserId = null }) {
+    async releaseLegAfterFailedAttempt({ bookingId, attemptType, failedByUserId = null, movedByCustomer = false }) {
         const label = attemptType === 'delivery' ? 'delivery' : 'pickup';
         const field = label === 'delivery' ? 'deliveryDriverId' : 'driverId';
         const result = { released: false, fromUserId: null, ownerId: null };
@@ -655,12 +658,13 @@ class AgentDriverManagementService {
                 fromUserId,
                 toUserId: ownerId,
                 actedByUserId: failedByUserId != null ? Number(failedByUserId) : fromUserId,
-                source: 'attempt_failed',
-                reasonText: label === 'pickup'
+                source: movedByCustomer ? 'customer_moved' : 'attempt_failed',
+                reasonText: movedByCustomer ? `Customer changed the ${label} time while the driver was out` : label === 'pickup'
                     ? 'Pickup failed — waiting for the customer to reschedule'
                     : 'Delivery failed — waiting for the customer to reschedule',
             });
 
+            if (movedByCustomer) return result;
             const who = await users.findByPk(fromUserId, { attributes: ['firstName', 'lastName'] });
             notifyStaffAssignmentChange({
                 bookingId,

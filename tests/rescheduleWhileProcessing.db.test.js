@@ -3,7 +3,7 @@
 /**
  * While the items are being cleaned (status 11) the customer can still move the delivery (local
  * database): the collection, the services, the amount and the status stay, the shop and the
- * delivery driver hear the new time, the after-collection fee applies, a day before the items are
+ * delivery driver hear the new time, it is free because no driver has set off, a day before the items are
  * ready is refused, and the order can still not be cancelled.
  * Makes its own customer and orders and removes them. No push, e-mail or charge leaves it.
  */
@@ -81,7 +81,7 @@ const { Op } = models.Sequelize;
         assert.strictEqual(String(after.collectionTimeFrom).slice(0, 5), '09:00');
         assert.strictEqual(Number(after.orderAmount), 42);
         assert.strictEqual(after.invoiceStatus, 'finalized');
-        assert.strictEqual(Number(after.rescheduleCharge), 7, 'the after-collection fee');
+        assert.strictEqual(Number(after.rescheduleCharge), 0, 'no driver has set off: free');
         const lines = await customerSelectedService.findAll({ where: { bookingId: id }, raw: true });
         assert.deepStrictEqual(lines.map((l) => [l.serviceId, l.items]), [[slow.id, 4]]);
         const log = await bookingReschedule.findOne({ where: { bookingId: id }, raw: true });
@@ -103,7 +103,7 @@ const { Op } = models.Sequelize;
       const data = details.data || details;
       assert.strictEqual(data.rescheduleSummary.canReschedule, true);
       assert.strictEqual(data.rescheduleSummary.deliveryOnly, true);
-      assert.strictEqual(data.rescheduleSummary.feePreview.rescheduleCharge, 7);
+      assert.strictEqual(data.rescheduleSummary.feePreview.rescheduleCharge, 0);
       assert.strictEqual(data.rescheduleSummary.earliestDeliveryDate, day(slow.days - 1));
       assert.strictEqual(data.cancellationSummary.canCancel, false);
       assert.match(data.cancellationSummary.cancelBlockedReason, /already being cleaned/);
@@ -113,7 +113,7 @@ const { Op } = models.Sequelize;
       await assert.rejects(cancelService.cancelCustomerBooking(id, customer.id, null, 'x'), /Cannot cancel/);
       assert.strictEqual((await read(id)).bookingStatusId, 11);
     });
-    for (const status of [14, 16, 17, 19]) {
+    for (const status of [16, 17, 19]) {
       await check(`status ${status} stays closed`, async () => {
         const id = await make({ bookingStatusId: status });
         await assert.rejects(move(id, day(slow.days + 5)), /Cannot reschedule/);
@@ -123,7 +123,7 @@ const { Op } = models.Sequelize;
       const id = await make({ bookingStatusId: 3, invoiceStatus: 'none', driverId: driver.id, collectionDate: day(1) });
       await service.rescheduleCustomerBooking(id, customer.id, { collectionDate: day(2), collectionTimeFrom: '15:00', collectionTimeTo: '16:00', deliveryDate: day(slow.days + 5), deliveryTimeFrom: '18:00', deliveryTimeTo: '19:00', rescheduleType: 'full' }, 'test');
       assert.deepStrictEqual(pushes.map((p) => [Number(p.userId), p.title]), [[driver.id, 'Booking rescheduled by customer']]);
-      assert.strictEqual(Number((await read(id)).rescheduleCharge), 3);
+      assert.strictEqual(Number((await read(id)).rescheduleCharge), 0);
     });
   } finally {
     const where = { bookingId: ids };

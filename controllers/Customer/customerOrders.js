@@ -1007,6 +1007,7 @@ async function rescheduleCustomerBooking(req, res) {
         sameBagForAllServices,
         totalItems,
         rescheduleType,
+        expectedFee,
     } = req.body;
 
     const customerId = req.user.id;
@@ -1035,6 +1036,7 @@ async function rescheduleCustomerBooking(req, res) {
             sameBagForAllServices,
             totalItems,
             rescheduleType,
+            expectedFee,
         },
         reasonText,
         services,

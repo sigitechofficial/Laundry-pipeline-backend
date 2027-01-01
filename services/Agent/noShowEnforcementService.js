@@ -10,7 +10,8 @@ const {
 } = require('../../models');
 const { chargeOffSession, getIntent, cancelPaymentIntent } = require('../../controllers/stripe');
 const { buildStripeChargePresentation } = require('../../utils/stripePaymentMetadata');
-const { slotDateTime } = require('../../utils/bookingPunctuality');
+const { slotInstant } = require('../../utils/bookingPunctuality');
+const { resolveBookingOperationalTimeZone } = require('../../utils/countryTimeZone');
 const { noShowWait } = require('../../utils/noShowWait');
 const {
     resolveNoShowPolicyForBooking,
@@ -80,6 +81,31 @@ const DELIVERY_INSTRUCTION_UNATTENDED = new Set([
     'Leave at the door',
     'Deliver to the Reception/Porter',
 ]);
+
+/**
+ * What the customer reads after a failed visit (pure): whose fault it was, what it costs, and
+ * that the new time is free.
+ */
+function failedVisitWords({ attemptType, customersMiss, driverLate = false, feeText = '', charged = false }) {
+    const delivery = attemptType === 'delivery';
+    const what = delivery ? 'delivery' : 'collection';
+    const next = `Please choose a new ${what} time in the app. It is free.`;
+    if (!customersMiss) {
+        return {
+            title: delivery ? 'Sorry, we could not deliver' : 'Sorry, we could not collect',
+            body: `${driverLate ? 'Our driver did not come at the time you booked' : `We could not complete your ${what}`}. There is no charge. ${next}`,
+        };
+    }
+    let money = 'There is no charge this time.';
+    if (feeText) money = charged
+        ? `A missed ${what} fee of ${feeText} was charged to your card.`
+        : `A missed ${what} fee of ${feeText} ${delivery ? 'has been added to what you pay at delivery' : 'will be added to your next payment'}.`;
+    const ifCancelled = delivery || feeText ? '' : ' If you cancel the order instead, a cancellation fee applies.';
+    return {
+        title: delivery ? 'We missed you at delivery' : 'We missed you at collection',
+        body: `Our driver came but could not meet you. ${money} ${next}${ifCancelled}`,
+    };
+}
 
 class NoShowEnforcementService {
     _roundMoney(value) {
@@ -155,6 +181,7 @@ class NoShowEnforcementService {
         feeCurrency, // ISO code of the fee (calculateNoShowFee always sets it)
         maxAttemptsReached = false,
         extraText = '',
+        words = null, // failedVisitWords: whose fault it was, the fee and what to do
     }) {
         try {
             const customer = await users.findOne({
@@ -182,6 +209,10 @@ class NoShowEnforcementService {
             } else {
                 subject = 'Delivery attempt failed - please reschedule';
                 text = `Hi ${customerName},\n\nWe were unable to complete delivery for order #${orderRef}. Please reschedule your delivery slot in the app.${feeText}\n\n- Just Dry Cleaners`;
+            }
+            if (words) {
+                subject = `${words.title} - order #${orderRef}`;
+                text = `Hi ${customerName},\n\n${words.body}\n\n- Just Dry Cleaners`;
             }
 
             const html = `<div style="font-family:Arial,sans-serif;line-height:1.6"><p>${text.replace(/\n/g, '<br/>')}</p></div>`;
@@ -566,6 +597,42 @@ class NoShowEnforcementService {
         return out;
     }
 
+    /** The fee in the customer's words ("£10.00"), empty when there is none. */
+    async _feeText(feeResult) {
+        const fee = this._roundMoney(feeResult?.feeWaived ? 0 : feeResult?.feeAmount);
+        if (!(fee > 0)) return '';
+        let sym = '';
+        try {
+            const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
+            await warmCurrencySymbols();
+            sym = currencySymbolOf(feeResult.currency) || '';
+        } catch (_) { /* plain number */ }
+        return `${sym}${fee.toFixed(2)}`;
+    }
+
+    /** Visits that failed because of us never cancel the order: the office has to step in. */
+    async _alertRepeatedOwnFailures(bookingData, maxAttempts) {
+        try {
+            const { isCustomersMiss } = require('../../utils/missedPickupFee');
+            const failed = await bookingAttempt.findAll({
+                where: { bookingId: bookingData.id, attemptType: 'pickup', status: 'failed' },
+                attributes: ['attemptType', 'status', 'feeWaived', 'feeWaiveReason', 'failureChargesFee'],
+                raw: true,
+            });
+            const ours = failed.filter((a) => !isCustomersMiss(a)).length;
+            if (ours < maxAttempts) return;
+            notifyAdminAttemptEvent({
+                alertType: 'pickup_failed_by_us',
+                bookingData,
+                title: `We missed ${ours} collections`,
+                body: `Order #${bookingData.orderTrackId || bookingData.id}: ${ours} collections failed because of the driver or the shop. The order is still open and the customer was not charged. Please call the customer and assign another driver or shop.`,
+                extra: { attemptType: 'pickup' },
+            });
+        } catch (err) {
+            console.error(`[noShow] repeated failures check for booking ${bookingData.id}:`, err?.message || err);
+        }
+    }
+
     /** Customer words for the money after a cancellation for missed pickups. */
     async _exhaustedMoneyText(settlement, feeResult) {
         if (!settlement) return '';
@@ -660,7 +727,7 @@ class NoShowEnforcementService {
     /**
      * No-shows by this customer in the last windowDays days; attemptType null = pickup and delivery.
      * Only the customer's own no-shows count toward auto-forgive and the cap: a failed attempt
-     * whose fee was waived because the driver was late, or whose reason carries no fee (not the
+     * whose fee was waived because the driver was late or too early, or whose reason carries no fee (not the
      * customer's fault), is left out.
      */
     async _countCustomerFailedAttempts(customerId, attemptType, windowDays) {
@@ -672,7 +739,7 @@ class NoShowEnforcementService {
                 createdAt: { [Op.gte]: since },
                 [Op.and]: [
                     { [Op.or]: [{ failureChargesFee: null }, { failureChargesFee: { [Op.ne]: false } }] },
-                    { [Op.or]: [{ feeWaiveReason: null }, { feeWaiveReason: { [Op.notLike]: 'Driver arrived%' } }] },
+                    { [Op.or]: [{ feeWaiveReason: null }, { [Op.and]: [{ feeWaiveReason: { [Op.notLike]: 'Driver arrived%' } }, { feeWaiveReason: { [Op.notLike]: 'Marked before%' } }] }] },
                 ],
             },
             include: [
@@ -795,12 +862,12 @@ class NoShowEnforcementService {
      * deliveryDate/deliveryTimeTo). 0 when on time / early or when the window
      * cannot be resolved. Drives the "no penalty for a late driver" waiver.
      */
-    _computeDriverLateMinutes(bookingData, attemptType, arrivedAt) {
+    async _computeDriverLateMinutes(bookingData, attemptType, arrivedAt) {
         if (!arrivedAt) return 0;
         const isPickup = attemptType === 'pickup';
         const dateVal = isPickup ? bookingData.collectionDate : bookingData.deliveryDate;
         const timeTo = isPickup ? bookingData.collectionTimeTo : bookingData.deliveryTimeTo;
-        const windowEnd = slotDateTime(dateVal, timeTo, true);
+        const windowEnd = slotInstant(dateVal, timeTo, true, await resolveBookingOperationalTimeZone(bookingData));
         if (!windowEnd) return 0;
         const arrived = arrivedAt instanceof Date ? arrivedAt : new Date(arrivedAt);
         if (Number.isNaN(arrived.getTime())) return 0;
@@ -816,7 +883,9 @@ class NoShowEnforcementService {
         const isPickup = attemptType === 'pickup';
         const day = isPickup ? bookingData.collectionDate : bookingData.deliveryDate;
         const from = isPickup ? bookingData.collectionTimeFrom : bookingData.deliveryTimeFrom;
-        const windowStart = slotDateTime(day, from, false);
+        // The booked window is wall clock where the order is, whatever clock the server runs on.
+        const tz = await resolveBookingOperationalTimeZone(bookingData);
+        const windowStart = slotInstant(day, from, false, tz);
         const runtimeSettings = require('../Admin/runtimeSettingsService');
         const bypassOn = await runtimeSettings.getBoolean('noShowBypassEnabled');
         const now = Date.now();
@@ -824,16 +893,17 @@ class NoShowEnforcementService {
             arrivedAt,
             graceMinutes,
             windowStart,
-            windowEnd: slotDateTime(day, isPickup ? bookingData.collectionTimeTo : bookingData.deliveryTimeTo, true),
+            windowEnd: slotInstant(day, isPickup ? bookingData.collectionTimeTo : bookingData.deliveryTimeTo, true, tz),
             bypassMinutes: bypassOn ? await runtimeSettings.getInteger('noShowBypassMinutes') : null,
             now,
         });
         const graceElapsed = now >= wait.allowedAt;
         let waitMessage = null;
         if (!graceElapsed && wait.reason === 'window') {
-            const start = moment(windowStart);
-            const when = `${start.isSame(moment(now), 'day') ? '' : `${start.format('ddd D MMM')} at `}${start.format('HH:mm')}`;
-            waitMessage = `The ${isPickup ? 'collection' : 'delivery'} window starts ${start.isSame(moment(now), 'day') ? 'at' : 'on'} ${when}. You can mark the customer as not available only once it has started.`;
+            const start = moment.tz(windowStart, tz);
+            const today = start.isSame(moment.tz(now, tz), 'day');
+            const when = `${today ? '' : `${start.format('ddd D MMM')} at `}${start.format('HH:mm')}`;
+            waitMessage = `The ${isPickup ? 'collection' : 'delivery'} window starts ${today ? 'at' : 'on'} ${when}. You can mark the customer as not available only once it has started.`;
         }
         return {
             graceMinutes: wait.waitMinutes,
@@ -918,10 +988,11 @@ class NoShowEnforcementService {
         const existing = await this.getOpenAttempt(bookingId, normalizedType);
         if (existing) return existing;
 
-        const attemptNumber =
-            normalizedType === 'pickup'
-                ? (bookingData.pickupAttemptCount || 0) + 1
-                : (bookingData.deliveryAttemptCount || 0) + 1;
+        // Every visit has its own number, also one that failed because of us (those are not in
+        // pickupAttemptCount, which counts toward the automatic cancellation).
+        const attemptNumber = 1 + await bookingAttempt.count({
+            where: { bookingId, attemptType: normalizedType, status: { [Op.ne]: 'superseded' } },
+        });
 
         const policyRecord = await this.resolveNoShowPolicy(bookingData);
         if (policyRecord?.id && !bookingData.noShowPolicyId) {
@@ -1233,9 +1304,14 @@ class NoShowEnforcementService {
             );
         }
 
+        // "Bag not found" / "could not get in": the customer may only need to answer the phone.
+        if (attemptFailReasonService.needsContactFirst(resolvedReason) && !contactedAtFail.hasContactedCustomer) {
+            throw new ValidationError('Call or message the customer first. If they do not answer, choose this reason again.');
+        }
+
         // Authoritative driver-lateness computed from the recorded arrival vs
         // the scheduled window — never trust the client's driverLateMinutes.
-        const computedLateMinutes = this._computeDriverLateMinutes(
+        const computedLateMinutes = await this._computeDriverLateMinutes(
             bookingData,
             normalizedType,
             openAttempt.arrivedAt
@@ -1318,10 +1394,15 @@ class NoShowEnforcementService {
             );
         }
 
+        // Only the customer's own misses count toward the automatic cancellation: a driver who was
+        // late, or a problem at the shop, must never cost the customer their order.
+        const customersMiss = resolvedReason.chargesFee && !driverArrivedLate;
+
         // The last allowed pickup attempt cancels the order: its fee is taken together with the
         // refund of what was prepaid (settlePickupAttemptsExhausted, after the status change).
         const cancelsBooking =
             normalizedType === 'pickup' &&
+            customersMiss &&
             (bookingData.pickupAttemptCount || 0) + 1 >= (bookingData.maxPickupAttempts || 3);
 
         let stripeCharge = { stripeChargeResult: null, stripeChargeError: null, stripeCharged: false };
@@ -1358,10 +1439,10 @@ class NoShowEnforcementService {
         const historyTime = wallClock?.time;
 
         if (normalizedType === 'pickup') {
-            const newPickupCount = (bookingData.pickupAttemptCount || 0) + 1;
+            const newPickupCount = (bookingData.pickupAttemptCount || 0) + (customersMiss ? 1 : 0);
             const maxAttempts = bookingData.maxPickupAttempts || 3;
 
-            if (newPickupCount >= maxAttempts) {
+            if (cancelsBooking) {
                 await booking.update(
                     {
                         pickupAttemptCount: newPickupCount,
@@ -1497,10 +1578,17 @@ class NoShowEnforcementService {
                 );
             }
 
+            const words = failedVisitWords({
+                attemptType: 'pickup',
+                customersMiss,
+                driverLate: driverArrivedLate,
+                feeText: await this._feeText(feeResult),
+                charged: Boolean(stripeCharge.stripeCharged),
+            });
             sendNotification(
                 bookingData.customerId,
-                'Pickup missed — reschedule required',
-                'Your driver could not complete pickup. Please reschedule your collection slot.',
+                words.title,
+                words.body,
                 { bookingId, attemptType: 'pickup', feeAmount: feeResult.feeAmount }
             );
             await this._sendCustomerAttemptFailureEmail({
@@ -1509,6 +1597,7 @@ class NoShowEnforcementService {
                 feeAmount: feeResult.feeAmount,
                 feeCurrency: feeResult.currency,
                 maxAttemptsReached: false,
+                words,
             });
 
             const orderRefPickup = bookingData.orderTrackId || bookingData.id;
@@ -1516,13 +1605,16 @@ class NoShowEnforcementService {
                 alertType: 'pickup_failed',
                 bookingData,
                 title: 'Pickup failed — reschedule needed',
-                body: `Order #${orderRefPickup}: pickup attempt ${newPickupCount}/${maxAttempts} failed. Customer must reschedule.`,
+                body: customersMiss
+                    ? `Order #${orderRefPickup}: the customer was missed (${newPickupCount} of ${maxAttempts}; the last one cancels the order). Customer must reschedule.`
+                    : `Order #${orderRefPickup}: not the customer's fault (${driverArrivedLate ? feeResult.feeWaiveReason || 'driver late' : resolvedReason.displayReason}). No charge. Customer must reschedule.`.slice(0, 500),
                 extra: {
                     attemptType: 'pickup',
                     pickupAttemptCount: newPickupCount,
                     maxPickupAttempts: maxAttempts,
                 },
             });
+            if (!customersMiss) await this._alertRepeatedOwnFailures(bookingData, maxAttempts);
 
             return {
                 outcome: 'reschedule_required',
@@ -1557,24 +1649,18 @@ class NoShowEnforcementService {
             await this._appendHistory(bookingId, DELIVERY_FAILED_STATUS, historyDate, historyTime);
         }
 
-        // The order goes back to the shop; tell the customer what the missed delivery costs.
-        let deliveryFeeText = '';
-        if (Number(feeResult.feeAmount) > 0 && !feeResult.feeWaived) {
-            let sym = '';
-            try {
-                const { warmCurrencySymbols, currencySymbolOf } = require('../../utils/currencySymbols');
-                await warmCurrencySymbols();
-                sym = currencySymbolOf(feeResult.currency) || '';
-            } catch (_) { /* plain number */ }
-            const feeLabel = `${sym}${this._roundMoney(feeResult.feeAmount).toFixed(2)}`;
-            deliveryFeeText = stripeCharge.stripeCharged
-                ? ` A customer not available fee of ${feeLabel} was charged to your card.`
-                : ` A customer not available fee of ${feeLabel} has been added to what you pay at delivery.`;
-        }
+        // The order goes back to the shop; tell the customer whose fault it was and what it costs.
+        const deliveryWords = failedVisitWords({
+            attemptType: 'delivery',
+            customersMiss,
+            driverLate: driverArrivedLate,
+            feeText: await this._feeText(feeResult),
+            charged: Boolean(stripeCharge.stripeCharged),
+        });
         sendNotification(
             bookingData.customerId,
-            'Delivery attempt failed',
-            `Your driver could not complete delivery, so your order has gone back to the shop. Please reschedule your delivery slot.${deliveryFeeText}`,
+            deliveryWords.title,
+            deliveryWords.body,
             {
                 bookingId,
                 attemptType: 'delivery',
@@ -1588,6 +1674,7 @@ class NoShowEnforcementService {
             feeAmount: feeResult.feeAmount,
             feeCurrency: feeResult.currency,
             maxAttemptsReached: false,
+            words: deliveryWords,
         });
 
         const orderRefDelivery = bookingData.orderTrackId || bookingData.id;
@@ -1595,7 +1682,7 @@ class NoShowEnforcementService {
             alertType: 'delivery_failed',
             bookingData,
             title: 'Delivery failed — reschedule needed',
-            body: `Order #${orderRefDelivery}: delivery attempt failed. Customer must reschedule delivery.`,
+            body: `Order #${orderRefDelivery}: delivery attempt failed${customersMiss ? '' : `, not the customer's fault (${driverArrivedLate ? feeResult.feeWaiveReason || 'driver late' : resolvedReason.displayReason})`}. Customer must reschedule delivery.`.slice(0, 500),
             extra: {
                 attemptType: 'delivery',
                 deliveryAttemptCount: newDeliveryCount,
@@ -1905,3 +1992,4 @@ class NoShowEnforcementService {
 }
 
 module.exports = new NoShowEnforcementService();
+module.exports.failedVisitWords = failedVisitWords;

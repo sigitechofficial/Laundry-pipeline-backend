@@ -104,6 +104,14 @@ function slotDateTime(dateValue, timeValue, endOfWindow) {
   );
 }
 
+/** Like slotDateTime, with the slot read as wall clock in `timeZone` instead of the server's. */
+function slotInstant(dateValue, timeValue, endOfWindow, timeZone) {
+  const local = slotDateTime(dateValue, timeValue, endOfWindow);
+  if (!local || !timeZone) return local;
+  const moment = require('moment-timezone');
+  return moment.tz(moment(local).format('YYYY-MM-DDTHH:mm:ss.SSS'), timeZone).toDate();
+}
+
 function classifySlotTiming(completedAt, dateValue, timeFrom, timeTo) {
   if (!completedAt || !dateValue) return null;
   const completed = completedAt instanceof Date ? completedAt : new Date(completedAt);
@@ -200,6 +208,7 @@ module.exports = {
   emptyPunctuality,
   calendarParts,
   slotDateTime,
+  slotInstant,
   classifySlotTiming,
   slotWindowInZone,
   classifyArrivalInZone,

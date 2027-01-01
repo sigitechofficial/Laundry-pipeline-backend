@@ -12,7 +12,7 @@ class AssignmentAuditService {
      *   fromUserId?: number|null,
      *   toUserId?: number|null,
      *   actedByUserId: number,
-     *   source?: 'manual'|'auto'|'self_return'|'attempt_failed',
+     *   source?: 'manual'|'auto'|'self_return'|'attempt_failed'|'customer_moved',
      *   reasonId?: number|null,
      *   reasonText?: string|null,
      *   note?: string|null,
@@ -38,7 +38,7 @@ class AssignmentAuditService {
         }
 
         const normalizedSource =
-            ['auto', 'self_return', 'attempt_failed'].includes(source) ? source : 'manual';
+            ['auto', 'self_return', 'attempt_failed', 'customer_moved'].includes(source) ? source : 'manual';
         const normalizedAction = String(action).toLowerCase();
 
         return bookingAssignmentEvent.create({

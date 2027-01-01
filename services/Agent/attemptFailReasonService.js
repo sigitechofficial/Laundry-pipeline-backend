@@ -4,6 +4,7 @@ const { attemptFailReason } = require('../../models');
 const { ValidationError } = require('../../middlewares/universalErrorHandler');
 const {
   DEFAULT_ATTEMPT_FAIL_REASONS,
+  CONTACT_FIRST_CODES,
   normalizeScope,
   scopeMatches,
   slugifyCode,
@@ -234,6 +235,11 @@ async function updateAdmin(id, payload = {}) {
   return toPublic(row);
 }
 
+/** The driver has to call or message the customer before using this reason. */
+function needsContactFirst(resolved) {
+  return CONTACT_FIRST_CODES.has(String(resolved?.code || ''));
+}
+
 function applyReasonToFee(feeResult, resolved) {
   if (resolved.chargesFee) {
     return {
@@ -260,6 +266,7 @@ module.exports = {
   createAdmin,
   updateAdmin,
   applyReasonToFee,
+  needsContactFirst,
   toPublic,
   toAgentPublic,
 };

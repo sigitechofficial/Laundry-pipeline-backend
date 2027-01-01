@@ -4,7 +4,8 @@
  * Storage fee: after a missed delivery (status 15 Delivery Failed) the customer's items wait at
  * the shop. The first `freeDays` are free, then `dailyFee` per started day, never more than
  * `maxFee` in total. The clock runs from each delivery failure until the items leave the shop
- * again (out for delivery / delivered / completed) or the order is closed.
+ * again (out for delivery / delivered / completed) or the order is closed. A delivery that failed
+ * because of the driver or the shop never starts the clock.
  *
  * Rules: `storage_fee_policies` per zone (zoneId NULL = every zone without its own row), copied
  * onto the booking at booking time (`policySnapshot.storage`). Orders booked before a storage
@@ -245,6 +246,21 @@ async function loadHistory(bookingRow) {
 const BOOKING_ATTRS = ['id', 'customerId', 'zoneId', 'orderTrackId', 'bookingStatusId', 'laundryShopId', 'paymentType',
   'paymentMethodId', 'policySnapshot', 'operationalTimeZone'];
 
+/** A failed attempt's history row is written in the same request; the clock has minutes only. */
+const SAME_FAILURE_MS = 10 * 60 * 1000;
+
+/** The history without delivery failures that were not the customer's fault (pure). */
+function withoutOurFailures(history, attempts) {
+  const { isCustomersMiss } = require('../utils/missedPickupFee');
+  const failed = (attempts || []).filter((a) => a.status === 'failed' && a.failedAt);
+  return history.filter((h) => {
+    if (Number(h.statusId) !== DELIVERY_FAILED) return true;
+    const gap = (a) => Math.abs(new Date(a.failedAt) - h.at);
+    const attempt = failed.slice().sort((a, b) => gap(a) - gap(b))[0];
+    return !attempt || gap(attempt) > SAME_FAILURE_MS || isCustomersMiss(attempt, 'delivery');
+  });
+}
+
 /** Storage fee of one booking now, or null when it has no storage rules or never failed delivery. */
 async function computeForBooking(bookingOrId, { now = new Date() } = {}) {
   const b = typeof bookingOrId === 'object' && bookingOrId?.policySnapshot !== undefined
@@ -253,7 +269,12 @@ async function computeForBooking(bookingOrId, { now = new Date() } = {}) {
   if (!b) return null;
   const rules = snapshotStorage(b);
   if (!rules) return null;
-  const history = await loadHistory(b);
+  const attempts = await db.bookingAttempt.findAll({
+    where: { bookingId: b.id, attemptType: 'delivery', status: 'failed' },
+    attributes: ['attemptType', 'status', 'failedAt', 'feeWaived', 'feeWaiveReason', 'failureChargesFee'],
+    raw: true,
+  });
+  const history = withoutOurFailures(await loadHistory(b), attempts);
   if (!history.some((h) => h.statusId === DELIVERY_FAILED)) return null;
   return { booking: b, rules, ...computeFromHistory(history, rules, { now, currentStatusId: b.bookingStatusId }) };
 }
@@ -567,6 +588,7 @@ module.exports = {
   describePolicy,
   policyForDisplay,
   computeFromHistory,
+  withoutOurFailures,
   computeForBooking,
   applyToPaymentSummary,
   settleOnPayment,

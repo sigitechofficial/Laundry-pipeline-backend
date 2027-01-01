@@ -25,6 +25,28 @@ const DEFAULT_ATTEMPT_FAIL_REASONS = [
     sortOrder: 20,
   },
   {
+    code: 'bag_not_found',
+    label: 'Bag not found outside',
+    description: 'The bag was not where the customer said, and they did not answer your call or message.',
+    scope: 'pickup',
+    chargesFee: true,
+    requiresCompliance: true,
+    requiresNote: false,
+    isOther: false,
+    sortOrder: 22,
+  },
+  {
+    code: 'no_access_no_answer',
+    label: 'Could not get in, customer did not answer',
+    description: 'Wrong address, gate or door code, and they did not answer your call or message.',
+    scope: 'both',
+    chargesFee: true,
+    requiresCompliance: true,
+    requiresNote: false,
+    isOther: false,
+    sortOrder: 25,
+  },
+  {
     code: 'cannot_access_address',
     label: 'Cannot access address / building',
     description: 'Access, intercom, or building issue — not the customer’s choice.',
@@ -81,6 +103,9 @@ const DEFAULT_ATTEMPT_FAIL_REASONS = [
   },
 ];
 
+/** These cost the customer a fee only after the driver tried to reach them. */
+const CONTACT_FIRST_CODES = new Set(['bag_not_found', 'no_access_no_answer']);
+
 const SCOPES = new Set(['pickup', 'delivery', 'both']);
 
 function normalizeScope(scope) {
@@ -105,6 +130,7 @@ function slugifyCode(label) {
 
 module.exports = {
   DEFAULT_ATTEMPT_FAIL_REASONS,
+  CONTACT_FIRST_CODES,
   SCOPES,
   normalizeScope,
   scopeMatches,

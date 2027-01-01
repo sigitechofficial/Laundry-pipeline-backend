@@ -2,6 +2,7 @@ const {
     booking,
     cancelBooking,
     bookingAttempt,
+    bookingReschedule,
     users,
     policy,
     cancellationPolicyConfig,
@@ -24,6 +25,8 @@ const { Op } = require('sequelize');
 
 const { zoneCurrencyCode, bookingCurrencyCode } = require('../../utils/zoneCurrency');
 const { cancelFeeAfterMissedPickups } = require('../../utils/missedPickupFee');
+const { TRIP_PHASES } = require('../../utils/reschedulePhase');
+const { driverLateness } = require('../shared/driverLatenessService');
 const { snapshotPolicy } = require('../../utils/bookingPolicyAttach');
 const moment = require('moment-timezone');
 const {
@@ -248,6 +251,9 @@ class CancelBookingService {
                 'policySnapshot',
                 'collectionDate', 
                 'collectionTimeFrom',
+                'collectionTimeTo',
+                'pickupRescheduleRequired',
+                'noShowPolicyId',
                 'orderAmount',
                 'paymentConfirmed',
                 'paymentMethodId',
@@ -984,11 +990,21 @@ class CancelBookingService {
 
         // Pre-Pickup Phase (Status 1-3: Order Created, Confirmed, Awaiting Collection)
         const beforeDriverSetOff = [1, 2, 3].includes(Number(bookingStatusId));
-        // The driver already came once and the customer was not there: that trip is paid for.
-        const afterMissedPickup = beforeDriverSetOff
+        // Not collected and the slot is over: the driver is late or never came, so it is free.
+        // (After a failed collection the old slot says nothing: the customer has to pick a new one.)
+        const driverLate =
+            [1, 2, 3, 4, 5].includes(Number(bookingStatusId)) && !bookingData.pickupRescheduleRequired
+                ? (await driverLateness(bookingData, 'pickup')).late
+                : false;
+        // The driver already came and the customer was not there, or the customer moved the time
+        // while the driver was out: that trip is paid for.
+        const afterMissedPickup = beforeDriverSetOff && !driverLate
             ? await this.calculateChargeAfterMissedPickup(bookingData, config, customerId, percentageBase)
             : null;
-        if (afterMissedPickup) {
+        if (driverLate) {
+            policyApplied = 'Free Cancellation — Driver Late';
+            reason = 'Our driver did not come in your collection slot, so cancelling is free';
+        } else if (afterMissedPickup) {
             cancellationCharge = afterMissedPickup.charge;
             policyApplied = afterMissedPickup.policyApplied;
             reason = afterMissedPickup.reason;
@@ -1138,30 +1154,40 @@ class CancelBookingService {
     }
 
     /**
-     * Fee when the driver already came and the customer was not there (utils/missedPickupFee.js):
-     * the "driver has set off" fee, less the no-show fees of this order. Null when that did not
-     * happen, or only because of the driver.
+     * Fee after a collection trip the customer wasted (utils/missedPickupFee.js): the "driver has
+     * set off" fee, less the no-show and reschedule fees taken for this order's wasted trips.
+     * Null when there was none, or only because of the driver.
      */
     async calculateChargeAfterMissedPickup(bookingData, config, customerId, percentageBase = 0) {
-        const attempts = await bookingAttempt.findAll({
-            where: { bookingId: bookingData.id, attemptType: 'pickup', status: 'failed' },
-            attributes: ['attemptType', 'status', 'feeAmount', 'feeWaived', 'feeWaiveReason', 'failureChargesFee'],
-            raw: true,
-        });
-        if (!attempts.length) return null;
+        const [attempts, movedTrips] = await Promise.all([
+            bookingAttempt.findAll({
+                where: { bookingId: bookingData.id, attemptType: 'pickup', status: 'failed' },
+                attributes: ['attemptType', 'status', 'feeAmount', 'feeWaived', 'feeWaiveReason', 'failureChargesFee'],
+                raw: true,
+            }),
+            bookingReschedule.findAll({
+                where: { bookingId: bookingData.id, phase: TRIP_PHASES.pickup },
+                attributes: ['charge', 'driverLate'],
+                raw: true,
+            }),
+        ]);
+        if (!attempts.length && !movedTrips.length) return null;
         const setOff = await this.calculateUnprocessedCharge(bookingData, config, customerId, percentageBase);
-        const result = cancelFeeAfterMissedPickups(attempts, setOff.charge);
+        const result = cancelFeeAfterMissedPickups(attempts, setOff.charge, movedTrips);
         if (!result) return null;
-        return {
-            charge: result.charge,
-            policyApplied: 'Cancelled After Missed Collection',
-            reason:
-                result.charge > 0
-                    ? 'Our driver came to collect but could not meet you, so a cancellation fee applies'
-                    : result.noShowFees > 0
-                        ? 'You have already paid the missed collection fee, so cancelling is free'
-                        : 'No charge to cancel',
-        };
+        let reason = 'No charge to cancel';
+        if (result.charge > 0 && result.moveFees > 0) {
+            reason = 'Our driver had already set off when you changed the time. This is the rest of the cancellation fee';
+        } else if (result.charge > 0) {
+            reason = result.missed
+                ? 'Our driver came to collect but could not meet you, so a cancellation fee applies'
+                : 'Our driver had already set off when you changed the time, so a cancellation fee applies';
+        } else if (result.noShowFees > 0) {
+            reason = 'You have already paid the missed collection fee, so cancelling is free';
+        } else if (result.moveFees > 0) {
+            reason = 'You have already paid for the driver’s trip, so cancelling is free';
+        }
+        return { charge: result.charge, policyApplied: 'Cancelled After Missed Collection', reason };
     }
 
     /**
@@ -1203,7 +1229,9 @@ class CancelBookingService {
         return {
             charge: charge,
             policyApplied: 'Unprocessed Stage Cancellation',
-            reason: 'Items have been collected but not yet processed'
+            reason: [4, 5].includes(Number(bookingData.bookingStatusId))
+                ? 'Our driver has already set off to collect your laundry'
+                : 'Items have been collected but not yet processed'
         };
     }
 
