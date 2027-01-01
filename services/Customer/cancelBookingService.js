@@ -1,6 +1,7 @@
 const {
     booking,
     cancelBooking,
+    bookingAttempt,
     users,
     policy,
     cancellationPolicyConfig,
@@ -22,6 +23,7 @@ const { sendNotification } = require('../../utils/notification');
 const { Op } = require('sequelize');
 
 const { zoneCurrencyCode, bookingCurrencyCode } = require('../../utils/zoneCurrency');
+const { cancelFeeAfterMissedPickups } = require('../../utils/missedPickupFee');
 const { snapshotPolicy } = require('../../utils/bookingPolicyAttach');
 const moment = require('moment-timezone');
 const {
@@ -982,7 +984,16 @@ class CancelBookingService {
 
         // Pre-Pickup Phase (Status 1-3: Order Created, Confirmed, Awaiting Collection)
         const beforeDriverSetOff = [1, 2, 3].includes(Number(bookingStatusId));
-        if (beforeDriverSetOff) {
+        // The driver already came once and the customer was not there: that trip is paid for.
+        const afterMissedPickup = beforeDriverSetOff
+            ? await this.calculateChargeAfterMissedPickup(bookingData, config, customerId, percentageBase)
+            : null;
+        if (afterMissedPickup) {
+            cancellationCharge = afterMissedPickup.charge;
+            policyApplied = afterMissedPickup.policyApplied;
+            reason = afterMissedPickup.reason;
+            currency = config.unprocessedAbsoluteCurrency || zoneCurrency;
+        } else if (beforeDriverSetOff) {
             const result = await this.calculatePrePickupCharge(
                 bookingData,
                 config,
@@ -1020,7 +1031,7 @@ class CancelBookingService {
 
         // Customer leniency, only until the driver sets off: from then on the trip and the card
         // payment (Stripe keeps its fee) have been paid for.
-        if (beforeDriverSetOff && config.customerLeniencyEnabled && cancellationCharge > 0) {
+        if (beforeDriverSetOff && !afterMissedPickup && config.customerLeniencyEnabled && cancellationCharge > 0) {
             const leniencyResult = await this.applyCustomerLeniency(
                 customerId,
                 cancellationCharge,
@@ -1123,6 +1134,33 @@ class CancelBookingService {
             charge: charge,
             policyApplied: 'Pre-Pickup Cancellation Charge',
             reason: `Cancelled ${minutesUntilPickup} minutes before pickup (outside free window)`
+        };
+    }
+
+    /**
+     * Fee when the driver already came and the customer was not there (utils/missedPickupFee.js):
+     * the "driver has set off" fee, less the no-show fees of this order. Null when that did not
+     * happen, or only because of the driver.
+     */
+    async calculateChargeAfterMissedPickup(bookingData, config, customerId, percentageBase = 0) {
+        const attempts = await bookingAttempt.findAll({
+            where: { bookingId: bookingData.id, attemptType: 'pickup', status: 'failed' },
+            attributes: ['attemptType', 'status', 'feeAmount', 'feeWaived', 'feeWaiveReason', 'failureChargesFee'],
+            raw: true,
+        });
+        if (!attempts.length) return null;
+        const setOff = await this.calculateUnprocessedCharge(bookingData, config, customerId, percentageBase);
+        const result = cancelFeeAfterMissedPickups(attempts, setOff.charge);
+        if (!result) return null;
+        return {
+            charge: result.charge,
+            policyApplied: 'Cancelled After Missed Collection',
+            reason:
+                result.charge > 0
+                    ? 'Our driver came to collect but could not meet you, so a cancellation fee applies'
+                    : result.noShowFees > 0
+                        ? 'You have already paid the missed collection fee, so cancelling is free'
+                        : 'No charge to cancel',
         };
     }
 

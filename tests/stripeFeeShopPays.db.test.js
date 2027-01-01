@@ -181,6 +181,37 @@ const made = [];
       await check(name, c, before, want);
     }
 
+    // 5b. Cancel after a missed collection, with the real fee rules: a forgiven no-show costs £10
+    // to cancel, a charged one is not charged again. Either way the customer pays £10 in all.
+    delete cancelService.calculateCancellationCharge;
+    cancelService.resolveCancellationPolicy = async () => ({ cancellationConfig: {
+      prePickupFreeChargeWindowMinutes: 120, prePickupFirstCancellationLeniency: true, prePickupAbsoluteAmount: 0, allowCancelUnprocessed: true,
+      unprocessedAbsoluteAmount: 10, customerLeniencyEnabled: true, courtesyWindowDays: 30, courtesyCount: 1, courtesyCapAmount: 0,
+      prePickupAbsoluteCurrency: 'GBP', unprocessedAbsoluteCurrency: 'GBP',
+    } });
+    for (const [name, noShowFee, want] of [
+      ['free no-show, then cancel', 0, { refunded: 15, shop: 9.42, admin: 0, shopFee: 0.58 }],
+      ['£10 no-show, then cancel', 10, { refunded: 25, shop: 9.07, admin: 0, shopFee: 0.93 }],
+    ]) {
+      before = await position();
+      const c = await order(`missed${noShowFee}`, { bookingStatusId: 3, pickupAttemptCount: 1, pickupRescheduleRequired: true }, { total: 0, agentEarning: 0, zoneAdminCommission: 0, categoryCharge: 0, paymentStatus: 'Pending' });
+      const pi = charge(c, 25, 'booking_auth_hold');
+      await c.update({ paymentIntentId: pi }, { hooks: false });
+      const miss = await models.bookingAttempt.create({
+        bookingId: c.id, attemptType: 'pickup', attemptNumber: 1, status: 'failed', arrivedAt: new Date(), failedAt: new Date(),
+        feeAmount: noShowFee, feeCurrency: 'GBP', feeWaived: !noShowFee, feeWaiveReason: noShowFee ? null : 'Auto-forgive (1/1)', failureChargesFee: true,
+      });
+      if (noShowFee) {
+        await require('../services/outstandingFeeService').recordChargedFee({
+          feeType: 'no_show', sourceRefId: miss.id, bookingId: c.id, amount: noShowFee, currency: 'GBP', paymentIntentId: charge(c, noShowFee, 'no_show_fee'),
+        });
+      }
+      const result = await cancelService.cancelCustomerBooking(c.id, c.customerId, null, 'test');
+      assert.equal(result.cancellationCharge, 10 - noShowFee, name);
+      await work();
+      await check(name, c, before, want);
+    }
+
     // 6. Admin cancels a paid order.
     before = await position();
     const ac = await order('admincancel');
