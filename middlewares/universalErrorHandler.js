@@ -126,7 +126,7 @@ function unstorableTextMessage(err) {
  * Codes added after clients were built that show `error` as it is. For these `error` is the
  * sentence for the person; the code is in `code` and `data.code`.
  */
-const CODES_WITH_READABLE_ERROR = new Set(['EMAIL_IN_USE', 'PHONE_IN_USE']);
+const CODES_WITH_READABLE_ERROR = new Set(['EMAIL_IN_USE', 'PHONE_IN_USE', 'RESCHEDULE_FEE_CHANGED']);
 
 /**
  * Universal error handler middleware

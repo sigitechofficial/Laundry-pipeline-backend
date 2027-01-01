@@ -48,4 +48,15 @@ assert.match(say({ leg: 'delivery' }).driver.body, /Do not go there now\..*Take 
 for (const code of CONTACT_FIRST_CODES) {
   assert.ok(DEFAULT_ATTEMPT_FAIL_REASONS.some((r) => r.code === code), code);
 }
+// The website shows `error` as it is: it must be the sentence, not the code.
+const { ConflictError, universalErrorHandler } = require('../middlewares/universalErrorHandler');
+const { RESCHEDULE_ON_THE_ROAD_CODE } = require('../utils/tripEndedNotify');
+let sent = null;
+const res = { headersSent: false, status() { return this; }, json(body) { sent = body; return this; } };
+const log = console.error;
+console.error = () => {};
+universalErrorHandler(new ConflictError('The driver is now on the way', { code: RESCHEDULE_ON_THE_ROAD_CODE }), { originalUrl: '/customer/rescheduleBooking', method: 'POST' }, res, () => {});
+console.error = log;
+assert.deepStrictEqual([sent.error, sent.code, sent.statusCode], ['The driver is now on the way', 'RESCHEDULE_FEE_CHANGED', 409]);
+
 console.log('fairFeeRules.test.js: all tests passed');
